@@ -44,6 +44,7 @@
 
 pub mod backend;
 pub mod bounc;
+pub mod couple;
 pub mod cpu;
 pub mod dia_adj;
 pub mod geom;
@@ -74,6 +75,8 @@ pub mod device;
 pub mod kernels;
 #[cfg(feature = "cubecl")]
 pub mod model;
+#[cfg(feature = "cubecl")]
+pub mod multi;
 #[cfg(feature = "cubecl")]
 pub mod prop;
 #[cfg(feature = "cubecl")]

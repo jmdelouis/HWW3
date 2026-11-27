@@ -44,6 +44,12 @@
 //!     grid: one spectrum per sea point in WW3's order, the points left
 //!     out of the mesh with zero spectra, levels and ice; MAPSTA that of
 //!     the structured grid (1 or 2) with the sign of the node's.
+//! hww3-pre field-struct <uq grid dir> IN.ww3 OUT.ww3 [--start T] [--stop T]
+//!     A forcing file of ww3_prnc on a structured grid (fields over NX x NY,
+//!     GTYPE 1 or 2) turned into one for the grid directory of its UQ
+//!     scheme (hww3-pre struct --scheme uq): the values of the sea points
+//!     in WW3's order (raw/sea_ij.u32), the times and fields unchanged, so
+//!     that the run reads WW3's own forcing.
 //! hww3-pre restart-struct <grid dir> --restart IN.ww3 --out OUT.ww3 --grid-nml WW3_GRID.nml --data DIR
 //!     A restart of hww3-prop on the mesh of a structured grid (hww3-pre
 //!     struct) written in WW3's order of the sea points of the structured
@@ -555,6 +561,36 @@ fn restart_uq(a: &Args) -> Result<()> {
     Ok(())
 }
 
+fn field_struct(a: &Args) -> Result<()> {
+    let (dir, inp, out) = match a.pos.as_slice() {
+        [d, i, o] => (PathBuf::from(d), PathBuf::from(i), PathBuf::from(o)),
+        _ => bail!("field-struct needs the grid directory, the input and the output file"),
+    };
+    let start = a.opts.get("--start").map(|s| Time::parse(s)).transpose()?;
+    let stop = a.opts.get("--stop").map(|s| Time::parse(s)).transpose()?;
+    let t0 = Instant::now();
+    let b = std::fs::read(dir.join("raw").join("sea_ij.u32")).with_context(|| format!("{}/raw/sea_ij.u32", dir.display()))?;
+    let sea: Vec<usize> = b.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()) as usize).collect();
+    let mut f = FieldFile::open(&inp)?;
+    anyhow::ensure!(sea.iter().all(|&i| i < f.nx * f.ny), "{}: {} x {} fields, sea points up to {}", inp.display(), f.nx, f.ny, sea.iter().max().unwrap_or(&0));
+    let mut w = FieldWriter::create(&out, &f.id, sea.len(), 1, UNGTYPE)?;
+    let mut n = 0;
+    while let Some((t, flds)) = f.next()? {
+        if start.is_some_and(|s| t < s) {
+            continue;
+        }
+        if stop.is_some_and(|s| t > s) {
+            break;
+        }
+        let picked: Vec<Vec<f32>> = flds.iter().map(|v| sea.iter().map(|&i| v[i]).collect()).collect();
+        w.write(t, &picked)?;
+        n += 1;
+    }
+    w.finish()?;
+    println!("{} ({} x {}, GTYPE {}): {n} times of {} sea points written to {} in {:.1} s", f.id, f.nx, f.ny, f.gtype, sea.len(), out.display(), t0.elapsed().as_secs_f64());
+    Ok(())
+}
+
 fn ideal_wind(a: &Args) -> Result<()> {
     let dir = PathBuf::from(a.pos.first().context("ideal-wind needs the grid directory")?);
     let out = PathBuf::from(a.opts.get("--out").context("ideal-wind needs --out")?);
@@ -687,6 +723,7 @@ fn main() -> Result<()> {
         "ideal-wind" => ideal_wind(&a),
         "restart-struct" => restart_struct(&a),
         "restart-uq" => restart_uq(&a),
+        "field-struct" => field_struct(&a),
         other => bail!("unknown command {other}"),
     }
 }

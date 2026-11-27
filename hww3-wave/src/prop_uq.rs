@@ -671,6 +671,9 @@ pub struct UqBoundary<'a> {
     pub dt0: f32,
     /// `DSEC21(TBPI0, TBPIN)` (s).
     pub dtn: f32,
+    /// The tangents of `bb0` and `bbn` (boundary data that depend on the
+    /// state, as in the coupled grids); `None`: zero.
+    pub dbb: Option<(&'a Handle, &'a Handle)>,
 }
 
 /// The UQ scheme of one structured grid on the device: the maps of
@@ -689,6 +692,9 @@ pub struct UqState<F: Real> {
     pub dtkth: f64,
     /// `CFLTM`.
     pub cfltm: f64,
+    /// `MAPSTA + 8 MAPST2` of the points off the sea (`iy NX + ix`): 0 on
+    /// land, 8 at the excluded points; for the restarts in WW3's layout.
+    pub map_base: Vec<i32>,
     /// `NTLOC` of every component in the last step ([`UqState::set_step`]).
     pub ntloc: Vec<usize>,
     pub(crate) nth: usize,
@@ -742,6 +748,7 @@ impl<F: Real> UqState<F> {
             steps: W3Steps::new(setup.dtmax),
             dtkth: setup.dtkth,
             cfltm: setup.cfltm,
+            map_base: setup.sg.mapsta.iter().map(|&m| if m == 3 { 8 } else { 0 }).collect(),
             ntloc: vec![1; pg.nk * nth],
             nth,
             pg,
@@ -939,9 +946,16 @@ impl<F: Real> UqState<F> {
             );
         };
         let nsub = self.max_ntloc(ik);
-        let boundary = |dst: &Handle, sub: u32, zero: bool| {
+        // the boundary values at the end of a sub-step: with `tangent`, their
+        // tangent (zero without tangent boundary data)
+        let boundary = |dst: &Handle, sub: u32, tangent: bool| {
             if let Some(bd) = bnd.filter(|bd| bd.nbnd > 0) {
                 let (cb, db) = dims(nth * bd.nbnd);
+                let (b0, bn, zero) = match (tangent, bd.dbb) {
+                    (false, _) => (bd.bb0, bd.bbn, false),
+                    (true, Some((d0, dn))) => (d0, dn, false),
+                    (true, None) => (bd.bb0, bd.bbn, true),
+                };
                 unsafe {
                     uq_boundary::launch_unchecked::<F>(
                         client,
@@ -950,8 +964,8 @@ impl<F: Real> UqState<F> {
                         bf(dst, n),
                         bf(bd.bsea, bd.nbnd),
                         bf(&self.d_ksea, ns),
-                        bf(bd.bb0, bd.nbnd * nspec),
-                        bf(bd.bbn, bd.nbnd * nspec),
+                        bf(b0, bd.nbnd * nspec),
+                        bf(bn, bd.nbnd * nspec),
                         bf(d_cl, ns),
                         bf(&self.d_ptab, PT * nspec),
                         ik,

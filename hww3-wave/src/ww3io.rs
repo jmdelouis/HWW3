@@ -229,6 +229,22 @@ impl Restart {
 
     /// Read a restart of an unstructured grid (`NX = NSEA`, `NY = 1`).
     pub fn read(p: &Path) -> Result<Restart> {
+        Restart::read_grid(p, None)
+    }
+
+    /// Read a restart written by WW3 on a structured grid of `nx x ny`
+    /// points whose sea points are at `sea_ij` (`iy nx + ix`, WW3's order):
+    /// `MAPSTA + 8 MAPST2` is stored over the whole grid, row by row, `1 +
+    /// (NX - 1) / NSIZE` records per row (`W3IORS` without the `WRST`
+    /// switch, which the IRI build does not have). [`Restart::mapsta`] and
+    /// [`Restart::mapst2`] are those of the sea points, and
+    /// [`Restart::map_full`] keeps the whole map, so that
+    /// [`Restart::write`] writes the file back as it was.
+    pub fn read_struct(p: &Path, nx: usize, ny: usize, sea_ij: &[u32]) -> Result<Restart> {
+        Restart::read_grid(p, Some((nx, ny, sea_ij)))
+    }
+
+    fn read_grid(p: &Path, grid: Option<(usize, usize, &[u32])>) -> Result<Restart> {
         let mut f = File::open(p).with_context(|| format!("open {}", p.display()))?;
         let mut head = vec![0u8; 26 + 10 + 30 + 4 + 8];
         f.read_exact(&mut head)?;
@@ -251,7 +267,15 @@ impl Restart {
         let len = f.metadata()?.len() as usize;
         let nsize = lrecl / 4;
         let npart = (nsea + nsize - 1) / nsize;
-        let need = if cold { lrecl * (nsea + 2) } else { lrecl * (nsea + 3 + 2 * npart + npart) };
+        if let Some((nx, ny, sea)) = grid {
+            anyhow::ensure!(sea.len() == nsea && sea.iter().all(|&i| (i as usize) < nx * ny), "{}: NSEA {nsea}, {} sea points of a {nx} x {ny} grid", p.display(), sea.len());
+        }
+        // records of MAPSTA: per sea point, or over the whole grid
+        let nmap = match grid {
+            Some((nx, ny, _)) => ny * (1 + (nx - 1) / nsize),
+            None => npart,
+        };
+        let need = if cold { lrecl * (nsea + 2) } else { lrecl * (nsea + 3 + 2 * npart + nmap) };
         if len < need {
             bail!("{}: {len} bytes, expected at least {need} for NSEA {nsea}, NSPEC {nspec} (version {ver})", p.display());
         }
@@ -318,17 +342,32 @@ impl Restart {
         let r0 = nsea + 4;
         let wlv = be_f32s(&read_parts(r0, nsea)?);
         let ice = be_f32s(&read_parts(r0 + npart, nsea)?);
-        let maptmp = be_i32s(&read_parts(r0 + 2 * npart, nsea)?);
+        let mut map_full = None;
+        let maptmp = match grid {
+            None => be_i32s(&read_parts(r0 + 2 * npart, nsea)?),
+            Some((nx, ny, sea)) => {
+                // row by row, each row in records of NSIZE values
+                let per = 1 + (nx - 1) / nsize;
+                let mut full = Vec::with_capacity(nx * ny);
+                for iy in 0..ny {
+                    full.extend(be_i32s(&read_parts(r0 + 2 * npart + iy * per, nx)?));
+                }
+                let v = sea.iter().map(|&i| full[i as usize]).collect();
+                map_full = Some((nx, ny, full));
+                v
+            }
+        };
         let mapsta: Vec<i32> = maptmp.iter().map(|&m| (m + 2).rem_euclid(8) - 2).collect();
         let mapst2: Vec<i32> = maptmp.iter().zip(&mapsta).map(|(&m, &s)| (m - s) / 8).collect();
         // UST, USTDIR, ASF, FPIS, then what follows the values of FPIS
-        let fpis_end = lrecl * (r0 + 7 * npart - 2) + 4 * (nsea - (npart - 1) * nsize);
+        let r1 = r0 + 2 * npart + nmap;
+        let fpis_end = lrecl * (r1 + 4 * npart - 2) + 4 * (nsea - (npart - 1) * nsize);
         let (mut ust, mut ustdir, mut asf, mut fpis, mut tail) = (vec![], vec![], vec![], vec![], vec![]);
         if len >= fpis_end {
-            ust = be_f32s(&read_parts(r0 + 3 * npart, nsea)?);
-            ustdir = be_f32s(&read_parts(r0 + 4 * npart, nsea)?);
-            asf = be_f32s(&read_parts(r0 + 5 * npart, nsea)?);
-            fpis = be_f32s(&read_parts(r0 + 6 * npart, nsea)?);
+            ust = be_f32s(&read_parts(r1, nsea)?);
+            ustdir = be_f32s(&read_parts(r1 + npart, nsea)?);
+            asf = be_f32s(&read_parts(r1 + 2 * npart, nsea)?);
+            fpis = be_f32s(&read_parts(r1 + 3 * npart, nsea)?);
             f.seek(SeekFrom::Start(fpis_end as u64))?;
             f.read_to_end(&mut tail)?;
         }
@@ -353,7 +392,7 @@ impl Restart {
             asf,
             fpis,
             tail,
-            map_full: None,
+            map_full,
         })
     }
 
@@ -918,6 +957,44 @@ mod tests {
         let r = Restart::read(&q).unwrap();
         assert!(!r.cold && r.va.iter().all(|&v| v == 0.0) && r.asf.iter().all(|&v| v == 1.0));
         assert_eq!((r.time, r.version.as_str()), (Time(20260101, 1000), RESTART_VERSION));
+        std::fs::remove_file(&p).unwrap();
+        std::fs::remove_file(&q).unwrap();
+    }
+
+    /// A restart of a structured grid (MAPSTA over NX x NY, rows longer
+    /// than a record) is read back with the map of its sea points and
+    /// written again byte for byte.
+    #[test]
+    fn structured_restart() {
+        let (nx, ny, nspec) = (30usize, 4usize, 5usize);
+        // land at a few points, an excluded point (MAPSTA 0, MAPST2 1)
+        let sea: Vec<u32> = (0..(nx * ny) as u32).filter(|&i| i % 7 != 3 && i != 20).collect();
+        let nsea = sea.len();
+        let mut full = vec![0i32; nx * ny];
+        full[20] = 8;
+        let mut c = Restart::calm(nsea, nspec);
+        c.cold = false;
+        c.time = Time(20190102, 0);
+        c.va = (0..nsea * nspec).map(|k| k as f32 * 0.5).collect();
+        c.wlv = (0..nsea).map(|s| 0.01 * s as f32).collect();
+        c.ice = (0..nsea).map(|s| if s % 5 == 0 { 0.7 } else { 0.0 }).collect();
+        for (s, &i) in sea.iter().enumerate() {
+            let (m, m2) = if s % 5 == 0 { (-1, 1) } else if s == 3 { (2, 0) } else { (1, 0) };
+            c.mapsta[s] = m;
+            c.mapst2[s] = m2;
+            full[i as usize] = m + 8 * m2;
+        }
+        c.ust = (0..nsea).map(|s| s as f32).collect();
+        c.map_full = Some((nx, ny, full.clone()));
+        let (p, q) = (tmp("rst_struct"), tmp("rst_struct2"));
+        c.write(&p).unwrap();
+        let r = Restart::read_struct(&p, nx, ny, &sea).unwrap();
+        assert_eq!((r.nsea, r.time), (nsea, c.time));
+        assert_eq!((&r.va, &r.wlv, &r.ice, &r.ust), (&c.va, &c.wlv, &c.ice, &c.ust));
+        assert_eq!((&r.mapsta, &r.mapst2), (&c.mapsta, &c.mapst2));
+        assert_eq!(r.map_full.as_ref().unwrap().2, full);
+        r.write(&q).unwrap();
+        assert_eq!(std::fs::read(&q).unwrap(), std::fs::read(&p).unwrap());
         std::fs::remove_file(&p).unwrap();
         std::fs::remove_file(&q).unwrap();
     }

@@ -1,0 +1,78 @@
+#!/bin/bash
+#PBS -N hww3_mprep
+#PBS -q sequentiel
+#PBS -l mem=60g
+#PBS -l walltime=04:00:00
+#PBS -j oe
+#PBS -o /home1/scratch/jmdeloui/HWW3/iri_multi/logs/iri_multi_prep.log
+#
+# Inputs of the ww3_multi reference of the IRI configuration (three grids
+# IRIGLOB-7M, ARC-15KM and ANTARC-15KM coupled as in the IRI run), with the
+# executables and library of the IRI build (prod_forecast_Ifremer3_20260309_MTAG2,
+# read only), everything written to Datarmor scratch ($D):
+#   grid   mod_def.<grid> of the three grids from the grid files and the
+#          ww3_grid.nml.<grid> / namelists_<grid>.nml of the IRI run, unchanged
+#          (full physics), in $D/grid/<grid>;
+#   prnc   the forcing of each grid from TSTART to TSTOP with the IRI run's
+#          ww3_prnc namelists (only the time window changed): wind 'wind_era5'
+#          (ERA5 u10/v10), currents 'cur_l4_rep' (CMEMS L4 REP geostrophic
+#          ugos/vgos, FORCING/L4_GLO_PHY_REP), ice 'ice_era5' (ERA5 siconc) for
+#          ARC-15KM and ANTARC-15KM, read in place on datawork and written to
+#          $D/forcing/{wind,current,ice}.<grid>.
+#   qsub -v STAGES="grid prnc" scripts/iri_multi_prep.pbs
+set -e
+M=/home/datawork-WW3/MODEL/prod_forecast_Ifremer3_20260309_MTAG2
+I=/home/datawork-WW3/PROJECT/IRI/IRI_15KM_L4SAT_11/bmax157/111901/IRIGLOB-7M/2019-01-01T00_2019-05-01T00
+FE=/home/datawork-WW3/FORCING/ERA5/NC4
+FC=/home/datawork-WW3/FORCING/L4_GLO_PHY_REP/NC4
+D=/home1/scratch/jmdeloui/HWW3/iri_multi
+GRIDS="IRIGLOB-7M ARC-15KM ANTARC-15KM"
+TSTART='20190101 000000'
+TSTOP='20190103 000000'
+source /usr/share/Modules/3.2.10/init/bash
+module purge
+module load intel-comp/18 impi/2018.1.163
+NC=/home/datawork-wave/NETCDF2019/INTEL/lib
+export LD_LIBRARY_PATH=$NC:$LD_LIBRARY_PATH
+mkdir -p $D/logs $D/grid $D/prnc $D/forcing
+for s in ${STAGES:-grid prnc}; do
+  case $s in
+    grid)
+      for G in $GRIDS; do
+        mkdir -p $D/grid/$G; cd $D/grid/$G
+        for f in $(sed -n "s/.*FILENAME *= *'\([^']*\)'.*/\1/p" $I/work/ww3_grid.nml.$G); do ln -sf $I/data/$f .; done
+        cp $I/work/ww3_grid.nml.$G ww3_grid.nml
+        cp $I/work/namelists_$G.nml .
+        SECONDS=0
+        $M/bin/ww3_grid > ww3_grid.out 2>&1 || { tail -40 ww3_grid.out; exit 1; }
+        echo "ww3_grid $G: $SECONDS s"
+        grep -E "sea points|excluded" ww3_grid.out | head -5
+        mv mod_def.ww3 $D/mod_def.$G
+        ls -la $D/mod_def.$G
+      done ;;
+    prnc)
+      for G in $GRIDS; do
+        FIELDS="wind_era5 cur_l4_rep"
+        [ "$G" = IRIGLOB-7M ] || FIELDS="wind_era5 ice_era5 cur_l4_rep"
+        for F in $FIELDS; do
+          W=$D/prnc/${F}_$G; mkdir -p $W; cd $W
+          ln -sf $D/mod_def.$G mod_def.ww3
+          case $F in
+            wind_era5)  ln -sf $FE/wind_2019.nc wind.nc; OUT=wind ;;
+            ice_era5)   ln -sf $FE/ice_2019.nc ice.nc;   OUT=ice ;;
+            cur_l4_rep) ln -sf $FC/cur_2019.nc cur.nc;   OUT=current ;;
+          esac
+          sed -e "s/FORCING%TIMESTART *= *'[^']*'/FORCING%TIMESTART = '$TSTART'/" \
+              -e "s/FORCING%TIMESTOP *= *'[^']*'/FORCING%TIMESTOP = '$TSTOP'/" \
+              $I/work/ww3_prnc.nml.${F}_$G > ww3_prnc.nml
+          grep -E "TIMESTART|TIMESTOP" ww3_prnc.nml
+          SECONDS=0
+          $M/bin/ww3_prnc > ww3_prnc.out 2>&1 || { tail -30 ww3_prnc.out; exit 1; }
+          echo "ww3_prnc $F $G: $SECONDS s, $(grep -c 'Time :' ww3_prnc.out) fields"
+          grep -E "Time :" ww3_prnc.out | sed -n '1p;$p'
+          mv $OUT.ww3 $D/forcing/$OUT.$G
+          ls -la $D/forcing/$OUT.$G
+        done
+      done ;;
+  esac
+done

@@ -150,6 +150,11 @@ pub struct Config {
     /// `ww3_multi` ([`crate::uqgrid::W3Steps::multi`]) instead of those of
     /// `ww3_shel`; no effect otherwise.
     pub steps_multi: bool,
+    /// With the UQ scheme, a restart in WW3's layout of the structured
+    /// grids (`MAPSTA` over `NX x NY`, [`Restart::read_struct`]), as
+    /// `ww3_shel` and `ww3_multi` write them, instead of one value per sea
+    /// point.
+    pub restart_struct: bool,
 }
 
 impl Default for Config {
@@ -178,6 +183,7 @@ impl Default for Config {
             par_red: false,
             tangent: None,
             steps_multi: false,
+            restart_struct: false,
         }
     }
 }
@@ -496,6 +502,12 @@ pub struct Model<F: Real> {
     /// geographic propagation of `W3XYP3` and the gradients of `W3DZXY` in
     /// place of the triangle kernels, and the global steps of `W3WAVE`.
     uq: Option<crate::prop_uq::UqState<F>>,
+    /// The tangents of the boundary spectra `BBPI0 / CG`, `BBPIN / CG` of
+    /// the coupled grids ([`Model::uq_push_boundary`]).
+    tl_bb: Option<(Handle, Handle)>,
+    /// With the UQ scheme, the latest end of the next global steps (the
+    /// sync time of `ww3_multi`); `None`: no limit.
+    pub step_end: Option<Time>,
     _f: PhantomData<F>,
 }
 
@@ -534,7 +546,9 @@ impl<F: Real> Model<F> {
     /// (`W3ULEV`, on the host, [`Config::host_level`]) take the wavenumbers
     /// of `WAVNU1` and WW3's deep-water test `KDCHCK = WN(1) min(DW_old, DW)
     /// >= 4` instead of `WAVNU3` and the bathymetric test of the triangle
-    /// path.
+    /// path. The ice fields mask no point (`W3UICE` without the `IC0`
+    /// switch, as in the IRI build). A restart in WW3's layout with
+    /// [`Config::restart_struct`].
     pub fn new_uq(client: Client, grid: &Grid, setup: &crate::uqgrid::UqSetup, inp: &Inputs, mut cfg: Config) -> Result<Model<F>> {
         cfg.host_level = true;
         anyhow::ensure!(setup.dtmax > 0.0 && setup.dtkth > 0.0, "DTMAX {} and DTKTH {} of the grid", setup.dtmax, setup.dtkth);
@@ -553,7 +567,16 @@ impl<F: Real> Model<F> {
         let sp = Spec::new(nk, nth, s.freq1 as f32, s.xfr as f32, s.thoff as f32);
         let dmin = s.dmin as f32;
         // `calm`: start from calm conditions, as WW3 does without a restart file
-        let mut rs = if inp.restart.as_os_str() == "calm" { Restart::calm(np, nspec) } else { Restart::read(&inp.restart)? };
+        let mut rs = if inp.restart.as_os_str() == "calm" {
+            Restart::calm(np, nspec)
+        } else if let (Some(setup), true) = (uq, cfg.restart_struct) {
+            // WW3's restart of the structured grid
+            let sg = &setup.sg;
+            let sea: Vec<u32> = (0..sg.nx * sg.ny).filter(|&i| sg.is_sea(i)).map(|i| i as u32).collect();
+            Restart::read_struct(&inp.restart, sg.nx, sg.ny, &sea)?
+        } else {
+            Restart::read(&inp.restart)?
+        };
         if rs.nsea != np || rs.nspec != nspec {
             bail!("restart NSEA {} NSPEC {} against grid {} nodes, {} components", rs.nsea, rs.nspec, np, nspec);
         }
@@ -891,6 +914,8 @@ impl<F: Real> Model<F> {
             d_dtdyn: upf(&vec![0.0; np]),
             tl,
             uq: None,
+            tl_bb: None,
+            step_end: None,
             sp,
             client,
             _f: PhantomData,
@@ -1022,7 +1047,14 @@ impl<F: Real> Model<F> {
             asf: vec![],
             fpis: vec![],
             tail: vec![],
-            map_full: None,
+            // the structured grids: MAPSTA over NX x NY, as WW3 writes it
+            map_full: self.uq.as_ref().map(|u| {
+                let mut full = u.map_base.clone();
+                for (s, &i) in u.pg.sea_ij.iter().enumerate() {
+                    full[i] = self.mapsta[s] + 8 * self.mapst2[s];
+                }
+                (u.tables.nx, u.tables.ny, full)
+            }),
         }
     }
 
@@ -1552,6 +1584,13 @@ impl<F: Real> Model<F> {
         let (tin, ice) = (*tin, flds[0].clone());
         self.tice = tin;
         self.d_ice = self.upf(&ice);
+        if self.uq.is_some() {
+            // the IRI build of the structured grids: W3UICE masks no point
+            // without the IC0 switch (the ice enters the IC2 and IS2 terms
+            // only), and the transparencies of W3UTRN ignore it
+            self.ice_c = ice;
+            return Ok(());
+        }
         let ficen = 0.5f32;
         let mut zero = vec![];
         for i in 0..self.np {
@@ -2061,7 +2100,15 @@ impl<F: Real> Model<F> {
     pub fn geographic(&mut self, ik: usize) {
         if let Some(u) = self.uq.as_ref() {
             let (dt0, dtn) = self.boundary_rd();
-            let bnd = (self.nbnd > 0).then(|| crate::prop_uq::UqBoundary { bsea: &self.d_bnode, nbnd: self.nbnd, bb0: &self.d_bb0, bbn: &self.d_bbn, dt0, dtn });
+            let bnd = (self.nbnd > 0).then(|| crate::prop_uq::UqBoundary {
+                bsea: &self.d_bnode,
+                nbnd: self.nbnd,
+                bb0: &self.d_bb0,
+                bbn: &self.d_bbn,
+                dt0,
+                dtn,
+                dbb: self.tl_bb.as_ref().map(|(a, b)| (a, b)),
+            });
             let secs = (self.time.secs() - Time(self.time.0, 0).secs()) as f64;
             let p = &u.pg.params;
             let n = u.geographic(
@@ -2414,6 +2461,65 @@ impl<F: Real> Model<F> {
         Ok(bnode)
     }
 
+    /// The group velocities `CG[ik][node]` on the device (`ik = 0 .. NK+1`).
+    pub fn cg_handle(&self) -> &Handle {
+        &self.d_cg
+    }
+
+    /// The boundary points of a grid fed by another one (`ww3_multi`): the
+    /// points of `MAPSTA = 2` (in the order of the nodes, WW3's order of
+    /// the boundary points), with no data yet. Returns their number.
+    pub fn uq_boundary_init(&mut self) -> usize {
+        let nspec = self.nk * self.nth;
+        let bnode: Vec<u32> = (0..self.np).filter(|&i| self.iobp[i] == 2).map(|i| i as u32).collect();
+        let mut bidx = vec![u32::MAX; self.np];
+        for (b, &i) in bnode.iter().enumerate() {
+            bidx[i as usize] = b as u32;
+        }
+        let nb = bnode.len();
+        self.nbnd = nb;
+        if nb > 0 {
+            self.d_bnode = self.client.create_from_slice(u32::as_bytes(&bnode));
+            self.d_bidx = self.client.create_from_slice(u32::as_bytes(&bidx));
+            let z = vec![0.0; nb * nspec];
+            self.d_bb0 = self.upd(&z);
+            self.d_bbn = self.upd(&z);
+            if self.tl.is_some() {
+                self.tl_bb = Some((self.upd(&z), self.upd(&z)));
+            }
+        }
+        self.bnode = bnode;
+        self.tbpi0 = None;
+        self.tbpin = None;
+        nb
+    }
+
+    /// New boundary data of a grid fed by another one at time `t`
+    /// (`WMIOBG` then `W3UBPT`): `BBPI0` takes the previous `BBPIN`, which
+    /// becomes `bbn` (`BBPI / CG`, `[b nspec + isp]`), and likewise their
+    /// tangents with `dbbn`; `TBPI0 = TBPIN`, `TBPIN = t` (both `t` the first
+    /// time).
+    pub fn uq_push_boundary(&mut self, bbn: Handle, dbbn: Option<Handle>, t: Time) {
+        self.d_bb0 = std::mem::replace(&mut self.d_bbn, bbn);
+        if let (Some((b0, bn)), Some(d)) = (self.tl_bb.as_mut(), dbbn) {
+            *b0 = std::mem::replace(bn, d);
+        }
+        self.tbpi0 = Some(self.tbpin.unwrap_or(t));
+        self.tbpin = Some(t);
+    }
+
+    /// Mask the nodes `nodes` for good (`MAPST2 + bit`, `MAPSTA < 0`), as
+    /// the inferred land of `ww3_multi` (`bit` 4), then update the flags and
+    /// the maps.
+    pub fn mask_points(&mut self, nodes: &[u32], bit: i32) {
+        for &i in nodes {
+            let i = i as usize;
+            self.mapst2[i] |= bit;
+            self.mapsta[i] = -self.mapsta[i].abs();
+        }
+        self.upload_flags();
+    }
+
     /// The device buffer of the tangent of the spectra in a tangent run
     /// (layout of [`Model::d_va`]), for the checks.
     pub fn tangent_handle(&self) -> Option<&Handle> {
@@ -2432,6 +2538,9 @@ impl<F: Real> Model<F> {
             if tn.secs() > ts {
                 end = end.min(tn.secs());
             }
+        }
+        if let Some(c) = self.step_end {
+            end = end.min(c.secs());
         }
         let u = self.uq.as_mut().expect("UQ scheme");
         self.cfg.dtg = u.steps.next(ts, end);

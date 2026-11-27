@@ -56,6 +56,33 @@
 //!     (iy NX + ix, UNDEF off the sea points). The global steps are those
 //!     of ww3_shel (each hour in equal steps of at most DTMAX), or with
 //!     --steps multi those of ww3_multi (DTMAX, then the rest of the hour).
+//! hww3-prop multi CONFIG.json [--f64] [--hours H|--stop T] --out DIR [--start T] [--restart-out DIR]
+//!     [--tangent INIT] [--init-factor F] [--out64] [--no-cth] [--no-ck] [--check-exchange]
+//!     The grids of ww3_multi coupled on one GPU (the IRI configuration):
+//!     CONFIG lists the grids, the regular one first then the polar ones in
+//!     rank order, each a grid directory of the UQ scheme with its restart
+//!     (WW3's layout of the structured grids unless "restart_struct" is
+//!     false; "calm" with --start), forcing ("wind", "current", "ice",
+//!     "level": files of the sea points, hww3-pre field-struct), "sources"
+//!     and "ice_ref", and "scrip" the raw SCRIP links of each polar grid
+//!     (scripts/scrip_rmp_raw.py; without them, no feedback):
+//!       {"grids": [{"name": "IRIGLOB-7M", "dir": ..., "restart": ...}, ...],
+//!        "scrip": ["DIR_002_001", "DIR_003_001"]}
+//!     Each sync interval of ww3_multi (the global steps of ww3_multi, DTMAX
+//!     then the rest of the hour): the regular grid steps, its spectra give
+//!     the boundary data of the polar grids (bilinear, hww3_wave::couple),
+//!     the polar grids step to the same time with these data interpolated
+//!     in time, then overwrite the regular grid under them (SCRIP weights)
+//!     and its points of inferred land stay masked. Hourly H_s and T_m02 of
+//!     every grid on its NX x NY grid in DIR/<name>/, restarts per grid in
+//!     WW3's layout with --restart-out, the tangent through the exchanges
+//!     with --tangent; DIR/<name>/boundary.u32, corners_<polar>.u32 and
+//!     receivers_<polar>.u32 list the sea points of the exchange zones.
+//!     --check-exchange compares both exchanges with their
+//!     CPU transcriptions on the state of the start and stops. Not done:
+//!     the zero-length W3WAVE call of ww3_multi at the output times (it
+//!     only recomputes u*, tau_w and CHARN, which the source kernels
+//!     recompute at each step without using the previous values).
 //! hww3-prop check-uq <uq grid dir> --restart FILE [--f64] [--ik K1,K2,..] [--tangent INIT] [--h H] [--bnd-test]
 //!     The UQ scheme after the first step's forcing: the geographic step
 //!     of the frequencies K (default 1, NK/2 and NK, 1-based) on the GPU
@@ -1213,8 +1240,274 @@ fn check_steps(grid: &Grid, geo: &Geometry, a: &Args) -> Result<()> {
     Ok(())
 }
 
+/// One grid of a `multi` configuration.
+struct MultiGrid {
+    name: String,
+    dir: PathBuf,
+    inp: Inputs,
+}
+
+/// `multi CONFIG.json`: the grids of `ww3_multi` coupled on one GPU (see
+/// the source header).
+fn multi<F: Real>(a: &Args) -> Result<()> {
+    use hww3_wave::couple::{BoundaryTable, FeedbackTable, ScripLinks};
+    use hww3_wave::multi::{BoundaryDev, FeedbackDev};
+    use hww3_wave::uqgrid::UqSetup;
+    let t_all = Instant::now();
+    let conf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&a.grid)?)?;
+    let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(PathBuf::from);
+    let start = a.opts.get("--start").map(|s| Time::parse(s)).transpose()?;
+    let mut grids = vec![];
+    for g in conf["grids"].as_array().ok_or_else(|| anyhow::anyhow!("{}: no \"grids\"", a.grid.display()))? {
+        let dir = s(g, "dir").ok_or_else(|| anyhow::anyhow!("grid without \"dir\""))?;
+        let grid = Grid::read(&dir)?;
+        let inp = Inputs {
+            restart: s(g, "restart").unwrap_or_else(|| PathBuf::from("calm")),
+            current: s(g, "current"),
+            level: s(g, "level"),
+            ice: s(g, "ice"),
+            nest: None,
+            wind: s(g, "wind"),
+            sources: s(g, "sources"),
+            start,
+            ice_ref: match s(g, "ice_ref") {
+                Some(n) => Some(hww3_wave::srce_ice::IceRefInputs::load(&dir, &n, &grid)?),
+                None => None,
+            },
+        };
+        let name = g["name"].as_str().map(String::from).unwrap_or_else(|| dir.file_name().unwrap().to_string_lossy().to_string());
+        grids.push((MultiGrid { name, dir, inp }, grid));
+    }
+    anyhow::ensure!(grids.len() >= 2, "a coupled run needs a regular grid and at least one polar grid");
+    let setups: Vec<UqSetup> = grids.iter().map(|(g, _)| UqSetup::read(&g.dir)).collect::<Result<_>>()?;
+    // the static tables (WMGLOW, SCRIP_WRAPPER, WMGHGH)
+    let t0 = Instant::now();
+    let bnd: Vec<BoundaryTable> = setups[1..].iter().map(|p| BoundaryTable::new(&setups[0].sg, &p.sg)).collect::<Result<_>>()?;
+    let scrip: Vec<Option<PathBuf>> = (1..grids.len()).map(|j| conf.get("scrip").and_then(|v| v.get(j - 1)).and_then(|x| x.as_str()).map(PathBuf::from)).collect();
+    let fb = if scrip.iter().all(|x| x.is_some()) {
+        let links: Vec<ScripLinks> = scrip.iter().map(|d| ScripLinks::read(d.as_ref().unwrap())).collect::<Result<_>>()?;
+        let srcs: Vec<(&hww3_wave::structgrid::StructGrid, &ScripLinks)> = setups[1..].iter().zip(&links).map(|(p, l)| (&p.sg, l)).collect();
+        let br: Vec<&BoundaryTable> = bnd.iter().collect();
+        Some(FeedbackTable::new(&setups[0].sg, &srcs, &br)?)
+    } else {
+        println!("no SCRIP links for every polar grid (\"scrip\"): no feedback into {}", grids[0].0.name);
+        None
+    };
+    for (j, t) in bnd.iter().enumerate() {
+        let n2: std::collections::BTreeSet<u32> = t.src.iter().copied().filter(|&x| x != u32::MAX).collect();
+        println!("{} <- {}: {} boundary points from {} sea points (NBI2)", grids[j + 1].0.name, grids[0].0.name, t.nbnd(), n2.len());
+    }
+    if let Some(f) = &fb {
+        for j in 0..bnd.len() {
+            println!("{} <- {}: {} receivers, {} links", grids[0].0.name, grids[j + 1].0.name, f.rec[j].len(), f.src[j].len());
+        }
+        println!("{}: {} bilinear corners never overwritten, {} points of inferred land", grids[0].0.name, f.corners, f.inferred_land.len());
+    }
+    println!("coupling tables in {:.1} s", t0.elapsed().as_secs_f64());
+    // the models, one client
+    let device = Device::cuda(0);
+    let client = hww3_wave::burn_ext::client(&device)?;
+    let mut cfg = Config::default();
+    cfg.steps_multi = true;
+    cfg.restart_struct = conf.get("restart_struct").and_then(|v| v.as_bool()).unwrap_or(true);
+    perturbations(a, &mut cfg)?;
+    if let Some(u) = a.opts.get("--units") {
+        cfg.units = u.parse()?;
+    }
+    cfg.flcth = !a.flags.contains("--no-cth");
+    cfg.flck = !a.flags.contains("--no-ck");
+    let mut ms: Vec<Model<F>> = vec![];
+    for ((g, grid), setup) in grids.iter().zip(&setups) {
+        let t = Instant::now();
+        ms.push(Model::<F>::new_uq(client.clone(), grid, setup, &g.inp, cfg.clone())?);
+        println!("{}: {} sea points, set-up {:.1} s", g.name, grid.lon.len(), t.elapsed().as_secs_f64());
+    }
+    let (nk, nth) = (ms[0].nk, ms[0].nth);
+    // inferred land (MAPST2 + 4), for good
+    if let Some(f) = &fb {
+        ms[0].mask_points(&f.inferred_land, 4);
+    }
+    let bdev: Vec<BoundaryDev<F>> = bnd.iter().map(|t| BoundaryDev::new(&client, t)).collect();
+    let fdev: Vec<FeedbackDev<F>> = match &fb {
+        Some(f) => (0..bnd.len()).map(|j| FeedbackDev::new(&client, f, j)).collect(),
+        None => vec![],
+    };
+    for (j, t) in bnd.iter().enumerate() {
+        let nb = ms[j + 1].uq_boundary_init();
+        anyhow::ensure!(nb == t.nbnd(), "{}: {nb} points of MAPSTA = 2 in the model, {} in the table", grids[j + 1].0.name, t.nbnd());
+    }
+    // boundary data and feedback, value and tangent
+    let push = |ms: &mut Vec<Model<F>>| {
+        let t = ms[0].time;
+        for j in 0..bdev.len() {
+            let np0 = ms[0].np;
+            let b = bdev[j].stage(&client, &ms[0].d_va, ms[0].cg_handle(), np0, nk, nth);
+            let db = ms[0].tangent_handle().map(|h| bdev[j].stage(&client, h, ms[0].cg_handle(), np0, nk, nth));
+            ms[j + 1].uq_push_boundary(b, db, t);
+        }
+    };
+    let feed = |ms: &mut Vec<Model<F>>| {
+        for (j, f) in fdev.iter().enumerate() {
+            let (a0, rest) = ms.split_at_mut(1);
+            let (m0, mp) = (&a0[0], &rest[j]);
+            f.apply(&client, &m0.d_va, m0.cg_handle(), m0.np, &mp.d_va, mp.cg_handle(), mp.np, nk, nth);
+            if let (Some(d0), Some(dp)) = (m0.tangent_handle(), mp.tangent_handle()) {
+                f.apply(&client, d0, m0.cg_handle(), m0.np, dp, mp.cg_handle(), mp.np, nk, nth);
+            }
+        }
+    };
+    let t_start = ms[0].time;
+    for (m, (g, _)) in ms.iter().zip(&grids) {
+        anyhow::ensure!(m.time == t_start, "{} starts at {}, {} at {t_start}", g.name, m.time, grids[0].0.name);
+    }
+    if a.flags.contains("--check-exchange") {
+        return check_exchange(&mut ms, &bnd, fb.as_ref(), &bdev, &fdev, &client);
+    }
+    // the initialisation of WMINIT: BBPIN from the state at the start
+    push(&mut ms);
+    let hours: i64 = a.opts.get("--hours").map(|h| h.parse()).transpose()?.unwrap_or(12);
+    let stop = match a.opts.get("--stop") {
+        Some(s) => Time::parse(s)?,
+        None => Time::from_secs(t_start.secs() + 3600 * hours),
+    };
+    let out = PathBuf::from(a.opts.get("--out").cloned().unwrap_or_else(|| "multi_out".into()));
+    let out64 = a.flags.contains("--out64");
+    let dirs: Vec<PathBuf> = grids.iter().map(|(g, _)| out.join(&g.name)).collect();
+    for d in &dirs {
+        std::fs::create_dir_all(d)?;
+    }
+    // the exchange zones, for the comparisons (sea points, u32): the
+    // boundary points of each polar grid, the bilinear corners and the
+    // receivers of each polar grid in the regular grid
+    let u32s = |p: PathBuf, v: &[u32]| std::fs::write(p, v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>());
+    for (j, t) in bnd.iter().enumerate() {
+        u32s(dirs[j + 1].join("boundary.u32"), &t.isbpi)?;
+        let c: std::collections::BTreeSet<u32> = t.src.iter().copied().filter(|&x| x != u32::MAX).collect();
+        u32s(dirs[0].join(format!("corners_{}.u32", grids[j + 1].0.name)), &c.into_iter().collect::<Vec<u32>>())?;
+        if let Some(f) = &fb {
+            u32s(dirs[0].join(format!("receivers_{}.u32", grids[j + 1].0.name)), &f.rec[j])?;
+        }
+    }
+    let tag = |t: Time| if t.1 % 10000 == 0 { format!("{:08}{:02}", t.0, t.1 / 10000) } else { format!("{:08}{:04}", t.0, t.1 / 100) };
+    if t_start.secs() % 3600 == 0 {
+        for (m, d) in ms.iter_mut().zip(&dirs) {
+            write_hourly(m, d, &tag(t_start), out64)?;
+        }
+    }
+    println!("coupled run {t_start} to {stop}, set-up {:.1} s", t_all.elapsed().as_secs_f64());
+    let t_run = Instant::now();
+    let (mut t_ex, mut t_grid) = (0f64, vec![0f64; ms.len()]);
+    let mut intervals = 0;
+    while ms[0].time < stop {
+        let t = Instant::now();
+        ms[0].step_end = Some(stop);
+        ms[0].step()?;
+        ms[0].sync();
+        t_grid[0] += t.elapsed().as_secs_f64();
+        let t1 = ms[0].time;
+        let t = Instant::now();
+        push(&mut ms);
+        ms[0].sync();
+        t_ex += t.elapsed().as_secs_f64();
+        for j in 1..ms.len() {
+            let t = Instant::now();
+            while ms[j].time < t1 {
+                ms[j].step_end = Some(t1);
+                ms[j].step()?;
+            }
+            ms[j].sync();
+            t_grid[j] += t.elapsed().as_secs_f64();
+            anyhow::ensure!(ms[j].time == t1, "{} at {} after the sync time {t1}", grids[j].0.name, ms[j].time);
+        }
+        let t = Instant::now();
+        feed(&mut ms);
+        ms[0].sync();
+        t_ex += t.elapsed().as_secs_f64();
+        intervals += 1;
+        if t1.secs() % 3600 == 0 || t1 == stop {
+            for (j, (m, d)) in ms.iter_mut().zip(&dirs).enumerate() {
+                let (hs, _) = write_hourly(m, d, &tag(t1), out64)?;
+                let v: Vec<f64> = hs.iter().filter(|&&h| h > UNDEF).map(|&h| h as f64).collect();
+                if t1.secs() % 21600 == 0 || t1 == stop {
+                    println!("{t1}: {} mean H_s {:.4} m ({} steps)", grids[j].0.name, v.iter().sum::<f64>() / v.len().max(1) as f64, m.itstep);
+                }
+            }
+        }
+    }
+    let wall = t_run.elapsed().as_secs_f64();
+    let day = (stop.secs() - t_start.secs()) as f64 / 86400.0;
+    println!(
+        "{intervals} sync intervals in {wall:.1} s: {:.1} s per model day; {}; exchanges {:.2} s",
+        wall / day,
+        grids.iter().zip(&t_grid).map(|((g, _), t)| format!("{} {:.1} s", g.name, t)).collect::<Vec<_>>().join(", "),
+        t_ex
+    );
+    if let Some(dr) = a.opts.get("--restart-out") {
+        std::fs::create_dir_all(dr)?;
+        for (m, (g, _)) in ms.iter().zip(&grids) {
+            let p = Path::new(dr).join(format!("restart_{}.ww3", g.name));
+            m.restart_state().write(&p)?;
+            println!("restart {} at {}", p.display(), m.time);
+        }
+    }
+    let summary = json!({
+        "config": a.grid.display().to_string(), "precision": <F as hww3_wave::backend::Scalar>::NAME,
+        "start": t_start.to_string(), "stop": stop.to_string(), "intervals": intervals,
+        "wall_seconds": wall, "seconds_per_model_day": wall / day, "exchange_seconds": t_ex,
+        "grids": grids.iter().zip(&t_grid).zip(&ms).map(|(((g, _), t), m)| json!({"name": g.name, "seconds": t, "itstep": m.itstep})).collect::<Vec<_>>(),
+        "tangent": cfg.tangent, "init_factor": cfg.init_factor,
+    });
+    std::fs::write(out.join("summary.json"), serde_json::to_string_pretty(&summary)?)?;
+    Ok(())
+}
+
+/// `multi --check-exchange`: both exchanges of the GPU against their CPU
+/// transcriptions ([`hww3_wave::couple::stage_boundary`],
+/// [`hww3_wave::couple::feedback`]) on the spectra of the start.
+#[allow(clippy::too_many_arguments)]
+fn check_exchange<F: Real>(
+    ms: &mut [Model<F>],
+    bnd: &[hww3_wave::couple::BoundaryTable],
+    fb: Option<&hww3_wave::couple::FeedbackTable>,
+    bdev: &[hww3_wave::multi::BoundaryDev<F>],
+    fdev: &[hww3_wave::multi::FeedbackDev<F>],
+    client: &cubecl::client::Client,
+) -> Result<()> {
+    let (nk, nth) = (ms[0].nk, ms[0].nth);
+    let nspec = nk * nth;
+    let host = |m: &Model<F>| (m.download_f64(&m.d_va), m.device_cg().iter().map(|&x| x as f64).collect::<Vec<f64>>());
+    let (va0, cg0) = host(&ms[0]);
+    let np0 = ms[0].np;
+    for (j, t) in bnd.iter().enumerate() {
+        let cpu = hww3_wave::couple::stage_boundary(t, &va0, &cg0, np0, nk, nth);
+        let gpu = ms[0].download_f64(&bdev[j].stage(client, &ms[0].d_va, ms[0].cg_handle(), np0, nk, nth));
+        let mx = cpu.iter().fold(0f64, |x, &y| x.max(y.abs())).max(1e-300);
+        let d = cpu.iter().zip(&gpu).fold(0f64, |x, (p, q)| x.max((p - q).abs()));
+        println!("boundary data of polar grid {}: {} points x {nspec}, max |gpu - cpu| / max {:.3e}", j + 1, t.nbnd(), d / mx);
+    }
+    if let Some(f) = fb {
+        for j in 0..fdev.len() {
+            let (vas, cgs) = host(&ms[j + 1]);
+            let mut cpu = va0.clone();
+            hww3_wave::couple::feedback(f, j, &mut cpu, &cg0, np0, &vas, &cgs, ms[j + 1].np, nk, nth);
+            let (a0, rest) = ms.split_at_mut(1);
+            fdev[j].apply(client, &a0[0].d_va, a0[0].cg_handle(), np0, &rest[j].d_va, rest[j].cg_handle(), rest[j].np, nk, nth);
+            let gpu = a0[0].download_f64(&a0[0].d_va);
+            let mx = cpu.iter().fold(0f64, |x, &y| x.max(y.abs())).max(1e-300);
+            let d = cpu.iter().zip(&gpu).fold(0f64, |x, (p, q)| x.max((p - q).abs()));
+            let changed = (0..np0).filter(|&i| (0..nspec).any(|q| cpu[((q / nth) * np0 + i) * nth + q % nth] != va0[((q / nth) * np0 + i) * nth + q % nth])).count();
+            println!("feedback of polar grid {}: {} receivers ({changed} changed), max |gpu - cpu| / max {:.3e} over the whole grid", j + 1, f.rec[j].len(), d / mx);
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let a = parse()?;
+    if a.cmd == "multi" {
+        // the second argument is the configuration, not a grid
+        return if a.flags.contains("--f64") { multi::<f64>(&a) } else { multi::<f32>(&a) };
+    }
     if a.cmd == "restart-copy" {
         // the second argument is the restart, not a grid
         let t = Instant::now();

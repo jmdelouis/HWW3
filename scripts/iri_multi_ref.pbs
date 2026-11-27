@@ -1,0 +1,139 @@
+#!/bin/bash
+#PBS -N hww3_multi
+#PBS -q mpi_4
+#PBS -l select=4:ncpus=28:mpiprocs=28:mem=115g
+#PBS -l walltime=00:30:00
+#PBS -j oe
+#
+# ww3_multi reference of the IRI configuration: IRIGLOB-7M, ARC-15KM and
+# ANTARC-15KM coupled as in the IRI run (ranks 1/2/3, group 1, all processes,
+# IOSTYP 2: the last process writes the outputs), with the executables of the
+# IRI build (read only), the mod_defs and forcing of scripts/iri_multi_prep.pbs
+# and only hourly H_s fields (no point output), in $D/$RUN:
+#   scrip the SCRIP weights of the feedback alone (file SCRIP_STOP: each pair
+#         of grids on its own process, rmp_src_to_dst_conserv_00[23]_001.nc
+#         written, then stop; the build has SCRIPNC but not SCRIPMPI, so
+#         without SCRIP_STOP every process computes both pairs serially), on
+#         3 processes of the sequential queue;
+#   test  from calm, 2019-01-01 00h to 01h with the rmp files of scrip (cost
+#         estimate);
+#   run1  spin-up from calm, 2019-01-01 00h to 2019-01-02 00h, restarts of the
+#         three grids at 2019-01-02 00h;
+#   run2  reference from the restarts of run1, 2019-01-02 00h to 12h, restarts
+#         at 12h.
+# Each run ends with ww3_ounf (one netCDF file of H_s per grid).
+#   qsub -v RUN=scrip -q sequentiel -l select=1:ncpus=3:mpiprocs=3:mem=40g -l walltime=48:00:00 scripts/iri_multi_ref.pbs
+#   qsub -v RUN=test scripts/iri_multi_ref.pbs
+#   qsub -v RUN=run1 -q mpi_4 -l walltime=01:30:00 scripts/iri_multi_ref.pbs
+set -e
+M=/home/datawork-WW3/MODEL/prod_forecast_Ifremer3_20260309_MTAG2
+D=/home1/scratch/jmdeloui/HWW3/iri_multi
+GRIDS="IRIGLOB-7M ARC-15KM ANTARC-15KM"
+RUN=${RUN:-test}
+case $RUN in
+  scrip) T0='20190101 000000'; T1='20190101 010000'; RS=$T1 ;;
+  test) T0='20190101 000000'; T1='20190101 010000'; RS=$T1 ;;
+  run1) T0='20190101 000000'; T1='20190102 000000'; RS=$T1 ;;
+  run2) T0='20190102 000000'; T1='20190102 120000'; RS=$T1 ;;
+  *) echo "unknown RUN $RUN"; exit 1 ;;
+esac
+source /usr/share/Modules/3.2.10/init/bash
+module purge
+module load intel-comp/18 impi/2018.1.163
+NC=/home/datawork-wave/NETCDF2019/INTEL/lib
+export LD_LIBRARY_PATH=$NC:$LD_LIBRARY_PATH
+R=$D/$RUN
+mkdir -p $R
+cd $R
+exec > $D/logs/$RUN.log 2>&1
+for G in $GRIDS; do
+  ln -sf $D/mod_def.$G mod_def.$G
+  for f in wind current ice; do [ -f $D/forcing/$f.$G ] && ln -sf $D/forcing/$f.$G $f.$G; done
+done
+case $RUN in
+  scrip) touch SCRIP_STOP ;;
+  test|run1) cp -p $D/scrip/rmp_*.nc . ;;
+  run2) for G in $GRIDS; do cp -p $D/run1/restart001.$G restart.$G; done
+        cp -p $D/run1/rmp_*.nc . ;;
+esac
+ls -la
+cat > ww3_multi.nml <<EOF
+&DOMAIN_NML
+  DOMAIN%NRINP  = 3
+  DOMAIN%NRGRD  = 3
+  DOMAIN%UNIPTS = F
+  DOMAIN%IOSTYP = 2
+  DOMAIN%UPPROC = T
+  DOMAIN%PSHARE = T
+  DOMAIN%START  = '$T0'
+  DOMAIN%STOP   = '$T1'
+/
+&INPUT_GRID_NML
+  INPUT(1)%NAME                  = 'cur_l4_rep'
+  INPUT(1)%FORCING%CURRENTS      = T
+  INPUT(2)%NAME                  = 'wind_era5'
+  INPUT(2)%FORCING%WINDS         = T
+  INPUT(3)%NAME                  = 'ice_era5'
+  INPUT(3)%FORCING%ICE_CONC      = T
+/
+&MODEL_GRID_NML
+MODEL(1)%NAME                  = 'IRIGLOB-7M'
+  MODEL(1)%FORCING%CURRENTS      = 'native'
+  MODEL(1)%FORCING%WINDS         = 'native'
+  MODEL(1)%RESOURCE              = 1 1 0.00 1.00 f
+MODEL(2)%NAME                  = 'ARC-15KM'
+  MODEL(2)%FORCING%CURRENTS      = 'native'
+  MODEL(2)%FORCING%WINDS         = 'native'
+  MODEL(2)%FORCING%ICE_CONC      = 'native'
+  MODEL(2)%RESOURCE              = 2 1 0.00 1.00 f
+MODEL(3)%NAME                  = 'ANTARC-15KM'
+  MODEL(3)%FORCING%CURRENTS      = 'native'
+  MODEL(3)%FORCING%WINDS         = 'native'
+  MODEL(3)%FORCING%ICE_CONC      = 'native'
+  MODEL(3)%RESOURCE              = 3 1 0.00 1.00 f
+/
+&OUTPUT_TYPE_NML
+  ALLTYPE%FIELD%LIST     = 'HS'
+/
+&OUTPUT_DATE_NML
+  ALLDATE%FIELD               = '$T0' '3600' '$T1'
+  ALLDATE%POINT               = '$T0' '0' '$T1'
+  ALLDATE%TRACK               = '$T0' '0' '$T1'
+  ALLDATE%RESTART             = '$RS' '3600' '$RS'
+  ALLDATE%BOUNDARY            = '$T0' '0' '$T1'
+  ALLDATE%PARTITION           = '$T0' '0' '$T1'
+/
+&HOMOG_COUNT_NML
+/
+&HOMOG_INPUT_NML
+/
+EOF
+NP=$(wc -l < $PBS_NODEFILE)
+NN=$(sort -u $PBS_NODEFILE | wc -l)
+SECONDS=0
+mpirun -np $NP $M/bin/ww3_multi > ww3_multi.out 2>&1 || { tail -40 ww3_multi.out; tail -40 log.mww3; [ "$RUN" = scrip ] || exit 1; }
+echo "ww3_multi $RUN on $NP ranks ($NN nodes): $SECONDS s"
+grep -E "Initialization time|Elapsed time" log.mww3
+if [ "$RUN" = scrip ]; then ls -la rmp_*.nc; exit 0; fi
+for G in $GRIDS; do
+  mkdir -p ounf_$G; cd ounf_$G
+  ln -sf ../mod_def.$G mod_def.ww3
+  ln -sf ../out_grd.$G out_grd.ww3
+  cat > ww3_ounf.nml <<EOF
+&FIELD_NML
+  FIELD%TIMESTART  = '$T0'
+  FIELD%TIMESTRIDE = '3600'
+  FIELD%LIST       = 'HS'
+  FIELD%PARTITION  = '0'
+  FIELD%TYPE       = 4
+/
+&FILE_NML
+  FILE%PREFIX = 'ww3.$G.'
+  FILE%NETCDF = 4
+/
+EOF
+  $M/bin/ww3_ounf > ww3_ounf.out 2>&1 || { tail -20 ww3_ounf.out; exit 1; }
+  for f in ww3.$G.*.nc; do mv $f ../; done
+  cd ..
+done
+ls -la
