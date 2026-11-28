@@ -248,3 +248,9 @@ Costs:
   core-hours.
 - Most of that hour is the second global step of 1080 s, which suggests
   the source-term step stays near its minimum while the young seas grow.
+- The 6 h from 01h to 07h ran on 6 nodes with 20 ranks per node, in four
+  chained jobs (01-02h, 02-04h, 04-06h, 06-07h). They took 16.4, 17.8,
+  11.7 and 7.4 min, 149 core-hours in all.
+- Each job spends about 3.4 min starting up (initialisation and reading
+  the restarts). The cost per model hour fell as the seas matured, from
+  about 13 min for the first hour to about 3.5 min for the last.
