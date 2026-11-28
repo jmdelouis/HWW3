@@ -10,31 +10,48 @@
 # IOSTYP 2: the last process writes the outputs), with the executables of the
 # IRI build (read only), the mod_defs and forcing of scripts/iri_multi_prep.pbs
 # and only hourly H_s fields (no point output), in $D/$RUN:
-#   scrip the SCRIP weights of the feedback alone (file SCRIP_STOP: each pair
-#         of grids on its own process, rmp_src_to_dst_conserv_00[23]_001.nc
-#         written, then stop; the build has SCRIPNC but not SCRIPMPI, so
-#         without SCRIP_STOP every process computes both pairs serially), on
-#         3 processes of the sequential queue;
-#   test  from calm, 2019-01-01 00h to 01h with the rmp files of scrip (cost
-#         estimate);
+#   scrip  the SCRIP weights of the feedback alone (file SCRIP_STOP: each
+#          pair of grids on its own process, rmp_src_to_dst_conserv_00[23]_001.nc
+#          written, then stop; the build has SCRIPNC but not SCRIPMPI, so
+#          without SCRIP_STOP every process computes the pairs serially), on
+#          2 processes of the omp queue (4.4 h); the process that finishes
+#          first crashes in the SCRIP_STOP clean-up of WMGHGH (SIGSEGV,
+#          wmgridmd.F90:2210) and takes the other down, so only the ANTARC
+#          file (003_001) survived;
+#   scrip2 the remaining ARC weights (002_001) without SCRIP_STOP, the ANTARC
+#          file of scrip being read: ww3_multi is stopped as soon as the time
+#          stepping starts (header of the status table in log.mww3), and both
+#          files are gathered in $D/scrip;
+#   test   from calm, 2019-01-01 00h to 01h with the rmp files of scrip (cost
+#          estimate);
 #   run1  spin-up from calm, 2019-01-01 00h to 2019-01-02 00h, restarts of the
 #         three grids at 2019-01-02 00h;
 #   run2  reference from the restarts of run1, 2019-01-02 00h to 12h, restarts
 #         at 12h.
+#   wAA_BB warm reference on 2019-01-01 from AAh to BBh, from the restarts
+#          at AAh of test (AA = 01) or of the run wXX_AA; the 6 h reference
+#          (01h to 07h) is a chain of these, each job under 100 core-hours,
+#          on 6 nodes with 20 ranks per node (28 per node runs out of
+#          memory at about 4.3 GB per rank).
 # Each run ends with ww3_ounf (one netCDF file of H_s per grid).
-#   qsub -v RUN=scrip -q sequentiel -l select=1:ncpus=3:mpiprocs=3:mem=40g -l walltime=48:00:00 scripts/iri_multi_ref.pbs
+#   qsub -v RUN=scrip -q omp -l select=1:ncpus=2:mpiprocs=2:mem=40g -l walltime=24:00:00 scripts/iri_multi_ref.pbs
+#   qsub -v RUN=scrip2 -q omp -l select=1:ncpus=2:mpiprocs=2:mem=40g -l walltime=24:00:00 scripts/iri_multi_ref.pbs
 #   qsub -v RUN=test scripts/iri_multi_ref.pbs
 #   qsub -v RUN=run1 -q mpi_4 -l walltime=01:30:00 scripts/iri_multi_ref.pbs
+#   qsub -v RUN=w01_02 -q mpi_6 -l select=6:ncpus=28:mpiprocs=20:mem=115g -l walltime=00:30:00 scripts/iri_multi_ref.pbs
 set -e
 M=/home/datawork-WW3/MODEL/prod_forecast_Ifremer3_20260309_MTAG2
 D=/home1/scratch/jmdeloui/HWW3/iri_multi
 GRIDS="IRIGLOB-7M ARC-15KM ANTARC-15KM"
 RUN=${RUN:-test}
 case $RUN in
-  scrip) T0='20190101 000000'; T1='20190101 010000'; RS=$T1 ;;
+  scrip|scrip2) T0='20190101 000000'; T1='20190101 010000'; RS=$T1 ;;
   test) T0='20190101 000000'; T1='20190101 010000'; RS=$T1 ;;
   run1) T0='20190101 000000'; T1='20190102 000000'; RS=$T1 ;;
   run2) T0='20190102 000000'; T1='20190102 120000'; RS=$T1 ;;
+  w[0-2][0-9]_[0-2][0-9]) A=${RUN:1:2}; B=${RUN:4:2}
+    T0="20190101 ${A}0000"; T1="20190101 ${B}0000"; RS=$T1
+    if [ $A = 01 ]; then PREV=test; else PREV=$(cd $D && ls -d w[0-2][0-9]_$A | head -1); fi ;;
   *) echo "unknown RUN $RUN"; exit 1 ;;
 esac
 source /usr/share/Modules/3.2.10/init/bash
@@ -52,9 +69,12 @@ for G in $GRIDS; do
 done
 case $RUN in
   scrip) touch SCRIP_STOP ;;
+  scrip2) cp -p $D/scrip/rmp_src_to_dst_conserv_003_001.nc . ;;
   test|run1) cp -p $D/scrip/rmp_*.nc . ;;
   run2) for G in $GRIDS; do cp -p $D/run1/restart001.$G restart.$G; done
         cp -p $D/run1/rmp_*.nc . ;;
+  w*) for G in $GRIDS; do cp -p $D/$PREV/restart001.$G restart.$G; done
+      cp -p $D/scrip/rmp_*.nc . ;;
 esac
 ls -la
 cat > ww3_multi.nml <<EOF
@@ -111,6 +131,20 @@ EOF
 NP=$(wc -l < $PBS_NODEFILE)
 NN=$(sort -u $PBS_NODEFILE | wc -l)
 SECONDS=0
+if [ "$RUN" = scrip2 ]; then
+  mpirun -np $NP $M/bin/ww3_multi > ww3_multi.out 2>&1 &
+  MP=$!
+  while kill -0 $MP 2> /dev/null; do
+    if grep -q "Time (sync rank 1)" log.mww3 2> /dev/null; then sleep 30; kill $MP; break; fi
+    sleep 30
+  done
+  wait $MP || true
+  echo "ww3_multi $RUN on $NP ranks: $SECONDS s"
+  grep -E "Calling|forrtl|WARNING: SCRIP" ww3_multi.out | sort | uniq -c
+  cp -p rmp_src_to_dst_conserv_002_001.nc $D/scrip/
+  ls -la $D/scrip/rmp_*.nc
+  exit 0
+fi
 mpirun -np $NP $M/bin/ww3_multi > ww3_multi.out 2>&1 || { tail -40 ww3_multi.out; tail -40 log.mww3; [ "$RUN" = scrip ] || exit 1; }
 echo "ww3_multi $RUN on $NP ranks ($NN nodes): $SECONDS s"
 grep -E "Initialization time|Elapsed time" log.mww3

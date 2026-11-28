@@ -220,3 +220,31 @@ established kernel differs there by 1.6e-3 from the CPU, and the CPU by
 vanishes (`BTOVER = 0`, where Lambda jumps to zero, so that the cumulative
 rate of the shorter waves jumps too) and at the floor of the saturation
 (`1e-14`); it takes the one-sided derivative there.
+
+## The `ww3_multi` reference (in progress)
+
+The coupled run of the three grids is checked against `ww3_multi` from the
+IRI build, run on Datarmor with `scripts/iri_multi_prep.pbs` and
+`scripts/iri_multi_ref.pbs`:
+
+- the mod_defs come from the IRI `ww3_grid` namelists;
+- the forcing covers 1 to 3 January 2019, made with the IRI `ww3_prnc`
+  namelists;
+- the SCRIP conservative weights of the feedback are computed by
+  `ww3_multi` itself;
+- the run starts from calm at 1 January 00h for one hour, then 01h to 07h
+  is run from those restarts in chained jobs, each under 100 core-hours,
+  with hourly H_s per grid.
+
+The current forcing, `cur_l4_rep`, is taken from
+`L4_GLO_PHY_REP/NC4/cur_2019.nc` (daily `ugos`, `vgos` at 0.125°). This is
+assumed, not confirmed, to be the `cur.nc` that the IRI toolbox links, so
+the currents of this reference may differ from those of the IRI run.
+
+Costs:
+
+- With 28 ranks per node `ww3_multi` runs out of memory, at about 4.3 GB
+  per rank. With 14 ranks per node, the hour from calm costs about 50
+  core-hours.
+- Most of that hour is the second global step of 1080 s, which suggests
+  the source-term step stays near its minimum while the young seas grow.
