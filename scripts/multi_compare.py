@@ -1,13 +1,16 @@
 """H_s of a coupled run of hww3-prop multi against ww3_multi, per grid and zone.
 
-    python scripts/multi_compare.py OUT_DIR GRIDS_DIR NAME:FIELD.nc [NAME:FIELD.nc ...] [--json OUT.json]
+    python scripts/multi_compare.py OUT_DIR GRIDS_DIR NAME:FIELD.nc [NAME:FIELD.nc ...] [--hours H1-H2] [--json OUT.json]
 
 OUT_DIR is the --out directory of `hww3-prop multi` (OUT_DIR/<name>/hs_*.f32
 on the NX x NY grid of each grid, and the sea points of the exchange zones:
 boundary.u32 in the polar grids, corners_<polar>.u32 and
 receivers_<polar>.u32 in the regular grid); GRIDS_DIR/<name>_uq is the grid
 directory of each grid (raw/sea_ij.u32); FIELD.nc the ww3_ounf output of
-that grid. For each grid, over the hours after the first: the RMS in time
+that grid, or several (NAME:A.nc NAME:B.nc ... for a reference run in
+parts; an hour found in several files is taken from the first). With
+--hours H1-H2 only the hours H1 to H2 of the run (counted from its first
+output) enter the RMS in time. For each grid, over the hours after the first: the RMS in time
 of the H_s difference at each sea point, its median, 99th percentile and
 largest value, over all the points and over each exchange zone.
 """
@@ -33,23 +36,32 @@ def main():
     ap.add_argument("grids")
     ap.add_argument("nc", nargs="+")
     ap.add_argument("--json", default="")
+    ap.add_argument("--hours", default="")
     a = ap.parse_args()
     res = {}
+    files_of = {}
     for item in a.nc:
         name, nc = item.split(":", 1)
-        ds = netCDF4.Dataset(nc)
-        times = netCDF4.num2date(ds["time"][:], ds["time"].units, only_use_cftime_datetimes=False)
-        index = {f"{t.year:04d}{t.month:02d}{t.day:02d}{t.hour:02d}": i for i, t in enumerate(times)}
+        files_of.setdefault(name, []).append(nc)
+    for name, ncs in files_of.items():
+        index = {}
+        for nc in ncs:
+            ds = netCDF4.Dataset(nc)
+            times = netCDF4.num2date(ds["time"][:], ds["time"].units, only_use_cftime_datetimes=False)
+            for i, t in enumerate(times):
+                index.setdefault(f"{t.year:04d}{t.month:02d}{t.day:02d}{t.hour:02d}", (ds, i))
         ny, nx = ds["hs"].shape[1:]
         sea = np.fromfile(os.path.join(a.grids, f"{name}_uq", "raw", "sea_ij.u32"), dtype="<u4").astype(np.int64)
         d2, n, rows = np.zeros(nx * ny), np.zeros(nx * ny), []
         files = sorted(glob.glob(os.path.join(a.out, name, "hs_??????????.f32")))
-        for f in files[1:]:
+        h1, h2 = (int(x) for x in a.hours.split("-")) if a.hours else (1, len(files))
+        for f in files[h1:h2 + 1]:
             tag = os.path.basename(f)[3:13]
             if tag not in index:
                 continue
             g = np.fromfile(f, dtype="<f4").astype(np.float64)
-            w = np.ma.filled(ds["hs"][index[tag]].astype(np.float64), np.nan).ravel()
+            ds, it = index[tag]
+            w = np.ma.filled(ds["hs"][it].astype(np.float64), np.nan).ravel()
             ok = (g > -999.0) & np.isfinite(w)
             d = np.where(ok, g - w, 0.0)
             d2 += d * d
