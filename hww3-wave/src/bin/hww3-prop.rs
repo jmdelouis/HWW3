@@ -80,7 +80,7 @@
 //!     scripts/cal_obs.py seed), with two levels of checkpoints in host
 //!     memory (every K steps, default the square root of the steps): dJ/dln p
 //!     of BETAMAX, SDSC2, NLPROP, BJGAM and dJ/dc_k of BETAMAX(U).
-//! hww3-prop adj-step <grid dir> --restart FILE [forcing as for run] [--steps N] [--k1 K]   (feature cuda-c)
+//! hww3-prop adj-step <grid dir> --restart FILE [forcing and --ice-ref as for run] [--steps N] [--k1 K]   (feature cuda-c)
 //!     Milestone M4: the dot-product tests of the adjoint of N whole steps
 //!     (default 6) against their tangent, for the spectra at the start and
 //!     BETAMAX, SDSC2, NLPROP and BJGAM, through the driver with two levels
@@ -1313,7 +1313,10 @@ fn main() -> Result<()> {
                 wind: opt("--wind"),
                 sources: opt("--sources"),
                 start: a.opts.get("--start").map(|s| Time::parse(s)).transpose()?,
-                ice_ref: None,
+                ice_ref: match a.opts.get("--ice-ref") {
+                    Some(n) => Some(hww3_wave::srce_ice::IceRefInputs::load(&a.grid, Path::new(n), &grid)?),
+                    None => None,
+                },
             };
             let mut cfg = Config::default();
             perturbations(&a, &mut cfg)?;
@@ -1372,7 +1375,10 @@ fn main() -> Result<()> {
                 wind: opt("--wind"),
                 sources: opt("--sources"),
                 start: a.opts.get("--start").map(|s| Time::parse(s)).transpose()?,
-                ice_ref: None,
+                ice_ref: match a.opts.get("--ice-ref") {
+                    Some(n) => Some(hww3_wave::srce_ice::IceRefInputs::load(&a.grid, Path::new(n), &grid)?),
+                    None => None,
+                },
             };
             let steps: usize = a.opts.get("--steps").map(|s| s.parse()).transpose()?.unwrap_or(6);
             let k1: usize = a.opts.get("--k1").map(|s| s.parse()).transpose()?.unwrap_or(3);

@@ -56,6 +56,7 @@ documented and the CI builds the documentation with warnings as errors.
 | `cuda_m4` | CubeCL and CUDA C | M4 prototypes: the same adjoints in CUDA C (`dia_adjoint_cuda`, `geo_adjoint_cuda`) |
 | `dia_adj` | no | `DiaAdjTables`: the transposed index tables of the DIA, so that its adjoints gather instead of scattering |
 | `cuda_adj` | CUDA C | M4, the adjoint of the source terms in CUDA C: `SrceCuda` (`forward`, the value kernel writing the tape of the dynamic sub-steps; `adjoint`, the adjoint kernel over the tape; `set_par`, `set_dtauhf`), `SrceHost`, `SrceBar`; sources `src/cuda/w3srce*.cu*` |
+| `cuda_ice` | CUDA C | M4, the adjoint of the ice step and the reflection in CUDA C, the transpose of `srce_ice::ice_ref_tl`: `IceAdjCuda` (`new` from an `IceRefKernel`, `adjoint` on raw device pointers, `adjoint_host`), `IcePtrs`, `IceHost`; source `src/cuda/w3ice_adj.cu` |
 | `cuda_prop` | CUDA C | M4, the adjoint of the propagation in CUDA C on raw device pointers: `PropCuda` (`theta`, `kshift`, `geographic_adj`, `zero_nodes`), `Ktp3Ptrs`, `GeoPtrs`; source `src/cuda/w3prop.cu` |
 
 Programs: `hww3-wave` (M0 timings and checks), `hww3-prop` (the model;
@@ -102,7 +103,7 @@ other values of the calibrated parameters). The Fortran harness
 | `m3_tl_src_hpc.slurm` | the tangent kernel of the source terms against finite differences on the harness nodes (`hww3-src check-tl`) |
 | `m3_tl_run_hpc.slurm`, `m3_tl_compare.py` | a tangent run of `hww3-prop` and, with one or two steps, the perturbed runs and the comparison of the tangent with their central differences (with two steps, on the nodes where they agree) |
 | `m3_tl_cmp_hpc.slurm` | the 48 h tangent runs against the finite-difference runs of M2b |
-| `m4_proto_hpc.slurm` | M4: the prototypes `hww3-src adj-dia` and `hww3-prop adj-geo` (hand-written adjoints in CubeCL and CUDA C, Burn autodiff), the dot-product tests of the CUDA C adjoints (`hww3-src adj-src`, part `src`; `hww3-prop adj-prop`, part `prop`), with the peak of the GPU memory of each run |
+| `m4_proto_hpc.slurm` | M4: the prototypes `hww3-src adj-dia` and `hww3-prop adj-geo` (hand-written adjoints in CubeCL and CUDA C, Burn autodiff), the dot-product tests of the CUDA C adjoints (`hww3-src adj-src`, part `src`; `hww3-prop adj-prop`, part `prop`; `hww3-prop adj-step`, part `step`; `hww3-src adj-ice` on the ARC-15KM harness, part `ice`; `hww3-prop adj-step --ice-ref` on ARC-15KM, part `icestep`), with the peak of the GPU memory of each run |
 | `cal_run_hpc.slurm` | a run of the calibration: value or tangent run with given `BETAMAX` (Rust stress tables), `SDSC2`, `NLPROP`, `BJGAM`, and `BETAMAX`$(U)$ (`BETAU`, `BETAU_GRID`) |
 | `cal_obs.py`, `cal_py_hpc.slurm` | the observation operators of the calibration (altimeter blocks, buoy hours, as the validation scripts match them), the cost and its gradient from tangent runs; `seed`, the derivatives of the cost with respect to the hourly fields for the adjoint |
 | `m4_grad_hpc.slurm` | M4: the gradient of the training cost by the adjoint over 156 h (`hww3-prop adj-grad`) against the derivatives along the nine tangents of the `BETAMAX`$(U)$ test |

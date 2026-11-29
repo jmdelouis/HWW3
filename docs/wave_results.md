@@ -2382,6 +2382,79 @@ The GPU time from 23 November 07:27 is 58.7 GPU-hours, of which 5.14 for
 the adjoint jobs of this section (4553862, 4555442, 4555775, 4556796,
 4557828, 4559034, 4560379).
 
+### The ice step and the reflection (29 November)
+
+The IRI configuration runs `W3SIS2`, `W3SIC2` and `W3SREF` after the
+dynamic loop of the source terms (`srce_ice::ice_ref`). Its tangent
+(`ice_ref_tl`) carries the tangent of the floe diameter `ICEF` from step to
+step. The adjoint is its transpose in CUDA C (`src/cuda/w3ice_adj.cu`,
+module `cuda_ice`), one block per node:
+- it recomputes the values from the spectrum before the step and `ICEF`;
+- it then takes the cotangents of the spectrum and of `ICEF` after the step
+  back to those before it;
+- the discrete choices are those of the tangent, the branch the values
+  take: the mean floe diameter, the break-up and `IKBREAK`, the floors and
+  caps of `W3SIC2` and `W3SREF`;
+- the reflection is gathered on the bin it reads, so no two threads write
+  the same cotangent.
+
+In a step, the adjoint of this step comes before that of the source terms.
+The checkpoints keep `ICEF`, and its cotangent is carried from step to step.
+
+**Dot products on the second harness of ARC-15KM** (`hww3-src adj-ice`,
+job 4657464). The harness has 1,410 nodes: 1,259 with ice and 370 with
+reflection. The test compares `<y, T x>` with `<A y, x>` against the
+CubeCL tangent, node by node, for three kernels and three directions of
+`x`: the spectrum, `ICEF`, and both.
+
+| Kernel | Direction | Largest difference at a node | Sums over the nodes |
+|---|---|---|---|
+| ice + reflection | spectrum | 2.0e-15 | 1.5e-16 |
+| ice + reflection | `ICEF` | 1.1e-15 | 3.5e-14 |
+| ice + reflection | both | 2.1e-15 | 3.0e-16 |
+| ice | spectrum | 2.0e-15 | 0 |
+| ice | `ICEF` | 1.1e-15 | 4.0e-14 |
+| ice | both | 2.1e-15 | 0 |
+| reflection | spectrum | 1.5e-15 | 2.3e-16 |
+
+The difference at a node is relative to the sum of the moduli of the
+products of `<y, T x>`. On the 1,410 nodes the adjoint kernel takes
+0.00135 s against 0.00108 s for the tangent kernel (1.26 times).
+
+**Four whole steps of ARC-15KM** (`hww3-prop adj-step --ice-ref`, same
+job). The run starts from the restart of 1 January 2019 06 h on the mesh of
+the grid (358,100 nodes), with the wind, currents and ice of the IRI
+forcing and the IRI namelists. It takes 4 steps with checkpoints every 2
+steps; the checkpoints are 3.95 GB and the GPU peak is 61.3 GB.
+
+| Direction | `<adj(y), x>` | `<y, tl(x)>` | Relative difference |
+|---|---|---|---|
+| spectrum | 1,038.411 | 1,038.411 | 2.3e-13 |
+| `BETAMAX` | 2,165.649 | 2,165.649 | 3.1e-13 |
+| `SDSC2` | −764.4040 | −764.4040 | 2.3e-14 |
+| `NLPROP` | 2,478.462 | 2,478.462 | 3.5e-13 |
+| `BJGAM` | 43.40518 | 43.40518 | 8.5e-14 |
+| `ICEF` at the start | −0.01729338 | −0.01729338 | 5.3e-14 |
+
+The tangent takes 22.2 s per direction for the 4 steps. The adjoint takes
+86.4 s with its value runs:
+
+| Part | Time |
+|---|---|
+| value run | 16.2 s |
+| segments run again | 15.8 s, of which checkpoints 13.7 s |
+| adjoint of the source terms and of the ice step and reflection | 34.3 s |
+| adjoint of the propagation and the forcing | 3.9 s |
+| steps recomputed from their checkpoints | 16.1 s |
+
+These steps use the N scheme on triangles. The structured grids also
+need the adjoint of the UQ scheme (`prop_uq`) before they can be
+calibrated.
+
+The GPU time from 23 November 07:27 is 59.0 GPU-hours for all the `hww3`
+jobs, of which 5.23 for the adjoint jobs of this chapter (the seven above
+and 4657464).
+
 ## Coastal diagnostics of the buoy scores
 
 At the start of the calibration the buoy $H_s$ is too low (bias −4.85 cm on

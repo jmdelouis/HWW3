@@ -1385,13 +1385,13 @@ pub struct IceRefArgs<'a> {
 /// reflection ([`Ref1Params`]) on the device, and the launcher of
 /// [`ice_ref()`].
 pub struct IceRefKernel<F: Real> {
-    par: Handle,
-    ktab: Handle,
-    rsig: Handle,
-    recos: Handle,
-    resin: Handle,
-    idave: Handle,
-    fwtab: Handle,
+    pub(crate) par: Handle,
+    pub(crate) ktab: Handle,
+    pub(crate) rsig: Handle,
+    pub(crate) recos: Handle,
+    pub(crate) resin: Handle,
+    pub(crate) idave: Handle,
+    pub(crate) fwtab: Handle,
     dummy: Handle,
     nfw: usize,
     nidave: usize,
@@ -1797,10 +1797,10 @@ impl IceRefInputs {
 /// reflection inputs; for the tangent runs, the tangent of `ICEF` (zero at
 /// the start, as no tangent direction perturbs the floe diameter).
 pub struct IceRefState<F: Real> {
-    kernel: IceRefKernel<F>,
-    icef: Option<Handle>,
-    icefd: Option<Handle>,
-    refl: Option<[Handle; 7]>,
+    pub(crate) kernel: IceRefKernel<F>,
+    pub(crate) icef: Option<Handle>,
+    pub(crate) icefd: Option<Handle>,
+    pub(crate) refl: Option<[Handle; 7]>,
 }
 
 impl<F: Real> IceRefState<F> {

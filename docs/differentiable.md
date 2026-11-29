@@ -1314,9 +1314,21 @@ differences ([GPU model results](wave_results.md)).
   - the checkpoint copies through host memory 14 %;
   - the recomputed steps 12 %;
   - the value run 11 %.
-- **Not covered.** The ice and reflection step of the IRI configuration
-  (`W3SIC2`, `W3SIS2`, `W3SREF`) is refused for now. Its adjoint comes once
-  its tangents are in.
+- **The ice step and the reflection** (`W3SIS2`, `W3SIC2`, `W3SREF`
+  after the dynamic loop, IRI configuration). The adjoint kernel recomputes
+  the values from the spectrum before the step and the floe diameter
+  `ICEF`. It then takes the cotangents of both back through the transpose
+  of the tangent kernel, with the same branches. The checkpoints keep
+  `ICEF`, and its cotangent is carried from step to step. The checks
+  (job 4657464):
+  - on the 1,410 nodes of the ARC-15KM harness, the dot products agree to
+    2.1e-15 node by node for the spectrum and `ICEF`;
+  - over four steps of ARC-15KM with ice, currents and reflection, they
+    agree to 3.5e-13 for the spectrum, the four parameters and `ICEF` at
+    the start.
+- **Not covered.** The UQ scheme of the structured grids (`prop_uq`):
+  those grids also run on their triangulated mesh, where the adjoint is
+  complete.
 
 ## 10. Other routes, briefly
 

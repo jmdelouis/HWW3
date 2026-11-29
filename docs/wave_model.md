@@ -217,6 +217,7 @@ hww3-src check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red]
 hww3-src check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]]
 hww3-src adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS [--betau-grid B0:DB:N]] [--masks M1,M2,...]
 hww3-src adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl]
+hww3-src adj-ice HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--units N]
 hww3-src tables BASE.params [OTHER.params ...]
 hww3-src params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...]
 hww3-src build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml WW3_GRID.nml] [--check BASE.params]
@@ -256,7 +257,12 @@ then each term alone) and each class of directions: the spectrum, the
 wind speed and direction, `BETAMAX`, `SDSC2`, `NLPROP`, `BJGAM` and, with
 `--betau`, the coefficients of `BETAMAX`$(U)$. It prints
 `<adjoint(y), x>` and `<y, tangent(x)>` over all the nodes and the
-distribution of their relative difference node by node.
+distribution of their relative difference node by node. `adj-ice` does
+the same for the CUDA C adjoint of the ice step and the reflection
+(`cuda_ice`) on the second harness (`HARNESS2`, the inputs of
+`check-ice-gpu`), against the CubeCL tangent `srce_ice::ice_ref_tl`: for
+the kernels with both parts, the ice step alone and the reflection alone,
+along the spectrum, the floe diameter `ICEF` and both.
 `hww3-prop adj-prop GRID --restart FILE [forcing]` (feature `cuda-c`)
 does the same for the CUDA C adjoint of the propagation (`cuda_prop`)
 after the first step's forcing: the refraction, the frequency shift, the
@@ -264,7 +270,9 @@ geographic propagation of three frequencies and the whole propagation of
 the step. `hww3-prop adj-step GRID --restart FILE [forcing] [--steps N]
 [--k1 K]` does it for `N` whole steps (default 6) through the driver with
 two levels of checkpoints in host memory (every `K` steps, default 3), for
-the spectra at the start, `BETAMAX`, `SDSC2`, `NLPROP` and `BJGAM`.
+the spectra at the start, `BETAMAX`, `SDSC2`, `NLPROP` and `BJGAM`. With
+`--ice-ref NAMELISTS` the steps include the ice step and the reflection,
+and the test adds a change of `ICEF` at the start.
 `hww3-prop adj-grad GRID --restart FILE [forcing and parameters as for
 run] --hours H --seeds DIR [--k1 K]` computes the gradient of a cost of
 the hourly $H_s$ and $T_{m02}$ over `H` hours by the adjoint. It reads the

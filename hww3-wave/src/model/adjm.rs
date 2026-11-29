@@ -267,14 +267,16 @@ impl<F: Real> Model<F> {
 
 /// The state of the model at the start of a step, all that a step reads from
 /// the steps before it: a checkpoint of the adjoint. The spectra, wavenumbers
-/// and group speeds are kept exactly (double precision); the forcing readers
-/// are kept as the times of their records and reopened on restore.
+/// and group speeds are kept exactly (double precision), with the floe
+/// diameter `ICEF` of the ice step; the forcing readers are kept as the times
+/// of their records and reopened on restore.
 pub struct Snap {
     time: Time,
     itstep: u64,
     va: Vec<f64>,
     wn: Vec<f64>,
     cg: Vec<f64>,
+    icef: Vec<f64>,
     dw: Vec<f32>,
     wlv: Vec<f32>,
     mapsta: Vec<i32>,
@@ -301,7 +303,7 @@ pub struct Snap {
 impl Snap {
     /// Host memory of the checkpoint (bytes).
     pub fn bytes(&self) -> usize {
-        8 * (self.va.len() + self.wn.len() + self.cg.len())
+        8 * (self.va.len() + self.wn.len() + self.cg.len() + self.icef.len())
             + 4 * (self.dw.len() + self.wlv.len() + self.mapsta.len() + self.mapst2.len() + self.ice_c.len())
             + 4 * (self.c0.0.len() * 4 + self.w0.0.len() * 4 + self.bbpi0.len() + self.bbpin.len())
     }
@@ -346,6 +348,9 @@ pub struct StepBar {
     /// checkpoints of the segments, then the segments run again keeping the
     /// checkpoints of their steps) and of the checkpoints themselves (s).
     pub secs_runs: [f64; 3],
+    /// Cotangent of the floe diameter `ICEF` (per node) at the start of the
+    /// steps taken back so far; empty without the ice step.
+    pub icef: Vec<f64>,
 }
 
 /// The CUDA C kernels of the adjoint of a step.
@@ -354,6 +359,8 @@ pub struct StepAdj {
     pub prop: PropCuda,
     /// The source terms.
     pub srce: crate::cuda_adj::SrceCuda,
+    /// The ice step and the reflection after the source terms, if they run.
+    pub ice: Option<crate::cuda_ice::IceAdjCuda>,
     /// Size of the tape of the source terms per batch of nodes (bytes).
     pub tape_max: usize,
 }
@@ -411,6 +418,7 @@ impl<F: Real> Model<F> {
             va: self.to_host(&self.d_va, nsp),
             wn: self.to_host(&self.d_wn, nw),
             cg: self.to_host(&self.d_cg, nw),
+            icef: self.iceref.as_ref().and_then(|ir| ir.icef.as_ref()).map(|h| self.to_host(h, self.np)).unwrap_or_default(),
             dw: self.dw.clone(),
             wlv: self.wlv.clone(),
             mapsta: self.mapsta.clone(),
@@ -447,6 +455,12 @@ impl<F: Real> Model<F> {
         self.to_device(0, &s.va);
         self.to_device(1, &s.wn);
         self.to_device(2, &s.cg);
+        if !s.icef.is_empty() {
+            let h = self.upd(&s.icef);
+            if let Some(ir) = self.iceref.as_mut() {
+                ir.icef = Some(h);
+            }
+        }
         self.dw = s.dw.clone();
         self.wlv = s.wlv.clone();
         self.mapsta = s.mapsta.clone();
@@ -542,20 +556,32 @@ impl<F: Real> Model<F> {
     }
 
     /// The CUDA C kernels of the adjoint of a step for this model: the
-    /// propagation and the source terms (with the tables of the source
+    /// propagation, the source terms (with the tables of the source
     /// kernel and `dtauhf`, the derivative of the tail-stress table in
-    /// `BETAMAX`, laid out as the table).
+    /// `BETAMAX`, laid out as the table) and the ice step and reflection
+    /// after them when they run.
     pub fn step_adj_kernels(&self, dtauhf: &[f64], tape_max: usize) -> Result<StepAdj> {
         if std::mem::size_of::<F>() != 8 {
             bail!("the adjoint needs the model in double precision (--f64)");
         }
-        if self.iceref.is_some() {
-            bail!("the adjoint of the ice and reflection step is not written yet");
-        }
         let t = self.src_tables.as_ref().ok_or_else(|| anyhow!("the adjoint needs the source terms (--sources)"))?;
         let mut srce = crate::cuda_adj::SrceCuda::new(t, self.nk, self.nth)?;
         srce.set_dtauhf(dtauhf)?;
-        Ok(StepAdj { prop: PropCuda::new(self.nk, self.nth)?, srce, tape_max })
+        let ice = match self.iceref.as_ref() {
+            Some(ir) => Some(crate::cuda_ice::IceAdjCuda::new(&self.client, &ir.kernel)?),
+            None => None,
+        };
+        Ok(StepAdj { prop: PropCuda::new(self.nk, self.nth)?, srce, ice, tape_max })
+    }
+
+    /// A device copy (`cudarc`) of the `n` values of a buffer of the model.
+    fn copy_dev(&self, h: &Handle, n: usize, st: &std::sync::Arc<cudarc::driver::CudaStream>) -> Result<cudarc::driver::CudaSlice<f64>> {
+        let c = st.alloc_zeros::<f64>(n)?;
+        let pc = raw_ptr(&c, st);
+        self.sync();
+        unsafe { cudarc::driver::result::memcpy_dtod_async(pc, self.dptr(h), n * 8, st.cu_stream())? };
+        st.synchronize()?;
+        Ok(c)
     }
 
     /// A device copy (`cudarc`) of the model's spectra.
@@ -574,8 +600,11 @@ impl<F: Real> Model<F> {
     /// `ab`, the cotangent of the spectra at the end of the step, becomes the
     /// cotangent at its start, through the transposes of the source terms,
     /// the propagation and the parts of the forcing that change the spectra
-    /// (the open boundary, the ice and drying transitions, the level remap).
-    /// The cotangents of the parameters are added to `bar`. With `seed`, the
+    /// (the open boundary, the ice and drying transitions, the level remap),
+    /// after that of the ice step and the reflection when they run (which
+    /// also takes `bar.icef`, the cotangent of `ICEF` at the end of the step,
+    /// to that at its start). The cotangents of the parameters are added to
+    /// `bar`. With `seed`, the
     /// cotangents of `H_s` and `T_m02` at the end of the step (per node) are
     /// first added to `ab` through the transpose of the outputs.
     pub fn step_adj(&mut self, k: &StepAdj, s: &Snap, inp: &Inputs, ab: &mut cudarc::driver::CudaSlice<f64>, bar: &mut StepBar, seed: Option<(&[f64], &[f64])>) -> Result<()> {
@@ -638,9 +667,26 @@ impl<F: Real> Model<F> {
         }
         let d_src = self.copy_va(&st)?;
         self.sync();
+        // with the ice step and the reflection: ICEF at the start of the step
+        // and the spectra after the source kernel, before that step
+        let mut ice_in = None;
+        if k.ice.is_some() {
+            let icef0 = match self.iceref.as_ref().and_then(|ir| ir.icef.as_ref()) {
+                Some(h) => Some(self.copy_dev(h, np, &st)?),
+                None => None,
+            };
+            let ir = self.iceref.take();
+            self.sources();
+            self.sync();
+            self.iceref = ir;
+            ice_in = Some((self.copy_va(&st)?, icef0));
+        }
         if let Some((hsb, t02b)) = seed {
             // the spectra at the end of the step, for the outputs
-            self.sources();
+            match (ice_in.is_some(), self.iceref.as_ref()) {
+                (true, Some(ir)) => ir.launch(&self.client, &self.d_va, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, np, nk, nth, self.cfg.dtg)?,
+                _ => self.sources(),
+            }
             self.sync();
             let (d_h, d_t) = (st.clone_htod(hsb)?, st.clone_htod(t02b)?);
             pc.outputs_adj(
@@ -660,6 +706,39 @@ impl<F: Real> Model<F> {
         }
         let t1 = std::time::Instant::now();
         bar.secs[2] += (t1 - t0).as_secs_f64();
+        // the ice step and the reflection
+        if let (Some(ka), Some((d_ir, icef0)), Some(ir)) = (k.ice.as_ref(), ice_in.as_ref(), self.iceref.as_ref()) {
+            use crate::cuda_ice::IcePtrs;
+            if ka.ice && bar.icef.len() != np {
+                bar.icef = vec![0.0; np];
+            }
+            let d_ifb = if ka.ice { Some(st.clone_htod(&bar.icef)?) } else { None };
+            let r = ir.refl.as_ref();
+            let rp = |j: usize| r.map_or(0, |a| self.dptr(&a[j]));
+            let p = IcePtrs {
+                va: raw_ptr(d_ir, &st),
+                vb: raw_ptr(ab, &st),
+                wn: self.dptr(&self.d_wn),
+                cg: self.dptr(&self.d_cg),
+                nflag: self.dptr(&self.d_nflag),
+                ice: self.dptr(&self.d_ice),
+                icef: icef0.as_ref().map_or(0, |c| raw_ptr(c, &st)),
+                icefb: d_ifb.as_ref().map_or(0, |c| raw_ptr(c, &st)),
+                reflc: rp(0),
+                refld: rp(1),
+                delx: rp(2),
+                dely: rp(3),
+                trnx: rp(4),
+                trny: rp(5),
+                berg: rp(6),
+            };
+            self.sync();
+            ka.adjoint(&p, np, self.cfg.dtg as f64)?;
+            st.synchronize()?;
+            if let Some(d) = d_ifb {
+                bar.icef = st.clone_dtoh(&d)?;
+            }
+        }
         // the source terms
         let ab2 = st.alloc_zeros::<f64>(n)?;
         let d_ub = st.alloc_zeros::<f64>(np)?;
@@ -793,7 +872,7 @@ impl<F: Real> Model<F> {
         seeds: &dyn Fn(Time) -> Result<Option<(Vec<f64>, Vec<f64>)>>,
     ) -> Result<(StepBar, usize)> {
         let k1 = k1.max(1);
-        let mut bar = StepBar { par: vec![0.0; crate::cuda_adj::NPB], secs: [0.0; 3], secs_runs: [0.0; 3] };
+        let mut bar = StepBar { par: vec![0.0; crate::cuda_adj::NPB], secs: [0.0; 3], secs_runs: [0.0; 3], icef: vec![] };
         let mut l1 = vec![];
         let t0 = std::time::Instant::now();
         for n in 0..nsteps {
@@ -835,7 +914,8 @@ impl<F: Real> Model<F> {
     /// the tangent of the same steps ([`crate::prop_tl`], [`crate::srce_tl`]):
     /// `<adjoint(y), x>` against `<y, tangent(x)>` for `x` a random change of
     /// the spectra at the start, then a relative change of `BETAMAX`, `SDSC2`,
-    /// `NLPROP` and `BJGAM` each, and `y` a random cotangent of the spectra
+    /// `NLPROP` and `BJGAM` each and, with the ice step, a random change of
+    /// `ICEF` at the ice nodes, and `y` a random cotangent of the spectra
     /// at the end. `dtauhf` is the derivative of the tail-stress table in
     /// `BETAMAX` (for the tangent of `BETAMAX`, laid out as the table).
     pub fn adj_step_check(&mut self, inp: &Inputs, nsteps: usize, k1: usize, dtauhf: &[f64]) -> Result<serde_json::Value> {
@@ -848,14 +928,23 @@ impl<F: Real> Model<F> {
         let mut rng = Lcg(2027);
         let dva: Vec<f64> = rng.vec(n, -1.0, 1.0).iter().zip(&s0.va).map(|(r, x)| r * x).collect();
         let ybar = rng.vec(n, -1.0, 1.0);
+        // a change of ICEF at the ice nodes, with the ice step
+        let dicef: Vec<f64> = if s0.icef.is_empty() {
+            vec![]
+        } else {
+            rng.vec(np, -1.0, 1.0).iter().zip(&s0.icef).zip(&s0.ice_c).map(|((r, f), &c)| if c > 0.0 { r * f } else { 0.0 }).collect()
+        };
         let par = self.src_tables.as_ref().expect("sources").par.clone();
         let fb = std::mem::size_of::<F>();
         let client = self.client.clone();
         let e = |c: usize| client.empty(c.max(1) * fb);
-        let classes = ["spectrum", "BETAMAX", "SDSC2", "NLPROP", "BJGAM"];
+        let mut classes = vec!["spectrum", "BETAMAX", "SDSC2", "NLPROP", "BJGAM"];
+        if !dicef.is_empty() {
+            classes.push("ICEF");
+        }
         let mut rhs = vec![];
         let mut t_tl = 0.0;
-        for name in classes {
+        for &name in &classes {
             let mut dpar = vec![0f64; NPAR];
             let mut dtab = vec![0f64; dtauhf.len().max(1)];
             let dv = if name == "spectrum" { dva.clone() } else { vec![0f64; n] };
@@ -887,6 +976,12 @@ impl<F: Real> Model<F> {
                 d_den: e(np),
             };
             let saved = self.tl.replace(tl);
+            if !dicef.is_empty() {
+                let h = if name == "ICEF" { self.upd(&dicef) } else { self.upd(&vec![0.0; np]) };
+                if let Some(ir) = self.iceref.as_mut() {
+                    ir.icefd = Some(h);
+                }
+            }
             self.sync();
             let t = std::time::Instant::now();
             for _ in 0..nsteps {
@@ -927,7 +1022,8 @@ impl<F: Real> Model<F> {
                 "BETAMAX" => bar.par[0] * dpar[P_BBETA],
                 "SDSC2" => bar.par[1] * dpar[P_SDSC2],
                 "NLPROP" => bar.par[2] * dpar[P_SNLC1],
-                _ => bar.par[3] * dpar[P_SDBC2],
+                "BJGAM" => bar.par[3] * dpar[P_SDBC2],
+                _ => dot(&bar.icef, &dicef),
             };
             let rel = (l - r).abs() / r.abs().max(1e-300);
             println!("{name:<10} {l:>14.6e} {r:>14.6e} {rel:>10.2e}");

@@ -8,6 +8,7 @@
 //! hww3-src check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red]
 //! hww3-src check-ice-gpu HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--f64] [--units N]
 //! hww3-src check-ice-tl HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--h H] [--units N]
+//! hww3-src adj-ice HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--units N]
 //! hww3-src check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]]
 //! hww3-src adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS [--betau-grid B0:DB:N]] [--masks M1,M2,...]
 //! hww3-src adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn]
@@ -28,7 +29,8 @@
 //! `check-ice-gpu` (CubeCL build) runs the GPU kernel of the ice step and
 //! the reflection after the dynamic loop (`hww3_wave::srce_ice`) on the
 //! nodes of the second harness against `ice_after_loop` and `W3SREF` on the
-//! CPU.
+//! CPU. `adj-ice` (milestone M4) checks the CUDA C adjoint of that step
+//! (`hww3_wave::cuda_ice`) against its tangent by dot products.
 //! `check-tl` (CubeCL build, milestone M3) checks the tangent kernel
 //! `hww3_wave::srce_tl` against finite differences of that kernel in double
 //! precision, `tables` the stress tables computed here against those of
@@ -1664,6 +1666,175 @@ fn check_ice_tl(path: PathBuf, params: PathBuf, nml: PathBuf, grid_nml: PathBuf,
     Ok(())
 }
 
+/// `adj-ice`: the CUDA C adjoint of the ice step and the reflection
+/// (`hww3_wave::cuda_ice`) against the CubeCL tangent
+/// (`hww3_wave::srce_ice::ice_ref_tl`), in double precision, from the
+/// spectra of `check_ice_gpu`: for the kernels with both parts, the ice
+/// step alone and the reflection alone, `<y, T x>` against `<A y, x>` per
+/// node and summed over the nodes, for `x` a random change of the spectrum
+/// scaled by the spectrum, of `ICEF` scaled by `ICEF` at the ice nodes, and
+/// both, and `y` a random cotangent of the spectrum (scaled by the inverse
+/// of the largest value of the node) and of `ICEF` (by its inverse). Per
+/// kind of node, the median and largest of `|<y, T x> - <A y, x>|` over
+/// `sum |y T x|`.
+#[cfg(all(feature = "cubecl", feature = "cuda-c"))]
+fn adj_ice(path: PathBuf, params: PathBuf, nml: PathBuf, grid_nml: PathBuf, data: PathBuf, nu: usize) -> Result<()> {
+    use burn::tensor::Device;
+    use cubecl::prelude::CubeElement;
+    use hww3_wave::cuda_ice::{IceAdjCuda, IceHost};
+    use hww3_wave::srce_ice::{IceRefArgs, IceRefKernel, IceRefTangent};
+    let IceSetup { h, q, ip, refl } = ice_setup(&path, &params, &nml, &grid_nml, Some(&data))?;
+    let (rp, geo) = refl.expect("reflection geometry");
+    let g = ice_gpu_inputs(&h, &q, &ip, &rp, &geo)?;
+    let (nk, nth) = (h.nk, h.nth);
+    let nspec = nk * nth;
+    let n = h.nodes.len();
+    let dtg = h.dtg;
+    let device = Device::cuda(0);
+    let client = hww3_wave::burn_ext::client(&device)?;
+    let up = |v: &[f64]| client.create_from_slice(f64::as_bytes(v));
+    let sync = || futures_lite::future::block_on(client.sync()).expect("device sync");
+    let down = |hd: &cubecl::server::Handle| -> Vec<f64> { f64::from_bytes(&client.read_one(hd.clone()).expect("device read")).to_vec() };
+    let (d_wn, d_cg, d_depth, d_ice) = (up(&g.wn), up(&g.cg), up(&g.depth), up(&g.ice));
+    let (d_reflc, d_delx, d_dely, d_trnx, d_trny, d_berg) = (up(&g.reflc), up(&g.delx), up(&g.dely), up(&g.trnx), up(&g.trny), up(&g.berg));
+    let d_refld = client.create_from_slice(u32::as_bytes(&g.refld));
+    let nflag = vec![4u32; n];
+    let d_nflag = client.create_from_slice(u32::as_bytes(&nflag));
+    let at = |v: &[f64], j: usize, isp: usize| v[((isp / nth) * n + j) * nth + isp % nth];
+    let rnd = |s: usize, len: usize| -> Vec<f64> { (0..len).map(|i| (((i + s) * 7919 + 13 * s + 1) % 2001) as f64 / 1000.0 - 1.0).collect() };
+    let pct = |v: &mut Vec<f64>, p: f64| -> f64 {
+        if v.is_empty() {
+            return f64::NAN;
+        }
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[((v.len() - 1) as f64 * p).round() as usize]
+    };
+    let names = ["open", "ice", "ref", "ice+ref"];
+    // the cotangent y: spectrum and ICEF
+    let r1 = rnd(3, nspec * n);
+    let mut yb = vec![0f64; nspec * n];
+    for j in 0..n {
+        let m = (0..nspec).map(|i| at(&g.va, j, i).abs()).fold(0f64, f64::max).max(1e-300);
+        for i in 0..nspec {
+            let k = ((i / nth) * n + j) * nth + i % nth;
+            yb[k] = r1[k] / m;
+        }
+    }
+    let r2 = rnd(5, n);
+    let ybf: Vec<f64> = (0..n).map(|j| r2[j] / g.icef[j].abs().max(1e-12)).collect();
+    let rs = rnd(7, nspec * n);
+    let rf = rnd(11, n);
+    println!("{n} nodes ({} ice), {nk} x {nth}, {nu} threads per node; dot products <y, T x> against <A y, x>", g.ice.iter().filter(|&&c| c > 0.0).count());
+    println!(
+        "{:<8} {:<9} {:<8} {:>6} {:>10} {:>10} {:>22} {:>22} {:>9}",
+        "kernel", "direction", "nodes", "count", "median", "max", "sum <y,Tx>", "sum <Ay,x>", "rel sum"
+    );
+    for (label, with_ice, with_ref) in [("ice+ref", true, true), ("ice", true, false), ("ref", false, true)] {
+        let kern = IceRefKernel::<f64>::new(&client, if with_ice { Some(&ip) } else { None }, if with_ref { Some(&rp) } else { None }, nu)?;
+        let adj = IceAdjCuda::new(&client, &kern)?;
+        // the adjoint
+        let host = IceHost {
+            va: &g.va,
+            wn: &g.wn,
+            cg: &g.cg,
+            nflag: &nflag,
+            ice: &g.ice,
+            icef: &g.icef,
+            reflc: &g.reflc,
+            refld: &g.refld,
+            delx: &g.delx,
+            dely: &g.dely,
+            trnx: &g.trnx,
+            trny: &g.trny,
+            berg: &g.berg,
+        };
+        let mut xb = yb.clone();
+        let mut xbf = ybf.clone();
+        adj.adjoint_host(&host, n, dtg as f64, &mut xb, &mut xbf)?;
+        let mut xb2 = yb.clone();
+        let mut xbf2 = ybf.clone();
+        let t_adj = adj.adjoint_host(&host, n, dtg as f64, &mut xb2, &mut xbf2)?;
+        if xb2 != xb || (with_ice && xbf2 != xbf) {
+            println!("  two launches of the adjoint differ");
+        }
+        if !with_ice {
+            xbf = vec![0.0; n];
+        }
+        let mut t_tl = 0f64;
+        for dir in ["spectrum", "ICEF", "both"] {
+            if dir != "spectrum" && !with_ice {
+                continue;
+            }
+            let dv: Vec<f64> = if dir == "ICEF" { vec![0.0; nspec * n] } else { g.va.iter().zip(&rs).map(|(a, r)| a * r).collect() };
+            let df: Vec<f64> = if dir == "spectrum" { vec![0.0; n] } else { (0..n).map(|j| if g.ice[j] > 0.0 { g.icef[j] * rf[j] } else { 0.0 }).collect() };
+            // the tangent
+            let (d_va, d_icef, d_vad, d_icefd) = (up(&g.va), up(&g.icef), up(&dv), up(&df));
+            let args = IceRefArgs {
+                va: &d_va,
+                wn: &d_wn,
+                cg: &d_cg,
+                nflag: &d_nflag,
+                depth: Some(&d_depth),
+                ice: Some(&d_ice),
+                icef: Some(&d_icef),
+                reflc: Some(&d_reflc),
+                refld: Some(&d_refld),
+                delx: Some(&d_delx),
+                dely: Some(&d_dely),
+                trnx: Some(&d_trnx),
+                trny: Some(&d_trny),
+                berg: Some(&d_berg),
+            };
+            let d = IceRefTangent { vad: &d_vad, icefd: Some(&d_icefd) };
+            sync();
+            let t0 = std::time::Instant::now();
+            kern.launch_tl(&client, &args, &d, n, nk, nth, dtg)?;
+            sync();
+            t_tl = t0.elapsed().as_secs_f64();
+            let (tl, tlf) = (down(&d_vad), down(&d_icefd));
+            let mut es: Vec<Vec<f64>> = vec![vec![]; 4];
+            let (mut sl, mut sr) = (0f64, 0f64);
+            for j in 0..n {
+                let mut lhs = 0f64;
+                let mut rhs = 0f64;
+                let mut scale = 0f64;
+                for i in 0..nspec {
+                    let p = at(&yb, j, i) * at(&tl, j, i);
+                    lhs += p;
+                    scale += p.abs();
+                    rhs += at(&xb, j, i) * at(&dv, j, i);
+                }
+                if with_ice {
+                    let p = ybf[j] * tlf[j];
+                    lhs += p;
+                    scale += p.abs();
+                    rhs += xbf[j] * df[j];
+                }
+                sl += lhs;
+                sr += rhs;
+                es[g.kind[j]].push((lhs - rhs).abs() / scale.max(1e-300));
+            }
+            for (k, e) in es.iter_mut().enumerate() {
+                let c = e.len();
+                println!(
+                    "{:<8} {:<9} {:<8} {:>6} {:>10.2e} {:>10.2e} {:>22.15e} {:>22.15e} {:>9.2e}",
+                    label,
+                    dir,
+                    names[k],
+                    c,
+                    pct(&mut e.clone(), 0.5),
+                    e.iter().cloned().fold(0f64, f64::max),
+                    sl,
+                    sr,
+                    (sl - sr).abs() / sl.abs().max(1e-300)
+                );
+            }
+        }
+        println!("         adjoint kernel {t_adj:.5} s, tangent kernel {t_tl:.5} s ({:.2} times)", t_adj / t_tl);
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let opt = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned();
@@ -1745,6 +1916,13 @@ fn main() -> Result<()> {
             let h: f64 = opt("--h").map(|s| s.parse()).transpose()?.unwrap_or(1e-4);
             check_ice_tl(PathBuf::from(f), need("--params")?, need("--nml")?, need("--grid-nml")?, need("--data")?, nu, h)
         }
+        #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
+        (Some("adj-ice"), Some(f)) => {
+            let usage = "adj-ice HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--units N]";
+            let need = |k: &str| opt(k).map(PathBuf::from).ok_or_else(|| anyhow::anyhow!(usage));
+            let nu: usize = opt("--units").map(|s| s.parse()).transpose()?.unwrap_or(64);
+            adj_ice(PathBuf::from(f), need("--params")?, need("--nml")?, need("--grid-nml")?, need("--data")?, nu)
+        }
         #[cfg(feature = "cubecl")]
         (Some("check-tl"), Some(f)) => {
             let nu: usize = opt("--units").map(|s| s.parse()).transpose()?.unwrap_or(128);
@@ -1753,7 +1931,7 @@ fn main() -> Result<()> {
             check_tl(PathBuf::from(f), nu, h, cut, a.iter().any(|x| x == "--tl-nlnode"))
         }
         _ => bail!(
-            "usage: hww3-src check HARNESS | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS [--betau-grid B0:DB:N]] [--masks M,...] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn]"
+            "usage: hww3-src check HARNESS | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS [--betau-grid B0:DB:N]] [--masks M,...] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn]"
         ),
     }
 }

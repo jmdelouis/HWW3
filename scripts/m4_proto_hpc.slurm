@@ -24,6 +24,12 @@
 #   prop: hww3-prop adj-prop: the dot-product tests of the CUDA C adjoint
 #        of the propagation against the tangent kernels on grid v5 K=4;
 #   step: hww3-prop adj-step: the same for STEPS whole steps (default 6);
+#   ice: hww3-src adj-ice: the CUDA C adjoint of the ice step and the
+#        reflection against their CubeCL tangent on the second harness of
+#        ARC-15KM (IRI settings, 1,410 nodes);
+#   icestep: hww3-prop adj-step on ARC-15KM with the ice step and the
+#        reflection (--ice-ref), from the restart of 1 January 2019 06 h,
+#        STEPS steps (default 4) with checkpoints every K1 (default 2);
 #   ncu: Nsight Compute on the adjoint kernel of the source terms;
 #   geo: hww3-prop adj-geo on grid v5 K=4 from the restart of 1 January
 #        00:10, one sub-step of frequency IK (default 12).
@@ -87,6 +93,20 @@ for part in ${PARTS:-dia geo}; do
       FORCE="--current $D/current.ww3 --level $D/level.ww3 --ice $D/ice.ww3 --nest $D/nest.ww3 --wind $D/wind.ww3 --sources $P"
       echo "== the adjoint of whole steps against their tangent (grid v5 K=4, f64)"
       peak step $B/hww3-prop adj-step $G --restart $R $FORCE --steps ${STEPS:-6}
+      ;;
+    ice)
+      I=$S/struct/iri_arc
+      echo "== CUDA C adjoint of the ice step and the reflection against the CubeCL tangent (ARC-15KM harness)"
+      $B/hww3-src adj-ice $I/harness2.bin --params $I/st4.params --nml $S/struct/iri/work/namelists_IRIGLOB-7M.nml         --grid-nml $S/struct/iri/work/ww3_grid.nml.ARC-15KM --data $S/struct/iri/data
+      ;;
+    icestep)
+      NM=$S/struct/iri/work/namelists_IRIGLOB-7M.nml
+      GA=$S/struct/grids/ARC-15KM
+      FA=$S/struct/forcing/ARC-15KM
+      $B/hww3-src build-params $GA $NM $O/src_arc.params > /dev/null || exit 1
+      echo "== the adjoint of whole steps with the ice step and the reflection against their tangent (ARC-15KM, f64)"
+      peak icestep $B/hww3-prop adj-step $GA --restart $S/struct/restarts/ARC-15KM_2019010106.ww3 --wind $FA/wind.ww3         --current $FA/current.ww3 --ice $FA/ice.ww3 --sources $O/src_arc.params --ice-ref $NM --steps ${STEPS:-4} --k1 ${K1:-2}
+      rm -f $O/src_arc.params
       ;;
     prop)
       FORCE="--current $D/current.ww3 --level $D/level.ww3 --ice $D/ice.ww3 --nest $D/nest.ww3 --wind $D/wind.ww3 --sources $P"
