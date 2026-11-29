@@ -1339,6 +1339,7 @@ fn main() -> Result<()> {
                 "adj-grad from {start}: {nsteps} steps ({hours} h), checkpoints every {k1} steps ({held} held at most), {secs:.0} s (value run {:.0}, segments again {:.0}, of which checkpoints {:.0}; adjoint steps: sources {:.0}, propagation and forcing {:.0}, recomputed steps {:.0})",
                 bar.secs_runs[0], bar.secs_runs[1], bar.secs_runs[2], bar.secs[0], bar.secs[1], bar.secs[2]
             );
+            println!("adjoint steps: {} s; waits for the copies of the checkpoints {:.0} s", bar.parts_text(), bar.wait);
             let mut out = serde_json::Map::new();
             let names = ["BETAMAX", "SDSC2", "NLPROP", "BJGAM"];
             let slots = [P_BBETA, P_SDSC2, P_SNLC1, P_SDBC2];
@@ -1355,6 +1356,9 @@ fn main() -> Result<()> {
             out.insert("secs".into(), json!(secs));
             out.insert("parts".into(), json!(bar.secs));
             out.insert("runs".into(), json!(bar.secs_runs));
+            out.insert("step_parts".into(), json!(bar.parts));
+            out.insert("wait".into(), json!(bar.wait));
+            out.insert("srce".into(), json!(bar.srce));
             out.insert("steps".into(), json!(nsteps));
             out.insert("k1".into(), json!(k1));
             println!("{}", serde_json::to_string(&serde_json::Value::Object(out))?);

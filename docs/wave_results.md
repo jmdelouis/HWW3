@@ -2360,7 +2360,7 @@ The adjoint takes 12,965 s:
 | Part | Time | Share |
 |---|---|---|
 | value run with the checkpoints of the segments | 1,404 s | 11 % |
-| segments run again with the checkpoints of their steps | 1,912 s, of which checkpoint copies 1,859 s | 15 % |
+| segments run again with the checkpoints of their steps | 1,912 s, of which 1,859 s first counted as checkpoint copies (mostly the GPU time of the steps, see the speed-ups below) | 15 % |
 | adjoint of the source terms | 5,840 s (6.2 s per step) | 45 % |
 | adjoint of the propagation and the forcing | 2,144 s | 17 % |
 | steps recomputed from their checkpoints | 1,501 s | 12 % |
@@ -2370,7 +2370,8 @@ The nine tangents over the same window take about 5.7 h, so the adjoint is
 initial spectra and the wind of every step, which tangents would need one
 run each to get.
 
-The plan expected 2.1–2.4 h. What is left to gain:
+The plan expected 2.1–2.4 h. What looked left to gain (the speed-ups
+below took the first two):
 - the two value passes inside the source adjoint (the count of the
   sub-steps, then the tape);
 - the copies of the checkpoints, about 1.9 s each, which could overlap the
@@ -2454,6 +2455,73 @@ calibrated.
 The GPU time from 23 November 07:27 is 59.0 GPU-hours for all the `hww3`
 jobs, of which 5.23 for the adjoint jobs of this chapter (the seven above
 and 4657464).
+
+### Speed-ups of the adjoint run (29 November)
+
+A correction first. The time the driver gave to the checkpoints (1,859 s
+of the 156 h run) included the GPU time of the step before each
+checkpoint: the kernels of a step run asynchronously, and the copy of the
+checkpoint waited for them. The driver now waits for the step before it
+times a checkpoint, and gives each part of the adjoint steps its own time.
+
+Three changes:
+- **No count pass in the source adjoint.** The value pass that counted the
+  dynamic sub-steps of each node before the passes writing the tape is
+  gone. The segments run again by the driver now record a bound of each
+  node's sub-steps from the mean dynamic step `DTDYN` of the model. The
+  tape is sized from that bound:
+  - `DTDYN` is the mean of the steps of the limiter, not of the sub-steps;
+  - each sub-step but the last is at least that step / 2.0001, since the
+    remainder is split in `1 + INT(0.99 REM / DT)` parts;
+  - the last sub-step is at least 0.99 times it;
+  - so the sub-steps are at most `2.0001 DTG / DTDYN`. The tape holds one
+    more, for the last digits where the CUDA C and CubeCL kernels differ.
+
+  A batch of nodes where one needs more is run again; none did. A guess
+  from the sub-steps of the step after failed: 34 of 47 batches had to be
+  run again.
+- **The checkpoints copied in a thread.** The spectra go to a staging
+  buffer on the device, then through the pinned buffer to host memory in
+  a thread of their own while the next step runs. The host buffers of the
+  checkpoints of one segment are reused by the next, so no new pages are
+  touched.
+- **The ice step after the CUDA C value pass.** The input of the adjoint
+  of the ice step and the reflection is now the value pass of the CUDA C
+  source terms instead of the CubeCL source kernel.
+
+The same tests as before (job 4715036 against 4559034 and 4657464) give
+the same dot products to the last digit printed:
+
+| Run | Before | After |
+|---|---|---|
+| grid v5, 6 steps: adjoint with its value runs | 249.6 s | 218.9 s |
+| grid v5: adjoint of the source terms | 154.3 s | 128.6 s (value passes 27.4 s, adjoint kernel 100.6 s, 70 batches, none run again) |
+| grid v5: segments run again | 37.9 s | 34.7 s, of which 1.96 s for 8 checkpoints |
+| ARC-15KM, 4 steps: adjoint with its value runs | 86.4 s | 72.6 s |
+| ARC-15KM: source terms recomputed for the ice step | 12.0 s | 6.7 s |
+| ARC-15KM: adjoint of the source terms | 34.3 s | 28.6 s |
+
+The driver never waited for a copy. The parts of the six adjoint steps of
+grid v5 are now:
+
+| Part | Time |
+|---|---|
+| restore of the checkpoint | 4.6 s |
+| forcing | 0.4 s |
+| propagation recomputed | 3.6 s |
+| adjoint of the source terms | 128.6 s |
+| adjoint of the propagation | 13.6 s |
+| adjoint of the forcing | 0.1 s |
+
+The kernel of the source adjoint is now most of the cost. The
+recomputation of the geographic sub-steps (0.6 s per step) and the
+adjoint of the propagation (2.3 s per step) come far behind. Keeping the
+sub-steps of a whole step on the device to avoid recomputing them would
+need about 37 GB on grid v5 (287 sweeps per step), so it is not done.
+
+The GPU time from 23 November 07:27 is 59.9 GPU-hours for all the `hww3`
+jobs, of which 6.18 for the adjoint jobs of this chapter (with 4714875,
+4714925, 4714977 and 4715036 for these speed-ups).
 
 ## Coastal diagnostics of the buoy scores
 

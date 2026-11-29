@@ -55,7 +55,7 @@ documented and the CI builds the documentation with warnings as errors.
 | `burn_m4` | CubeCL | M4 prototypes with Burn's autodiff: `dia_burn`, `geo_burn`, `GeoHost` |
 | `cuda_m4` | CubeCL and CUDA C | M4 prototypes: the same adjoints in CUDA C (`dia_adjoint_cuda`, `geo_adjoint_cuda`) |
 | `dia_adj` | no | `DiaAdjTables`: the transposed index tables of the DIA, so that its adjoints gather instead of scattering |
-| `cuda_adj` | CUDA C | M4, the adjoint of the source terms in CUDA C: `SrceCuda` (`forward`, the value kernel writing the tape of the dynamic sub-steps; `adjoint`, the adjoint kernel over the tape; `set_par`, `set_dtauhf`), `SrceHost`, `SrceBar`; sources `src/cuda/w3srce*.cu*` |
+| `cuda_adj` | CUDA C | M4, the adjoint of the source terms in CUDA C: `SrceCuda` (`forward`, the value kernel writing the tape of the dynamic sub-steps; `forward_dev`, the value kernel on device buffers; `adjoint`, the adjoint kernel over the tape, its tape sized from a bound of the sub-steps; `set_par`, `set_dtauhf`), `SrceHost`, `SrceBar`; sources `src/cuda/w3srce*.cu*` |
 | `cuda_ice` | CUDA C | M4, the adjoint of the ice step and the reflection in CUDA C, the transpose of `srce_ice::ice_ref_tl`: `IceAdjCuda` (`new` from an `IceRefKernel`, `adjoint` on raw device pointers, `adjoint_host`), `IcePtrs`, `IceHost`; source `src/cuda/w3ice_adj.cu` |
 | `cuda_prop` | CUDA C | M4, the adjoint of the propagation in CUDA C on raw device pointers: `PropCuda` (`theta`, `kshift`, `geographic_adj`, `zero_nodes`), `Ktp3Ptrs`, `GeoPtrs`; source `src/cuda/w3prop.cu` |
 

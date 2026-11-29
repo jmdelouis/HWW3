@@ -96,6 +96,10 @@ pub struct SrceCuda {
     dtauhf: CudaSlice<f64>,
     tb: [CudaSlice<u32>; 6],
     sat_t: [CudaSlice<u32>; 2],
+    /// The numbers of sub-steps of the nodes at the last call of
+    /// [`SrceCuda::adjoint_dev`], from which the next call sizes the tape
+    /// without a count pass.
+    last_nsub: std::sync::Mutex<Vec<u32>>,
     /// Frequencies and directions.
     pub nk: usize,
     /// See [`SrceCuda::nk`].
@@ -177,6 +181,13 @@ pub struct AdjInfo {
     pub tape_bytes: usize,
     /// Batches of nodes.
     pub batches: usize,
+    /// Whether the sub-steps were counted by a value pass (the first call,
+    /// or a call on another number of nodes); otherwise the tape was sized
+    /// from the counts of the last call.
+    pub counted: bool,
+    /// Batches whose value pass had to be run again, a node having more
+    /// sub-steps than its tape held.
+    pub reruns: usize,
     /// Time of the value passes (the count, then those writing the tape, s).
     pub secs_fwd: f64,
     /// Time of the adjoint kernel (s).
@@ -308,6 +319,7 @@ impl SrceCuda {
             cumw: st.clone_htod(&one(&t.cumw))?,
             dtauhf: st.clone_htod(&vec![0.0; t.tauhf.len().max(1)])?,
             tb,
+            last_nsub: std::sync::Mutex::new(vec![]),
             ctx,
             st,
             f_fwd,
@@ -384,6 +396,27 @@ impl SrceCuda {
         Ok(())
     }
 
+    /// One global step `dtg` of the source terms on the `np` nodes of `d`, on
+    /// device buffers: the spectra at `va` are replaced by those at the end
+    /// of the step (the value pass of [`SrceCuda::adjoint_dev`], without a
+    /// tape). Synchronous.
+    pub fn forward_dev(&self, d: &SrceDev, va: u64, dtg: f64, np: usize) -> Result<()> {
+        let st = &self.st;
+        let d_ust = st.alloc_zeros::<f64>(np)?;
+        let d_dtdyn = st.alloc_zeros::<f64>(np)?;
+        // the scratch of the value kernel: 3 nspec values per node of a launch
+        let nb = np.clamp(1, 1 << 16);
+        let d_scr = st.alloc_zeros::<f64>(3 * self.nk * self.nth * nb)?;
+        let mut b0 = 0usize;
+        while b0 < np {
+            let n = nb.min(np - b0);
+            self.launch_fwd(d, va, raw(&d_ust, st), raw(&d_dtdyn, st), dtg, np, b0, n, [0; 3], 0, raw(&d_scr, st))?;
+            b0 += n;
+        }
+        st.synchronize()?;
+        Ok(())
+    }
+
     /// One global step `dtg` of the source terms on the `np` nodes of `h`:
     /// the spectra after the step, u* and the mean dynamic step, and the
     /// time of the launch (s).
@@ -408,9 +441,15 @@ impl SrceCuda {
     /// Writes the cotangent of `va` to `abar`, those of the wind speed and
     /// direction to `ubar`, `udbar` (`np` values each), those of the
     /// parameters to `pbar` ([`NPB`] per node) and, with `vout`, the spectra
-    /// at the end of the step. A value pass counts the sub-steps of each node;
-    /// then the nodes go in batches whose tape fits in `tape_max` bytes: a
-    /// value pass writes the tape of the batch, and the adjoint kernel reads it.
+    /// at the end of the step. The nodes go in batches whose tape fits in
+    /// `tape_max` bytes: a value pass writes the tape of the batch, and the
+    /// adjoint kernel reads it. The tape of each node holds one sub-step more
+    /// than `hint` gives (a bound of the sub-steps of the step from the value
+    /// run of the model), or without it the number it had at the last call plus a
+    /// quarter (at least one more); a batch where a node needs more is run
+    /// again with the tape sized from the counts. Without `hint`, at the
+    /// first call (or on another number of nodes), a value pass counts the
+    /// sub-steps first.
     #[allow(clippy::too_many_arguments)]
     pub fn adjoint_dev(
         &self,
@@ -425,65 +464,97 @@ impl SrceCuda {
         dtg: f64,
         np: usize,
         tape_max: usize,
+        hint: Option<&[u32]>,
     ) -> Result<AdjInfo> {
         let st = &self.st;
         let nspec = self.nk * self.nth;
         let n = nspec * np;
         let mut info = AdjInfo::default();
-        let d_vend = st.alloc_zeros::<f64>(n)?;
         let d_vtape = st.alloc_zeros::<f64>(n)?;
         let d_ust = st.alloc_zeros::<f64>(np)?;
         let d_dtdyn = st.alloc_zeros::<f64>(np)?;
         let d_nsub = st.alloc_zeros::<u32>(np)?;
-        let (pend, ptape, pust, pdt, pnsub) = (raw(&d_vend, st), raw(&d_vtape, st), raw(&d_ust, st), raw(&d_dtdyn, st), raw(&d_nsub, st));
+        let (ptape, pust, pdt) = (raw(&d_vtape, st), raw(&d_ust, st), raw(&d_dtdyn, st));
         st.synchronize()?;
         let t0 = std::time::Instant::now();
-        unsafe {
-            cudarc::driver::result::memcpy_dtod_async(pend, va, n * 8, st.cu_stream())?;
-            cudarc::driver::result::memcpy_dtod_async(ptape, va, n * 8, st.cu_stream())?;
-        }
-        // the scratch of the kernels (8 nspec values per node of a batch),
-        // the count pass in batches of nodes
+        unsafe { cudarc::driver::result::memcpy_dtod_async(ptape, va, n * 8, st.cu_stream())? };
+        // the scratch of the kernels (8 nspec values per node of a batch)
         let max_nodes = (tape_max / (64 * nspec)).clamp(1, 1 << 16);
         let d_scr = st.alloc_zeros::<f64>(8 * nspec * max_nodes.min(np))?;
         let pscr = raw(&d_scr, st);
-        let mut b0 = 0usize;
-        while b0 < np {
-            let nb = max_nodes.min(np - b0);
-            self.launch_fwd(d, pend, pust, pdt, dtg, np, b0, nb, [0; 3], pnsub, pscr)?;
-            b0 += nb;
-        }
-        info.nsub = st.clone_dtoh(&d_nsub)?;
-        if let Some(v) = vout {
-            unsafe { cudarc::driver::result::memcpy_dtod_async(v, pend, n * 8, st.cu_stream())? };
-        }
+        // the tape of each node (records): from the counts of the last call,
+        // or from a count pass
+        let last = self.last_nsub.lock().map_err(|_| anyhow!("sub-step counts"))?.clone();
+        let mut cap: Vec<u32> = if let Some(h) = hint.filter(|h| h.len() == np) {
+            h.iter().map(|&k| k + 1).collect()
+        } else if last.len() == np {
+            last.iter().map(|&k| k + (k / 4).max(1)).collect()
+        } else {
+            info.counted = true;
+            let d_vend = st.alloc_zeros::<f64>(n)?;
+            let pend = raw(&d_vend, st);
+            unsafe { cudarc::driver::result::memcpy_dtod_async(pend, va, n * 8, st.cu_stream())? };
+            let pnsub = raw(&d_nsub, st);
+            let mut b0 = 0usize;
+            while b0 < np {
+                let nb = max_nodes.min(np - b0);
+                self.launch_fwd(d, pend, pust, pdt, dtg, np, b0, nb, [0; 3], pnsub, pscr)?;
+                b0 += nb;
+            }
+            st.clone_dtoh(&d_nsub)?
+        };
         st.synchronize()?;
         info.secs_fwd += t0.elapsed().as_secs_f64();
-        // batches of nodes whose tape fits
+        let mut nsub = vec![0u32; np];
         let rec = ((nspec + NSC) * 8) as u64;
         let mut off = vec![0u64; np];
         let mut i0 = 0usize;
         while i0 < np {
+            // a batch whose tape fits, then its value pass writing the tape
+            // (again with the tape sized from the counts when a node had more
+            // sub-steps than its tape held)
             let mut i1 = i0;
             let mut tot = 0u64;
-            while i1 < np && i1 - i0 < max_nodes && (i1 == i0 || tot + info.nsub[i1] as u64 * rec <= tape_max as u64) {
-                off[i1] = tot / 8;
-                tot += info.nsub[i1] as u64 * rec;
+            while i1 < np && i1 - i0 < max_nodes && (i1 == i0 || tot + cap[i1] as u64 * rec <= tape_max as u64) {
                 i1 += 1;
+                tot += cap[i1 - 1] as u64 * rec;
             }
-            let d_off = st.clone_htod(&off)?;
-            let d_tape = st.alloc_zeros::<f64>((tot / 8).max(1) as usize)?;
-            let (ptp, poff) = (raw(&d_tape, st), raw(&d_off, st));
-            st.synchronize()?;
             let t1 = std::time::Instant::now();
-            self.launch_fwd(d, ptape, pust, pdt, dtg, np, i0, i1 - i0, [ptp, poff, pnsub], 0, pscr)?;
+            let (d_tape, d_off) = loop {
+                let mut tot = 0u64;
+                for i in i0..i1 {
+                    off[i] = tot / 8;
+                    tot += cap[i] as u64 * rec;
+                }
+                let d_off = st.clone_htod(&off)?;
+                let d_cap = st.clone_htod(&cap)?;
+                let d_tape = st.alloc_zeros::<f64>((tot / 8).max(1) as usize)?;
+                let (ptp, poff, pcap, pnsub) = (raw(&d_tape, st), raw(&d_off, st), raw(&d_cap, st), raw(&d_nsub, st));
+                self.launch_fwd(d, ptape, pust, pdt, dtg, np, i0, i1 - i0, [ptp, poff, pcap], pnsub, pscr)?;
+                let got = st.clone_dtoh(&d_nsub.slice(i0..i1))?;
+                nsub[i0..i1].copy_from_slice(&got);
+                if (i0..i1).all(|i| nsub[i] <= cap[i]) {
+                    info.tape_bytes = info.tape_bytes.max(tot as usize);
+                    break (d_tape, d_off);
+                }
+                // the spectra of the batch back to the start of the step
+                info.reruns += 1;
+                for ik in 0..self.nk {
+                    let o = ((ik * np + i0) * self.nth * 8) as u64;
+                    unsafe { cudarc::driver::result::memcpy_dtod_async(ptape + o, va + o, (i1 - i0) * self.nth * 8, st.cu_stream())? };
+                }
+                for i in i0..i1 {
+                    cap[i] = cap[i].max(nsub[i]);
+                }
+            };
             st.synchronize()?;
             info.secs_fwd += t1.elapsed().as_secs_f64();
             let t2 = std::time::Instant::now();
+            let (ptp, poff, pnsub) = (raw(&d_tape, st), raw(&d_off, st), raw(&d_nsub, st));
             let cfg = LaunchConfig { grid_dim: ((i1 - i0) as u32, 1, 1), block_dim: (128, 1, 1), shared_mem_bytes: self.smem_adj };
             let (np32, i032) = (np as u32, i0 as u32);
             let mut b = st.launch_builder(&self.f_adj);
-            b.arg(&va).arg(&pend).arg(&ybar).arg(&abar);
+            b.arg(&va).arg(&ptape).arg(&ybar).arg(&abar);
             self.push_in(&mut b, d);
             b.arg(&self.dtauhf);
             for x in &self.tb {
@@ -494,10 +565,15 @@ impl SrceCuda {
             unsafe { b.launch(cfg) }?;
             st.synchronize()?;
             info.secs_adj += t2.elapsed().as_secs_f64();
-            info.tape_bytes = info.tape_bytes.max(tot as usize);
             info.batches += 1;
             i0 = i1;
         }
+        if let Some(v) = vout {
+            unsafe { cudarc::driver::result::memcpy_dtod_async(v, ptape, n * 8, st.cu_stream())? };
+            st.synchronize()?;
+        }
+        *self.last_nsub.lock().map_err(|_| anyhow!("sub-step counts"))? = nsub.clone();
+        info.nsub = nsub;
         Ok(info)
     }
 
@@ -528,6 +604,7 @@ impl SrceCuda {
             dtg,
             np,
             usize::MAX,
+            None,
         )?;
         st.synchronize()?;
         Ok(SrceBar {

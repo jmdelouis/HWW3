@@ -274,6 +274,9 @@ pub struct Snap {
     time: Time,
     itstep: u64,
     va: Vec<f64>,
+    /// A bound of the dynamic sub-steps of the source terms of each node in
+    /// the step (known once the step has run; empty otherwise).
+    nsub: Vec<u32>,
     wn: Vec<f64>,
     cg: Vec<f64>,
     icef: Vec<f64>,
@@ -351,6 +354,94 @@ pub struct StepBar {
     /// Cotangent of the floe diameter `ICEF` (per node) at the start of the
     /// steps taken back so far; empty without the ice step.
     pub icef: Vec<f64>,
+    /// The parts of the adjoint steps ([`STEP_PARTS`], s).
+    pub parts: [f64; 8],
+    /// Time the driver waited for the copies of the checkpoints to the host
+    /// (s; part of the time of the checkpoints).
+    pub wait: f64,
+    /// The adjoint of the source terms: the time of its value passes and of
+    /// its adjoint kernel (s), its batches of nodes, the batches run again
+    /// (a node with more sub-steps than its tape held) and the steps whose
+    /// sub-steps were counted by a value pass of their own.
+    pub srce: [f64; 5],
+}
+
+/// The names of the parts of [`StepBar::parts`]: the restore of the
+/// checkpoint, the forcing of the step, the propagation recomputed, the
+/// source terms recomputed (with the ice step, or for the outputs), then
+/// the adjoints of the ice step, of the source terms, of the propagation and
+/// of the forcing.
+pub const STEP_PARTS: [&str; 8] = ["restore", "forcing", "propagation", "sources", "ice adjoint", "source adjoint", "propagation adjoint", "forcing adjoint"];
+
+impl StepBar {
+    /// No cotangent and no time yet.
+    pub fn new() -> StepBar {
+        StepBar { par: vec![0.0; crate::cuda_adj::NPB], secs: [0.0; 3], secs_runs: [0.0; 3], icef: vec![], parts: [0.0; 8], wait: 0.0, srce: [0.0; 5] }
+    }
+
+    /// The parts of the adjoint steps as text.
+    pub fn parts_text(&self) -> String {
+        let p = STEP_PARTS.iter().zip(&self.parts).map(|(n, t)| format!("{n} {t:.1}")).collect::<Vec<_>>().join(", ");
+        let s = &self.srce;
+        format!("{p} s (source adjoint: value passes {:.1} s, adjoint kernel {:.1} s, {} batches, {} run again, {} steps counted)", s[0], s[1], s[2], s[3], s[4])
+    }
+}
+
+impl Default for StepBar {
+    fn default() -> StepBar {
+        StepBar::new()
+    }
+}
+
+/// The copies of the spectra of the checkpoints to host memory in a thread
+/// of their own, while the model goes on: the spectra are copied on the
+/// device to a staging buffer, then from there through the pinned buffer
+/// into host memory, taken from a pool of the buffers of the checkpoints
+/// already used (no new pages to fault in).
+pub struct SnapCopier {
+    ctx: std::sync::Arc<cudarc::driver::CudaContext>,
+    st: std::sync::Arc<cudarc::driver::CudaStream>,
+    stage: cudarc::driver::CudaSlice<f64>,
+    pool: Vec<Vec<f64>>,
+    pending: Option<std::thread::JoinHandle<Result<Vec<f64>>>>,
+    wait: f64,
+}
+
+impl SnapCopier {
+    /// A copier of spectra of `n` values.
+    pub fn new(n: usize) -> Result<SnapCopier> {
+        let ctx = cudarc::driver::CudaContext::new(0)?;
+        let st = ctx.new_stream()?;
+        let stage = st.alloc_zeros::<f64>(n)?;
+        Ok(SnapCopier { ctx, st, stage, pool: vec![], pending: None, wait: 0.0 })
+    }
+
+    /// The spectra of the checkpoint whose copy is under way, once copied.
+    pub fn join(&mut self) -> Result<Option<Vec<f64>>> {
+        match self.pending.take() {
+            Some(h) => {
+                let t = std::time::Instant::now();
+                let v = h.join().map_err(|_| anyhow!("the copy thread of a checkpoint failed"))??;
+                self.wait += t.elapsed().as_secs_f64();
+                Ok(Some(v))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// A buffer of spectra back to the pool.
+    pub fn recycle(&mut self, v: Vec<f64>) {
+        if v.capacity() > 0 {
+            self.pool.push(v);
+        }
+    }
+}
+
+impl Drop for SnapCopier {
+    fn drop(&mut self) {
+        // the thread reads the staging buffer: let it finish first
+        let _ = self.join();
+    }
 }
 
 /// The CUDA C kernels of the adjoint of a step.
@@ -408,17 +499,71 @@ impl<F: Real> Model<F> {
         });
     }
 
+    /// A small buffer of the model to the host in double precision, by a
+    /// direct copy (not through the pinned buffer, which the copies of the
+    /// spectra may hold).
+    fn to_host_direct(&self, h: &Handle, n: usize) -> Vec<f64> {
+        if std::mem::size_of::<F>() != 8 {
+            return self.download_f64(h);
+        }
+        self.sync();
+        let mut v = vec![0f64; n];
+        unsafe { cudarc::driver::result::memcpy_dtoh_sync(&mut v[..], self.dptr(h)) }.expect("copy to the host");
+        v
+    }
+
     /// The checkpoint of the state at the start of the next step.
     pub fn snapshot(&self) -> Snap {
+        let nsp = self.nk * self.np * self.nth;
+        self.snapshot_with(self.to_host(&self.d_va, nsp))
+    }
+
+    /// [`Model::snapshot`] with the copy of the spectra started in the
+    /// thread of `cp` (after the copy before it is done): the spectra of the
+    /// checkpoint returned are empty and come from [`SnapCopier::join`].
+    fn snapshot_async(&self, cp: &mut SnapCopier) -> Result<Snap> {
+        if std::mem::size_of::<F>() != 8 {
+            return Ok(self.snapshot());
+        }
+        if cp.pending.is_some() {
+            bail!("the copy of the checkpoint before is not joined");
+        }
+        let n = self.nk * self.np * self.nth;
+        self.sync();
+        let pst = raw_ptr(&cp.stage, &cp.st);
+        unsafe { cudarc::driver::result::memcpy_dtod_async(pst, self.dptr(&self.d_va), n * 8, cp.st.cu_stream())? };
+        cp.st.synchronize()?;
+        let mut buf = cp.pool.pop().unwrap_or_default();
+        let (ctx, st) = (cp.ctx.clone(), cp.st.clone());
+        cp.pending = Some(std::thread::spawn(move || -> Result<Vec<f64>> {
+            ctx.bind_to_thread()?;
+            buf.clear();
+            buf.reserve_exact(n);
+            // SAFETY: every element is written below before it is read
+            unsafe { buf.set_len(n) };
+            with_pinned(n, |pin| -> Result<()> {
+                unsafe { cudarc::driver::result::memcpy_dtoh_async(&mut pin[..n], pst, st.cu_stream())? };
+                st.synchronize()?;
+                par_copy(&mut buf, &pin[..n]);
+                Ok(())
+            })?;
+            Ok(buf)
+        }));
+        Ok(self.snapshot_with(vec![]))
+    }
+
+    /// The checkpoint with the spectra `va`.
+    fn snapshot_with(&self, va: Vec<f64>) -> Snap {
         let rd = |f: &Option<Fields>| f.as_ref().map(|x| (x.tnext(), x.eof));
-        let (nsp, nw) = (self.nk * self.np * self.nth, (self.nk + 2) * self.np);
+        let nw = (self.nk + 2) * self.np;
         Snap {
             time: self.time,
             itstep: self.itstep,
-            va: self.to_host(&self.d_va, nsp),
-            wn: self.to_host(&self.d_wn, nw),
-            cg: self.to_host(&self.d_cg, nw),
-            icef: self.iceref.as_ref().and_then(|ir| ir.icef.as_ref()).map(|h| self.to_host(h, self.np)).unwrap_or_default(),
+            va,
+            nsub: vec![],
+            wn: self.to_host_direct(&self.d_wn, nw),
+            cg: self.to_host_direct(&self.d_cg, nw),
+            icef: self.iceref.as_ref().and_then(|ir| ir.icef.as_ref()).map(|h| self.to_host_direct(h, self.np)).unwrap_or_default(),
             dw: self.dw.clone(),
             wlv: self.wlv.clone(),
             mapsta: self.mapsta.clone(),
@@ -614,7 +759,15 @@ impl<F: Real> Model<F> {
         let pc = &k.prop;
         let st = pc.st.clone();
         let t0 = std::time::Instant::now();
+        let mut tp = t0;
+        let mut part = |bar: &mut StepBar, j: usize| {
+            let t = std::time::Instant::now();
+            bar.parts[j] += (t - tp).as_secs_f64();
+            tp = t;
+        };
         self.restore(s, inp)?;
+        self.sync();
+        part(bar, 0);
         let (ntloc, itloch, facth, fack) = self.prepare()?;
         // what the forcing did to the spectra: the open boundary (every
         // step), the ice transitions, then the level update (drying and
@@ -648,6 +801,8 @@ impl<F: Real> Model<F> {
                 }
             }
         }
+        self.sync();
+        part(bar, 1);
         // the propagation, the spectra kept before each W3KTP3 call and
         // before the geographic part, then the source terms
         let mut before = vec![];
@@ -667,24 +822,40 @@ impl<F: Real> Model<F> {
         }
         let d_src = self.copy_va(&st)?;
         self.sync();
+        part(bar, 2);
+        let d = SrceDev {
+            wn: self.dptr(&self.d_wn),
+            cg: self.dptr(&self.d_cg),
+            dw: self.dptr(&self.d_dw),
+            u10: self.dptr(&self.d_u10),
+            u10d: self.dptr(&self.d_u10d),
+            ice: self.dptr(&self.d_ice),
+            d50: self.dptr(&self.d_d50),
+            psic: self.dptr(&self.d_psic),
+            nflag: self.dptr(&self.d_nflag),
+        };
         // with the ice step and the reflection: ICEF at the start of the step
-        // and the spectra after the source kernel, before that step
+        // and the spectra after the source terms (the value pass of their
+        // adjoint), before that step
         let mut ice_in = None;
-        if k.ice.is_some() {
+        if k.ice.is_some() && self.src.is_some() {
             let icef0 = match self.iceref.as_ref().and_then(|ir| ir.icef.as_ref()) {
                 Some(h) => Some(self.copy_dev(h, np, &st)?),
                 None => None,
             };
-            let ir = self.iceref.take();
-            self.sources();
-            self.sync();
-            self.iceref = ir;
-            ice_in = Some((self.copy_va(&st)?, icef0));
+            let d_ir = self.copy_va(&st)?;
+            k.srce.forward_dev(&d, raw_ptr(&d_ir, &st), self.cfg.dtg as f64, np)?;
+            ice_in = Some((d_ir, icef0));
         }
         if let Some((hsb, t02b)) = seed {
             // the spectra at the end of the step, for the outputs
-            match (ice_in.is_some(), self.iceref.as_ref()) {
-                (true, Some(ir)) => ir.launch(&self.client, &self.d_va, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, np, nk, nth, self.cfg.dtg)?,
+            match (ice_in.as_ref(), self.iceref.as_ref()) {
+                (Some((d_ir, _)), Some(ir)) => {
+                    self.sync();
+                    unsafe { cudarc::driver::result::memcpy_dtod_async(self.dptr(&self.d_va), raw_ptr(d_ir, &st), n * 8, st.cu_stream())? };
+                    st.synchronize()?;
+                    ir.launch(&self.client, &self.d_va, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, np, nk, nth, self.cfg.dtg)?
+                }
                 _ => self.sources(),
             }
             self.sync();
@@ -704,6 +875,7 @@ impl<F: Real> Model<F> {
             )?;
             st.synchronize()?;
         }
+        part(bar, 3);
         let t1 = std::time::Instant::now();
         bar.secs[2] += (t1 - t0).as_secs_f64();
         // the ice step and the reflection
@@ -739,25 +911,15 @@ impl<F: Real> Model<F> {
                 bar.icef = st.clone_dtoh(&d)?;
             }
         }
+        part(bar, 4);
         // the source terms
         let ab2 = st.alloc_zeros::<f64>(n)?;
         let d_ub = st.alloc_zeros::<f64>(np)?;
         let d_udb = st.alloc_zeros::<f64>(np)?;
         let d_pb = st.alloc_zeros::<f64>(np * NPB)?;
         if self.src.is_some() {
-            let d = SrceDev {
-                wn: self.dptr(&self.d_wn),
-                cg: self.dptr(&self.d_cg),
-                dw: self.dptr(&self.d_dw),
-                u10: self.dptr(&self.d_u10),
-                u10d: self.dptr(&self.d_u10d),
-                ice: self.dptr(&self.d_ice),
-                d50: self.dptr(&self.d_d50),
-                psic: self.dptr(&self.d_psic),
-                nflag: self.dptr(&self.d_nflag),
-            };
             self.sync();
-            k.srce.adjoint_dev(
+            let info = k.srce.adjoint_dev(
                 &d,
                 raw_ptr(&d_src, &st),
                 raw_ptr(ab, &st),
@@ -769,7 +931,13 @@ impl<F: Real> Model<F> {
                 self.cfg.dtg as f64,
                 np,
                 k.tape_max,
+                if s.nsub.is_empty() { None } else { Some(&s.nsub) },
             )?;
+            bar.srce[0] += info.secs_fwd;
+            bar.srce[1] += info.secs_adj;
+            bar.srce[2] += info.batches as f64;
+            bar.srce[3] += info.reruns as f64;
+            bar.srce[4] += info.counted as u32 as f64;
             let pb = st.clone_dtoh(&d_pb)?;
             for i in 0..np {
                 for j in 0..NPB {
@@ -779,6 +947,7 @@ impl<F: Real> Model<F> {
             unsafe { cudarc::driver::result::memcpy_dtod_async(raw_ptr(ab, &st), raw_ptr(&ab2, &st), n * 8, st.cu_stream())? };
         }
         st.synchronize()?;
+        part(bar, 5);
         let t2 = std::time::Instant::now();
         bar.secs[0] += (t2 - t1).as_secs_f64();
         // the propagation
@@ -797,6 +966,8 @@ impl<F: Real> Model<F> {
         for c in (0..itloch).rev() {
             self.ktp3_adj_raw(pc, raw_ptr(&before[c], &st), raw_ptr(&w, &st), pab, facth, fack)?;
         }
+        st.synchronize()?;
+        part(bar, 6);
         // the forcing: level remap, drying and wetting, ice, open boundary
         if level_done {
             let d_wno = st.clone_htod(&s.wn)?;
@@ -816,6 +987,7 @@ impl<F: Real> Model<F> {
             pc.zero_nodes(pab, self.dptr(&self.d_bnode), np as u32, self.nbnd)?;
         }
         st.synchronize()?;
+        part(bar, 7);
         bar.secs[1] += t2.elapsed().as_secs_f64();
         Ok(())
     }
@@ -862,6 +1034,8 @@ impl<F: Real> Model<F> {
     /// start on return; `seeds` gives the cotangents of `H_s` and `T_m02` at
     /// the end of a step (none: no observation then). Returns the cotangents
     /// of the parameters and the largest number of checkpoints held at once.
+    /// The spectra of the checkpoints go to the host in a thread while the
+    /// next step runs (`SnapCopier`).
     pub fn adjoint_run(
         &mut self,
         k: &StepAdj,
@@ -872,18 +1046,32 @@ impl<F: Real> Model<F> {
         seeds: &dyn Fn(Time) -> Result<Option<(Vec<f64>, Vec<f64>)>>,
     ) -> Result<(StepBar, usize)> {
         let k1 = k1.max(1);
-        let mut bar = StepBar { par: vec![0.0; crate::cuda_adj::NPB], secs: [0.0; 3], secs_runs: [0.0; 3], icef: vec![] };
+        let mut bar = StepBar::new();
+        let mut cp = SnapCopier::new(self.nk * self.np * self.nth)?;
+        // the spectra of the last checkpoint of `l`, once copied
+        let fill = |cp: &mut SnapCopier, l: &mut Vec<Snap>| -> Result<()> {
+            if let Some(v) = cp.join()? {
+                l.last_mut().ok_or_else(|| anyhow!("no checkpoint"))?.va = v;
+            }
+            Ok(())
+        };
         let mut l1 = vec![];
         let t0 = std::time::Instant::now();
         for n in 0..nsteps {
             if n % k1 == 0 {
+                // the time of the checkpoint alone, the step before done
+                self.sync();
                 let ts = std::time::Instant::now();
-                l1.push(self.snapshot());
+                fill(&mut cp, &mut l1)?;
+                l1.push(self.snapshot_async(&mut cp)?);
                 bar.secs_runs[2] += ts.elapsed().as_secs_f64();
             }
             self.step()?;
         }
         self.sync();
+        let ts = std::time::Instant::now();
+        fill(&mut cp, &mut l1)?;
+        bar.secs_runs[2] += ts.elapsed().as_secs_f64();
         bar.secs_runs[0] += t0.elapsed().as_secs_f64();
         let held = l1.len() + k1.min(nsteps);
         let dtg = self.cfg.dtg as i64;
@@ -893,19 +1081,37 @@ impl<F: Real> Model<F> {
             self.restore(c, inp)?;
             let mut l2 = vec![];
             for _ in n0..n1 {
+                self.sync();
                 let ts = std::time::Instant::now();
-                l2.push(self.snapshot());
+                fill(&mut cp, &mut l2)?;
+                l2.push(self.snapshot_async(&mut cp)?);
                 bar.secs_runs[2] += ts.elapsed().as_secs_f64();
                 self.step()?;
+                // a bound of the sub-steps of the source terms in the step,
+                // the size of the tape: DTDYN is the mean of the steps of the
+                // limiter, and each sub-step but the last is at least that
+                // step / 2.0001 (the remainder split in 1 + INT(0.99 REM /
+                // DT) parts) and the last at least 0.99 times it, so that
+                // the sub-steps are at most 2.0001 DTG / DTDYN
+                if self.src.is_some() {
+                    let g = self.cfg.dtg as f64;
+                    let ns = self.download_f64(&self.d_dtdyn).iter().map(|&x| if x > 0.0 { (2.0001 * g / x).floor() as u32 + 1 } else { 0 }).collect();
+                    l2.last_mut().ok_or_else(|| anyhow!("no checkpoint"))?.nsub = ns;
+                }
             }
             self.sync();
+            let ts = std::time::Instant::now();
+            fill(&mut cp, &mut l2)?;
+            bar.secs_runs[2] += ts.elapsed().as_secs_f64();
             bar.secs_runs[1] += t1.elapsed().as_secs_f64();
-            for sn in l2.iter().rev() {
+            while let Some(sn) = l2.pop() {
                 let t_end = Time::from_secs(sn.time.secs() + dtg);
                 let sd = seeds(t_end)?;
-                self.step_adj(k, sn, inp, ab, &mut bar, sd.as_ref().map(|(h, t)| (h.as_slice(), t.as_slice())))?;
+                self.step_adj(k, &sn, inp, ab, &mut bar, sd.as_ref().map(|(h, t)| (h.as_slice(), t.as_slice())))?;
+                cp.recycle(sn.va);
             }
         }
+        bar.wait = cp.wait;
         Ok((bar, held))
     }
 
@@ -1014,6 +1220,7 @@ impl<F: Real> Model<F> {
             bar.secs[2],
             s0.bytes() as f64 / 1e9
         );
+        println!("adjoint steps: {} s; waits for the copies of the checkpoints {:.2} s", bar.parts_text(), bar.wait);
         println!("{:<10} {:>14} {:>14} {:>10}", "direction", "<adj(y),x>", "<y,tl(x)>", "rel");
         let mut rows = vec![];
         for (name, r, dpar) in rhs {
@@ -1029,7 +1236,7 @@ impl<F: Real> Model<F> {
             println!("{name:<10} {l:>14.6e} {r:>14.6e} {rel:>10.2e}");
             rows.push(serde_json::json!({"direction": name, "adj": l, "tl": r, "rel": rel}));
         }
-        Ok(serde_json::json!({"start": s0.time.to_string(), "steps": nsteps, "k1": k1, "held": held, "t_tl": t_fwd, "t_adj": t_adj, "secs": bar.secs, "secs_runs": bar.secs_runs, "snap_gb": s0.bytes() as f64 / 1e9, "rows": rows}))
+        Ok(serde_json::json!({"start": s0.time.to_string(), "steps": nsteps, "k1": k1, "held": held, "t_tl": t_fwd, "t_adj": t_adj, "secs": bar.secs, "secs_runs": bar.secs_runs, "parts": bar.parts, "wait": bar.wait, "srce": bar.srce, "snap_gb": s0.bytes() as f64 / 1e9, "rows": rows}))
     }
 }
 

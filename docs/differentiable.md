@@ -1311,7 +1311,8 @@ differences ([GPU model results](wave_results.md)).
   The 3.6 h compare with the 2.1–2.4 h of the plan:
   - the source adjoint takes 45 % (6.2 s per step on average);
   - the propagation and forcing adjoint 17 %;
-  - the checkpoint copies through host memory 14 %;
+  - the checkpoint copies through host memory 14 % (mostly the GPU time
+    of the steps, counted with the copies that waited for them);
   - the recomputed steps 12 %;
   - the value run 11 %.
 - **The ice step and the reflection** (`W3SIS2`, `W3SIC2`, `W3SREF`
@@ -1326,6 +1327,18 @@ differences ([GPU model results](wave_results.md)).
   - over four steps of ARC-15KM with ice, currents and reflection, they
     agree to 3.5e-13 for the spectrum, the four parameters and `ICEF` at
     the start.
+- **Speed-ups (29 November).** Three changes keep the dot products to the
+  last digit printed:
+  - the source adjoint sizes its tape from a bound of the sub-steps,
+    `2.0001 DTG / DTDYN` from the value run, instead of a value pass that
+    counted them;
+  - the checkpoints go to host memory in a thread while the next step
+    runs;
+  - the ice step takes the CUDA C value pass of the source terms.
+
+  On six steps of grid v5 the adjoint takes 218.9 s instead of 249.6 s.
+  The source adjoint takes 128.6 s instead of 154.3 s, and its kernel is
+  now most of the cost.
 - **Not covered.** The UQ scheme of the structured grids (`prop_uq`):
   those grids also run on their triangulated mesh, where the adjoint is
   complete.
