@@ -2997,11 +2997,19 @@ along $\ln\beta_{\max}$, $17\,971.13$, equals the sum of those along the
 coefficients, as the hat functions summing to one require. The adjoint
 takes \SI{12965}{s} (3.6 hours), 1.6 times less than the nine tangents,
 against the 2.1 to 2.4 hours planned: the source adjoint is 45\,\% of
-it, the propagation and forcing adjoint 17\,\%, the checkpoint copies
-14\,\%, the recomputed steps 12\,\% and the value run 11\,\%. The two
-value passes inside the source adjoint, the overlap of the checkpoint
-copies with the computation and the recomputed geographic sub-steps
-remain to be sped up.
+it, the propagation and forcing adjoint 17\,\%, the recomputed steps
+12\,\%, the value run 11\,\%, and 14\,\% first counted as checkpoint
+copies, which were mostly the GPU time of the steps the copies waited
+for. Two speed-ups followed (commit \texttt{f9a0e6a}), with the dot
+products unchanged to the last printed digit: the tape of each node is
+sized from a bound on the number of dynamic sub-steps, so the source
+adjoint no longer counts them in a separate pass, and the checkpoints
+go to the host from a staging buffer in a thread of their own. Six
+steps of grid v5 $K=4$ take \SI{218.9}{s} instead of \SI{249.6}{s}, and
+the 156-hour gradient is estimated at about \SI{11500}{s}. The kernel of
+the source adjoint is now most of the cost. Keeping all the geographic
+sub-steps of a step on the GPU would need about 37\,GB, so they are
+still recomputed.
 \item The adjoint of the ice and reflection step is written in CUDA C
 (commit \texttt{01ba591}), with the floe diameter in the checkpoints and
 its cotangent carried from step to step. On the 1\,410 nodes of the
