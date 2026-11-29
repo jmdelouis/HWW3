@@ -3001,8 +3001,15 @@ it, the propagation and forcing adjoint 17\,\%, the checkpoint copies
 14\,\%, the recomputed steps 12\,\% and the value run 11\,\%. The two
 value passes inside the source adjoint, the overlap of the checkpoint
 copies with the computation and the recomputed geographic sub-steps
-remain to be sped up. The adjoints of ice and reflection follow their
-tangents.
+remain to be sped up.
+\item The adjoint of the ice and reflection step is written in CUDA C
+(commit \texttt{01ba591}), with the floe diameter in the checkpoints and
+its cotangent carried from step to step. On the 1\,410 nodes of the
+Arctic harness its dot products agree with the tangent to
+$2.1\times10^{-15}$ at every node, and over four steps of the whole
+Arctic grid with the IRI forcing the step adjoint agrees to
+$2.3\times10^{-13}$ for the spectrum and $3.5\times10^{-13}$ at most for
+the parameters.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
