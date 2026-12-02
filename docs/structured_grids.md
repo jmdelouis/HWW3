@@ -221,7 +221,7 @@ vanishes (`BTOVER = 0`, where Lambda jumps to zero, so that the cumulative
 rate of the shorter waves jumps too) and at the floor of the saturation
 (`1e-14`); it takes the one-sided derivative there.
 
-## The `ww3_multi` reference (in progress)
+## The `ww3_multi` reference
 
 The coupled run of the three grids is checked against `ww3_multi` from the
 IRI build, run on Datarmor with `scripts/iri_multi_prep.pbs` and
@@ -254,3 +254,68 @@ Costs:
 - Each job spends about 3.4 min starting up (initialisation and reading
   the restarts). The cost per model hour fell as the seas matured, from
   about 13 min for the first hour to about 3.5 min for the last.
+
+### Comparison with the coupled GPU run
+
+`scripts/multi_iri_gpu_hpc.slurm` runs the three grids coupled in UQ mode
+on one A100. It uses WW3's own forcing picked at the sea points, the
+source terms, the ice and reflection settings and the SCRIP weights of the
+reference. `scripts/multi_cmp_hpc.sh` then compares the hourly H_s with
+`scripts/multi_compare.py`.
+
+The exchange tables built from the reference's SCRIP files give:
+
+- 1,455 boundary points on ARC-15KM and 2,172 on ANTARC-15KM, fed by
+  3,185 and 4,872 IRIGLOB-7M points;
+- 61,536 and 20,982 receivers of the feedback;
+- 8,057 bilinear corners that are never overwritten;
+- 51 points of inferred land, the same 51 points that WW3 leaves without
+  H_s.
+
+Two causes explained the first differences:
+
+- **Wind correction.** The IRI build has the WCOR switch, with
+  `WCOR1 = 21 m/s` and `WCOR2 = 0.5` in `&MISC` on all three grids.
+  `W3UWND` applies `UA + (UA - WCOR1) WCOR2` where `UA >= WCOR1`, after the
+  WNT2 time interpolation and before the current is removed. Without it,
+  the GPU run fell short in strong winds, by up to 0.34 m of H_s at 01h in
+  the northern North Sea on ARC-15KM.
+  - `UqSetup` now reads `WCOR1` and `WCOR2` and passes them through
+    `Config::wcor`. The tangent wind kernel takes the factor `1 + WCOR2`
+    above `WCOR1`.
+  - An infinite `WCOR1`, which is the default, leaves the default path
+    untouched.
+- **Floe diameter in the restarts.** The reference is a chain of
+  `ww3_multi` runs. `W3IORS` writes and reads the IS2 floe diameter
+  `ICEF` only when the `ICEF` coupling output is set, so each restart in
+  the chain starts the floes again. A continuous GPU run keeps them, which
+  leaves differences of up to 0.075 m on ARC-15KM and 0.10 m on
+  ANTARC-15KM at the ice points.
+  - `scripts/multi_chain_gpu_hpc.slurm` runs the GPU as the same chain
+    (00-01h, 01-02h, 02-04h, 04-06h, 06-07h), each part starting from the
+    restarts of the previous one in WW3's layout.
+
+With both, the per-point RMS of the H_s difference in time over 01h to
+07h is:
+
+| grid        | median RMS (m) | largest RMS (m) |
+|-------------|----------------|-----------------|
+| IRIGLOB-7M  | 1.2e-7         | 7.8e-3          |
+| ARC-15KM    | 1.7e-7         | 1.1e-3          |
+| ANTARC-15KM | 2.1e-7         | 1.3e-3          |
+
+The exchange points stay as close: at most 6e-5 m at the polar boundary
+points, 4.6e-4 m at the feedback receivers and 1.6e-4 m at the bilinear
+corners.
+
+The forcing at the sea points matches the reference. The curvilinear
+grids take geographic east and north components, as in `W3UWND`, so there
+is no rotation to apply. The time interpolation of wind and currents in
+`ww3_multi` is the one the GPU run uses.
+
+A reference that a continuous run could be compared with at the ice
+points would need the `ICEF` coupling output in the `ww3_multi` chain.
+
+The 7 h from calm cost 446 s on one A100 with the full physics, about
+1,530 s per model day. The `ww3_multi` chain takes about 58 min on 84 to
+168 cores.
