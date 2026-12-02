@@ -3190,6 +3190,22 @@ A100 takes \SI{81}{s} per model day for the Arctic grid with sources,
 ice and reflection. The coupled driver of the three grids comes next,
 with boundary data from the regular grid to the polar grids and the
 feedback by conservative remapping, as in \texttt{ww3\_multi}.
+\item The three grids now run coupled as in \texttt{ww3\_multi} (commit
+\texttt{9964495}): boundary spectra from the regular grid to the polar
+grids and feedback by conservative remapping. The reference is a warm
+\texttt{ww3\_multi} chain of six hours (149 core-hours on Datarmor). Two
+causes explained the first differences on the polar grids, of up to
+\SI{0.34}{m}. First, the IRI build corrects winds above \SI{21}{m/s} with
+the switch WCOR ($U + 0.5\,(U - 21)$), now ported and off by default
+(commit \texttt{9faa235}). Second, WW3 keeps the floe diameter of IS2 in
+its restarts only when the ICEF coupling output is set, so each restart
+of the chain starts the floes again. Run as the same chain (commit
+\texttt{7245524}), the GPU gives an RMS difference of $H_s$ from 01 to
+07\,h of about $2\times10^{-7}$\,m at the median point on the three grids,
+and at most \SI{7.8e-3}{m} on the regular grid and \SI{1.3e-3}{m} on the
+polar grids, with at most \SI{4.6e-4}{m} at the exchange points. One A100
+runs the three coupled grids from calm at about \SI{1530}{s} per model
+day with all the physics.
 \end{itemize}
 
 
