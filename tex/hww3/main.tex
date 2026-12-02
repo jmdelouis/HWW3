@@ -3018,6 +3018,23 @@ $2.1\times10^{-15}$ at every node, and over four steps of the whole
 Arctic grid with the IRI forcing the step adjoint agrees to
 $2.3\times10^{-13}$ for the spectrum and $3.5\times10^{-13}$ at most for
 the parameters.
+\item The adjoint of the UQ propagation of the structured grids is
+written in CUDA C (commit \texttt{3345bf7}). It is the transpose of the
+tangent: the gather of $Q$, the averaging against the garden-sprinkler
+effect, and the two sweeps with the transparencies and the closure in
+longitude. The values of the sub-steps are recomputed on the GPU. On the
+Arctic grid its dot products agree to $6.9\times10^{-13}$ for the
+refraction and $2.7\times10^{-12}$ for the whole propagation of a step,
+and on the regular global grid to $5.9\times10^{-13}$ at most. Over two
+steps of the Arctic grid with the sources, the ice step and the
+reflection, the step adjoint agrees to $6.5\times10^{-13}$ for the
+spectrum and $1.8\times10^{-12}$ at most for the parameters, in
+\SI{154}{s} against \SI{49}{s} per tangent direction. To fit in memory,
+the step adjoints now keep the spectra before one refraction call in
+three and recompute the others. A whole step of the regular global grid
+still does not fit on one A100 in double precision (about ten copies of
+12.3\,GB spectra), and the boundary spectra of the coupled grids are left
+for later.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
