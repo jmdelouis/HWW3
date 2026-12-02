@@ -81,6 +81,61 @@ impl<F: Real> Model<F> {
         }
     }
 
+    /// The arrays of the UQ scheme of the step for
+    /// [`crate::cuda_uq::UqAdjCuda`], if the model runs it.
+    pub(crate) fn uq_ptrs(&self) -> Option<crate::cuda_uq::UqPtrs> {
+        let u = self.uq.as_ref()?;
+        let (dt0, dtn) = self.boundary_rd();
+        let pp = &u.pg.params;
+        Some(crate::cuda_uq::UqPtrs {
+            gsea: self.dptr(&u.d_gsea),
+            ksea: self.dptr(&u.d_ksea),
+            gfl: self.dptr(&u.d_gfl),
+            gpos: self.dptr(&u.d_gpos),
+            atrn: self.dptr(&u.d_atrn),
+            met: [0, 1, 2, 3, 4, 5].map(|j| self.dptr(&u.d_met[j])),
+            ptab: self.dptr(&u.d_ptab),
+            cg: self.dptr(&self.d_cg),
+            cx: self.dptr(&self.d_cx),
+            cy: self.dptr(&self.d_cy),
+            bsea: self.dptr(&self.d_bnode),
+            bb0: self.dptr(&self.d_bb0),
+            bbn: self.dptr(&self.d_bbn),
+            np: self.np as u32,
+            nx: u.tables.nx as u32,
+            ny: u.tables.ny as u32,
+            closed: u.tables.closed,
+            flcur: self.cur.is_some(),
+            flcx: self.cfg.flcx && pp.flcx,
+            flcy: self.cfg.flcx && pp.flcy,
+            nbnd: self.nbnd as u32,
+            dt0,
+            dtn,
+            dtg: self.cfg.dtg,
+        })
+    }
+
+    /// The adjoint of the geographic step of frequency `ik`: `va` the spectra
+    /// before it, `ab` the cotangent after it, replaced by that before it;
+    /// the UQ scheme with `ku` when the model runs it, otherwise the N scheme
+    /// on the triangles.
+    pub(crate) fn geographic_adj(&self, pc: &PropCuda, ku: Option<&crate::cuda_uq::UqAdjCuda>, ik: usize, va: u64, ab: u64) -> Result<()> {
+        match (ku, self.uq.as_ref(), self.uq_ptrs()) {
+            (Some(ku), Some(u), Some(p)) => {
+                let secs = (self.time.secs() - Time(self.time.0, 0).secs()) as f64;
+                let yf0 = crate::uqgrid::yfirst(secs, self.cfg.dtg as f64);
+                self.sync();
+                ku.geographic_adj(&p, ik, u.max_ntloc(ik), yf0, va, ab)?;
+            }
+            (None, Some(_), _) => bail!("the adjoint of the UQ scheme needs its kernels"),
+            _ => {
+                let g = self.geo_ptrs();
+                pc.geographic_adj(ik, self.max_iter(ik) as usize, va, ab, self.dptr(&self.d_cg), &g)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The adjoint of one call of `W3KTP3` ([`Model::ktp3`]): `va` the
     /// spectra before the call (the CUDA C value of the first part is
     /// recomputed from it into `work`), `ab` the cotangent after the call,
@@ -128,7 +183,9 @@ impl<F: Real> Model<F> {
     /// ([`Model::propagate`]): `<adjoint(y), x>` against `<y, tangent(x)>`
     /// for random `x` (relative to the spectra) and `y`, with the times of
     /// the tangent and of the adjoint.
-    pub fn adj_prop_check(&mut self) -> Result<serde_json::Value> {
+    ///
+    /// `only` keeps the parts named (`theta`, `k`, `geo`, `propagate`).
+    pub fn adj_prop_check(&mut self, only: Option<&[String]>) -> Result<serde_json::Value> {
         if std::mem::size_of::<F>() != 8 {
             bail!("adj-prop needs the model in double precision (--f64)");
         }
@@ -137,27 +194,33 @@ impl<F: Real> Model<F> {
         let ntot = nk * n;
         let (ntloc, itloch, facth, fack) = self.prepare()?;
         let pc = PropCuda::new(nk, nth)?;
+        let ku = if self.uq.is_some() { Some(crate::cuda_uq::UqAdjCuda::new(nk, nth)?) } else { None };
         let va0 = self.download_f64(&self.d_va);
         let mut rng = Lcg(2026);
         let dva: Vec<f64> = rng.vec(ntot, -1.0, 1.0).iter().zip(&va0).map(|(r, x)| r * x).collect();
         let ybar = rng.vec(ntot, -1.0, 1.0);
         let fb = std::mem::size_of::<F>();
         let e = |k: usize| self.client.empty(k.max(1) * fb);
-        let tl = Tangent {
-            wind: false,
-            d_vad: self.upd(&dva),
-            d_dac: e(n),
-            d_dac2: e(n),
-            d_dut: e(ne * nth),
-            d_du10: e(np),
-            d_du10d: e(np),
-            d_dpar: e(1),
-            d_dtauhf: e(1),
-            d_dhs: e(np),
-            d_dt02: e(np),
-            d_den: e(np),
-        };
-        let saved = self.tl.replace(tl);
+        // the tangent of the model if it has one (a model of the UQ scheme is
+        // built with one, for the tangent buffers of the scheme), otherwise
+        // one for the check; its spectra are set for each part
+        let ours = self.tl.is_none();
+        if ours {
+            self.tl = Some(Tangent {
+                wind: false,
+                d_vad: e(1),
+                d_dac: e(n),
+                d_dac2: e(n),
+                d_dut: e(ne * nth),
+                d_du10: e(np),
+                d_du10d: e(np),
+                d_dpar: e(1),
+                d_dtauhf: e(1),
+                d_dhs: e(np),
+                d_dt02: e(np),
+                d_den: e(np),
+            });
+        }
         let mut rows = vec![];
         let geo_ik = [0usize, nk / 2, nk - 1];
         let mut parts: Vec<(String, Option<usize>)> = vec![("theta".into(), None), ("k".into(), None)];
@@ -167,6 +230,9 @@ impl<F: Real> Model<F> {
             }
         }
         parts.push(("propagate".into(), None));
+        if let Some(o) = only {
+            parts.retain(|(name, gik)| o.iter().any(|x| x == name.as_str() || (x == "geo" && gik.is_some())));
+        }
         println!(
             "adj-prop at {}: NTLOC {ntloc}, ITLOCH {itloch}, FACTH {facth}, FACK {fack}, refraction {}, frequency shift {}, geographic {}",
             self.time, self.cfg.flcth, self.cfg.flck, self.cfg.flcx
@@ -194,7 +260,7 @@ impl<F: Real> Model<F> {
             // the adjoint of ybar at va0
             let d_va0 = self.upd(&va0);
             let d_ab = self.upd(&ybar);
-            let d_w = self.upd(&va0);
+            let d_w = if gik.is_some() { self.client.empty(8) } else { self.upd(&va0) };
             self.sync();
             let t1 = std::time::Instant::now();
             let kp = self.ktp3_ptrs();
@@ -208,8 +274,7 @@ impl<F: Real> Model<F> {
                     pc.st.synchronize()?;
                 }
                 (_, Some(ik)) => {
-                    let g = self.geo_ptrs();
-                    pc.geographic_adj(ik, self.max_iter(ik) as usize, self.dptr(&d_va0), self.dptr(&d_ab), self.dptr(&self.d_cg), &g)?;
+                    self.geographic_adj(&pc, ku.as_ref(), ik, self.dptr(&d_va0), self.dptr(&d_ab))?;
                 }
                 _ => {
                     // the values of the step from va0 (the model without its
@@ -238,9 +303,8 @@ impl<F: Real> Model<F> {
                         self.ktp3_adj(&pc, &before[c], &d_w, &d_ab, facth, fack)?;
                     }
                     if self.cfg.flcx {
-                        let g = self.geo_ptrs();
                         for ik in (0..nk).rev() {
-                            pc.geographic_adj(ik, self.max_iter(ik) as usize, self.dptr(&d_g), self.dptr(&d_ab), self.dptr(&self.d_cg), &g)?;
+                            self.geographic_adj(&pc, ku.as_ref(), ik, self.dptr(&d_g), self.dptr(&d_ab))?;
                         }
                     }
                     for c in (0..itloch).rev() {
@@ -255,9 +319,11 @@ impl<F: Real> Model<F> {
             println!("{name:<22} {lhs:>14.6e} {rhs:>14.6e} {rel:>10.2e} {t_tl:>10.4} {t_adj:>10.4}");
             rows.push(serde_json::json!({"part": name, "adj": lhs, "tl": rhs, "rel": rel, "t_tl": t_tl, "t_adj": t_adj}));
         }
-        self.tl = saved;
+        if ours {
+            self.tl = None;
+        }
         self.d_va = self.upd(&va0);
-        Ok(serde_json::json!({"time": self.time.to_string(), "ntloc": ntloc, "itloch": itloch, "rows": rows}))
+        Ok(serde_json::json!({"time": self.time.to_string(), "ntloc": ntloc, "itloch": itloch, "uq": self.uq.is_some(), "rows": rows}))
     }
 }
 
@@ -277,6 +343,11 @@ pub struct Snap {
     /// A bound of the dynamic sub-steps of the source terms of each node in
     /// the step (known once the step has run; empty otherwise).
     nsub: Vec<u32>,
+    /// The end of the step (known once the step has run).
+    t_end: Option<Time>,
+    /// The global steps of the UQ scheme (`W3Steps` carries the call under
+    /// way from step to step).
+    uq_steps: Option<crate::uqgrid::W3Steps>,
     wn: Vec<f64>,
     cg: Vec<f64>,
     icef: Vec<f64>,
@@ -452,6 +523,8 @@ pub struct StepAdj {
     pub srce: crate::cuda_adj::SrceCuda,
     /// The ice step and the reflection after the source terms, if they run.
     pub ice: Option<crate::cuda_ice::IceAdjCuda>,
+    /// The UQ scheme of a structured grid, if the model runs it.
+    pub uq: Option<crate::cuda_uq::UqAdjCuda>,
     /// Size of the tape of the source terms per batch of nodes (bytes).
     pub tape_max: usize,
 }
@@ -561,6 +634,8 @@ impl<F: Real> Model<F> {
             itstep: self.itstep,
             va,
             nsub: vec![],
+            t_end: None,
+            uq_steps: self.uq.as_ref().map(|u| u.steps.clone()),
             wn: self.to_host_direct(&self.d_wn, nw),
             cg: self.to_host_direct(&self.d_cg, nw),
             icef: self.iceref.as_ref().and_then(|ir| ir.icef.as_ref()).map(|h| self.to_host_direct(h, self.np)).unwrap_or_default(),
@@ -592,11 +667,14 @@ impl<F: Real> Model<F> {
     /// read up to the records the model held then; the next step then gives
     /// the same values bit for bit as the run the checkpoint was taken from.
     pub fn restore(&mut self, s: &Snap, inp: &Inputs) -> Result<()> {
-        if self.cfg.host_level {
-            bail!("the adjoint restores the device level update only (not --host-level)");
+        if self.cfg.host_level && inp.level.is_some() {
+            bail!("the adjoint restores the device level update only (not --host-level, as the UQ scheme has it, with levels)");
         }
         self.time = s.time;
         self.itstep = s.itstep;
+        if let (Some(u), Some(w)) = (self.uq.as_mut(), s.uq_steps.as_ref()) {
+            u.steps = w.clone();
+        }
         self.to_device(0, &s.va);
         self.to_device(1, &s.wn);
         self.to_device(2, &s.cg);
@@ -716,7 +794,8 @@ impl<F: Real> Model<F> {
             Some(ir) => Some(crate::cuda_ice::IceAdjCuda::new(&self.client, &ir.kernel)?),
             None => None,
         };
-        Ok(StepAdj { prop: PropCuda::new(self.nk, self.nth)?, srce, ice, tape_max })
+        let uq = if self.uq.is_some() { Some(crate::cuda_uq::UqAdjCuda::new(self.nk, self.nth)?) } else { None };
+        Ok(StepAdj { prop: PropCuda::new(self.nk, self.nth)?, srce, ice, uq, tape_max })
     }
 
     /// A device copy (`cudarc`) of the `n` values of a buffer of the model.
@@ -803,11 +882,14 @@ impl<F: Real> Model<F> {
         }
         self.sync();
         part(bar, 1);
-        // the propagation, the spectra kept before each W3KTP3 call and
-        // before the geographic part, then the source terms
-        let mut before = vec![];
-        for _ in 0..itloch {
-            before.push(self.copy_va(&st)?);
+        // the propagation: the spectra kept before one W3KTP3 call in `s_k`
+        // of each chain (the calls before the geographic part, those after
+        // it; the others are recomputed in the adjoint) and before the
+        // geographic part; then the source terms
+        let s_k = ((ntloc as f64).sqrt().ceil() as usize).max(1);
+        let mut before: Vec<Option<cudarc::driver::CudaSlice<f64>>> = vec![];
+        for c in 0..itloch {
+            before.push(if c % s_k == 0 { Some(self.copy_va(&st)?) } else { None });
             self.ktp3(facth, fack);
         }
         let d_g = self.copy_va(&st)?;
@@ -816,12 +898,18 @@ impl<F: Real> Model<F> {
                 self.geographic(ik);
             }
         }
-        for _ in itloch..ntloc {
-            before.push(self.copy_va(&st)?);
+        for c in itloch..ntloc {
+            before.push(if (c - itloch) % s_k == 0 { Some(self.copy_va(&st)?) } else { None });
             self.ktp3(facth, fack);
         }
-        let d_src = self.copy_va(&st)?;
+        // the spectra before the source terms: those of the model, unless the
+        // outputs below change them (a copy then)
+        let d_src = if seed.is_some() { Some(self.copy_va(&st)?) } else { None };
         self.sync();
+        let p_src = match d_src.as_ref() {
+            Some(c) => raw_ptr(c, &st),
+            None => self.dptr(&self.d_va),
+        };
         part(bar, 2);
         let d = SrceDev {
             wn: self.dptr(&self.d_wn),
@@ -911,6 +999,7 @@ impl<F: Real> Model<F> {
                 bar.icef = st.clone_dtoh(&d)?;
             }
         }
+        drop(ice_in);
         part(bar, 4);
         // the source terms
         let ab2 = st.alloc_zeros::<f64>(n)?;
@@ -921,7 +1010,7 @@ impl<F: Real> Model<F> {
             self.sync();
             let info = k.srce.adjoint_dev(
                 &d,
-                raw_ptr(&d_src, &st),
+                p_src,
                 raw_ptr(ab, &st),
                 raw_ptr(&ab2, &st),
                 raw_ptr(&d_ub, &st),
@@ -950,21 +1039,23 @@ impl<F: Real> Model<F> {
         part(bar, 5);
         let t2 = std::time::Instant::now();
         bar.secs[0] += (t2 - t1).as_secs_f64();
-        // the propagation
-        let w = st.alloc_zeros::<f64>(n)?;
+        // the propagation (the scratch of W3KTP3 in ab2, free now)
+        drop(d_src);
+        let w = ab2;
+        let mut work = None;
         let pab = raw_ptr(ab, &st);
         for c in (itloch..ntloc).rev() {
-            self.ktp3_adj_raw(pc, raw_ptr(&before[c], &st), raw_ptr(&w, &st), pab, facth, fack)?;
+            let pb = self.ktp3_before(pc, &before, c, itloch, s_k, &mut work, facth, fack)?;
+            self.ktp3_adj_raw(pc, pb, raw_ptr(&w, &st), pab, facth, fack)?;
         }
         if self.cfg.flcx {
-            let g = self.geo_ptrs();
-            let pcg = self.dptr(&self.d_cg);
             for ik in (0..nk).rev() {
-                pc.geographic_adj(ik, self.max_iter(ik) as usize, raw_ptr(&d_g, &st), pab, pcg, &g)?;
+                self.geographic_adj(pc, k.uq.as_ref(), ik, raw_ptr(&d_g, &st), pab)?;
             }
         }
         for c in (0..itloch).rev() {
-            self.ktp3_adj_raw(pc, raw_ptr(&before[c], &st), raw_ptr(&w, &st), pab, facth, fack)?;
+            let pb = self.ktp3_before(pc, &before, c, 0, s_k, &mut work, facth, fack)?;
+            self.ktp3_adj_raw(pc, pb, raw_ptr(&w, &st), pab, facth, fack)?;
         }
         st.synchronize()?;
         part(bar, 6);
@@ -983,13 +1074,71 @@ impl<F: Real> Model<F> {
             let d_z = st.clone_htod(&zero_ice)?;
             pc.zero_nodes(pab, raw_ptr(&d_z, &st), np as u32, zero_ice.len())?;
         }
-        if self.nbnd > 0 {
+        // (the UQ scheme sets the open boundary itself, in W3XYP3)
+        if self.nbnd > 0 && self.uq.is_none() {
             pc.zero_nodes(pab, self.dptr(&self.d_bnode), np as u32, self.nbnd)?;
         }
         st.synchronize()?;
         part(bar, 7);
         bar.secs[1] += t2.elapsed().as_secs_f64();
         Ok(())
+    }
+
+    /// One call of `W3KTP3` ([`Model::ktp3`]) in CUDA C on the spectra at
+    /// `pw`, in place.
+    fn ktp3_fwd_raw(&self, pc: &PropCuda, pw: u64, facth: f32, fack: f32) -> Result<()> {
+        let kp = self.ktp3_ptrs();
+        let (th, kk) = (self.cfg.flcth, self.cfg.flck);
+        if self.itstep % 2 == 0 {
+            if kk {
+                pc.kshift(pw, None, &kp, fack as f64)?;
+            }
+            if th {
+                pc.theta(pw, None, &kp, facth as f64)?;
+            }
+        } else {
+            if th {
+                pc.theta(pw, None, &kp, facth as f64)?;
+            }
+            if kk {
+                pc.kshift(pw, None, &kp, fack as f64)?;
+            }
+        }
+        pc.st.synchronize()?;
+        Ok(())
+    }
+
+    /// The spectra before `W3KTP3` call `c` of the chain of calls starting at
+    /// `c0`: the copy kept in `before` (one call in `s` of the chain), or the
+    /// spectra recomputed into `work` from the last copy before it.
+    #[allow(clippy::too_many_arguments)]
+    fn ktp3_before(
+        &self,
+        pc: &PropCuda,
+        before: &[Option<cudarc::driver::CudaSlice<f64>>],
+        c: usize,
+        c0: usize,
+        s: usize,
+        work: &mut Option<cudarc::driver::CudaSlice<f64>>,
+        facth: f32,
+        fack: f32,
+    ) -> Result<u64> {
+        let st = &pc.st;
+        let cb = c0 + ((c - c0) / s) * s;
+        let src = before[cb].as_ref().ok_or_else(|| anyhow!("no copy of the spectra before W3KTP3 call {cb}"))?;
+        if cb == c {
+            return Ok(raw_ptr(src, st));
+        }
+        let n = self.nk * self.np * self.nth;
+        if work.is_none() {
+            *work = Some(st.alloc_zeros::<f64>(n)?);
+        }
+        let pw = raw_ptr(work.as_ref().expect("work buffer"), st);
+        unsafe { cudarc::driver::result::memcpy_dtod_async(pw, raw_ptr(src, st), n * 8, st.cu_stream())? };
+        for _ in cb..c {
+            self.ktp3_fwd_raw(pc, pw, facth, fack)?;
+        }
+        Ok(pw)
     }
 
     /// [`Model::ktp3_adj`] on raw pointers (`va` the spectra before the call,
@@ -1087,6 +1236,7 @@ impl<F: Real> Model<F> {
                 l2.push(self.snapshot_async(&mut cp)?);
                 bar.secs_runs[2] += ts.elapsed().as_secs_f64();
                 self.step()?;
+                l2.last_mut().ok_or_else(|| anyhow!("no checkpoint"))?.t_end = Some(self.time);
                 // a bound of the sub-steps of the source terms in the step,
                 // the size of the tape: DTDYN is the mean of the steps of the
                 // limiter, and each sub-step but the last is at least that
@@ -1105,7 +1255,7 @@ impl<F: Real> Model<F> {
             bar.secs_runs[2] += ts.elapsed().as_secs_f64();
             bar.secs_runs[1] += t1.elapsed().as_secs_f64();
             while let Some(sn) = l2.pop() {
-                let t_end = Time::from_secs(sn.time.secs() + dtg);
+                let t_end = sn.t_end.unwrap_or_else(|| Time::from_secs(sn.time.secs() + dtg));
                 let sd = seeds(t_end)?;
                 self.step_adj(k, &sn, inp, ab, &mut bar, sd.as_ref().map(|(h, t)| (h.as_slice(), t.as_slice())))?;
                 cp.recycle(sn.va);
@@ -1130,6 +1280,9 @@ impl<F: Real> Model<F> {
         let n = nk * np * nth;
         let k = self.step_adj_kernels(dtauhf, 8 << 30)?;
         let st = k.prop.st.clone();
+        // the check sets its own tangents: the one the model may have been
+        // built with (UQ scheme) is dropped, with its memory
+        self.tl = None;
         let s0 = self.snapshot();
         let mut rng = Lcg(2027);
         let dva: Vec<f64> = rng.vec(n, -1.0, 1.0).iter().zip(&s0.va).map(|(r, x)| r * x).collect();

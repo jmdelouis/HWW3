@@ -263,11 +263,15 @@ the same for the CUDA C adjoint of the ice step and the reflection
 `check-ice-gpu`), against the CubeCL tangent `srce_ice::ice_ref_tl`: for
 the kernels with both parts, the ice step alone and the reflection alone,
 along the spectrum, the floe diameter `ICEF` and both.
-`hww3-prop adj-prop GRID --restart FILE [forcing]` (feature `cuda-c`)
-does the same for the CUDA C adjoint of the propagation (`cuda_prop`)
-after the first step's forcing: the refraction, the frequency shift, the
-geographic propagation of three frequencies and the whole propagation of
-the step. `hww3-prop adj-step GRID --restart FILE [forcing] [--steps N]
+`hww3-prop adj-prop GRID --restart FILE [forcing] [--only PARTS]`
+(feature `cuda-c`) does the same for the CUDA C adjoint of the
+propagation (`cuda_prop`) after the first step's forcing: the
+refraction, the frequency shift, the geographic propagation of three
+frequencies and the whole propagation of the step. `--only` keeps some of
+them (`theta`, `k`, `geo`, `propagate`, separated by commas). On a grid
+directory of the UQ scheme (`structgrid` with `PR3`), `adj-prop` and
+`adj-step` test the CUDA C adjoint of `W3XYP3` (`cuda_uq`) instead. The
+model is then built with the tangent buffers of the scheme. `hww3-prop adj-step GRID --restart FILE [forcing] [--steps N]
 [--k1 K]` does it for `N` whole steps (default 6) through the driver with
 two levels of checkpoints in host memory (every `K` steps, default 3), for
 the spectra at the start, `BETAMAX`, `SDSC2`, `NLPROP` and `BJGAM`. With

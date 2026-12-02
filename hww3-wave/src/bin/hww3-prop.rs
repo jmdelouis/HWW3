@@ -85,13 +85,16 @@
 //!     (default 6) against their tangent, for the spectra at the start and
 //!     BETAMAX, SDSC2, NLPROP and BJGAM, through the driver with two levels
 //!     of checkpoints (every K steps, default 3), with the times and the size
-//!     of the checkpoints.
-//! hww3-prop adj-prop <grid dir> --restart FILE [forcing as for run]   (feature cuda-c)
+//!     of the checkpoints; on a grid directory of the UQ scheme, with the
+//!     adjoint of W3XYP3 (hww3_wave::cuda_uq).
+//! hww3-prop adj-prop <grid dir> --restart FILE [forcing as for run] [--only theta,k,geo,propagate]   (feature cuda-c)
 //!     Milestone M4: after the first step's forcing, the dot-product tests
 //!     of the CUDA C adjoint of the propagation (hww3_wave::cuda_prop)
 //!     against the tangent kernels in double precision: the refraction, the
 //!     frequency shift, the geographic propagation of three frequencies and
-//!     the whole propagation of the step, with the times.
+//!     the whole propagation of the step, with the times; on a grid directory
+//!     of the UQ scheme, the geographic step of W3XYP3 (hww3_wave::cuda_uq).
+//!     --only keeps some of the parts.
 //! hww3-prop check-ktp3 <grid dir> --restart FILE [forcing as for run]
 //!     One step's forcing, then one W3KTP3 call on the GPU compared with
 //!     the CPU transcription of W3KTP3 (hww3_wave::cpu) on a sample of nodes.
@@ -565,6 +568,25 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
     }
     std::fs::write(out.join("summary.json"), serde_json::to_string_pretty(&summary)?)?;
     Ok(())
+}
+
+/// The model in double precision of the M4 checks: on the triangles of
+/// `geo`, or with the UQ scheme of the grid directory when `geo` is `None`
+/// (the global steps of `ww3_shel`, built as a tangent run so that the
+/// scheme has its tangent buffers).
+#[cfg(feature = "cuda-c")]
+fn adj_model(client: cubecl::client::Client, grid: &Grid, geo: Option<&Geometry>, a: &Args, inp: &Inputs) -> Result<Model<f64>> {
+    match geo {
+        Some(geo) => Model::<f64>::new(client, grid, geo, inp, Config::default()),
+        None => {
+            // built as a tangent run (INIT), for the tangent buffers of the scheme
+            let setup = hww3_wave::uqgrid::UqSetup::read(&a.grid)?;
+            println!("{}: UQ scheme of a structured grid, {} sea points", a.grid.display(), grid.lon.len());
+            let mut cfg = Config::default();
+            cfg.tangent = Some("INIT".into());
+            Model::<f64>::new_uq(client, grid, &setup, inp, cfg)
+        }
+    }
 }
 
 /// `check-uq`: the GPU geographic step of the UQ scheme against the CPU
@@ -1366,7 +1388,7 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "cuda-c")]
         "adj-step" => {
-            let geo = Geometry::new(&grid);
+            let geo = (!hww3_wave::uqgrid::UqSetup::is_uq_dir(&a.grid)).then(|| Geometry::new(&grid));
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
             let opt = |k: &str| a.opts.get(k).map(PathBuf::from);
@@ -1386,7 +1408,7 @@ fn main() -> Result<()> {
             };
             let steps: usize = a.opts.get("--steps").map(|s| s.parse()).transpose()?.unwrap_or(6);
             let k1: usize = a.opts.get("--k1").map(|s| s.parse()).transpose()?.unwrap_or(3);
-            let mut m = Model::<f64>::new(client, &grid, &geo, &inp, Config::default())?;
+            let mut m = adj_model(client, &grid, geo.as_ref(), &a, &inp)?;
             let d = m.dtauhf_unit(&inp)?;
             let rep = m.adj_step_check(&inp, steps, k1, &d)?;
             println!("{}", serde_json::to_string(&rep)?);
@@ -1394,7 +1416,7 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "cuda-c")]
         "adj-prop" => {
-            let geo = Geometry::new(&grid);
+            let geo = (!hww3_wave::uqgrid::UqSetup::is_uq_dir(&a.grid)).then(|| Geometry::new(&grid));
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
             let opt = |k: &str| a.opts.get(k).map(PathBuf::from);
@@ -1409,8 +1431,9 @@ fn main() -> Result<()> {
                 start: a.opts.get("--start").map(|s| Time::parse(s)).transpose()?,
                 ice_ref: None,
             };
-            let mut m = Model::<f64>::new(client, &grid, &geo, &inp, Config::default())?;
-            let rep = m.adj_prop_check()?;
+            let mut m = adj_model(client, &grid, geo.as_ref(), &a, &inp)?;
+            let only: Option<Vec<String>> = a.opts.get("--only").map(|s| s.split(',').map(String::from).collect());
+            let rep = m.adj_prop_check(only.as_deref())?;
             println!("{}", serde_json::to_string(&rep)?);
             Ok(())
         }

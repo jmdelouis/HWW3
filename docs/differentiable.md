@@ -1339,9 +1339,32 @@ differences ([GPU model results](wave_results.md)).
   On six steps of grid v5 the adjoint takes 218.9 s instead of 249.6 s.
   The source adjoint takes 128.6 s instead of 154.3 s, and its kernel is
   now most of the cost.
-- **Not covered.** The UQ scheme of the structured grids (`prop_uq`):
-  those grids also run on their triangulated mesh, where the adjoint is
-  complete.
+- **The UQ scheme of the structured grids** (`W3XYP3` with `PR3`,
+  module `prop_uq`). Its adjoint in CUDA C (`cuda_uq`) transposes the
+  tangent of the geographic step: the averaging against the
+  garden-sprinkler effect, the two `W3QCK3` sweeps with the transparencies
+  and the closure in longitude, the boundary spectra, and the gather and
+  scatter of `Q = VA CLATS / CG`. The values of the sub-steps are
+  recomputed on the device. `W3KTP3` is unchanged. The checks (jobs
+  4715175, 5044223 and 5044743, 2 December):
+  - on IRIGLOB-7M, the refraction, the frequency shift and the geographic
+    step of three frequencies agree to 5.9e-13 or better;
+  - on ARC-15KM, the same parts and the whole propagation of a step agree
+    to 2.7e-12 or better;
+  - over two whole steps of ARC-15KM with the source terms, the ice step
+    and the reflection, they agree to 1.8e-12 for the spectrum, the four
+    parameters and `ICEF` at the start.
+
+  The whole-step adjoints now keep one copy in three of the spectra before
+  the calls of `W3KTP3` and recompute the others. Their dot products are
+  unchanged, and their GPU peak drops by 4–7 GB.
+- **Not covered.**
+  - Whole steps of IRIGLOB-7M: the spectra take 12.3 GB in double
+    precision, too large for the copies of a step on one A100.
+  - The boundary spectra of coupled grids, which depend on the state of
+    the grid that feeds them.
+  - The structured grids also run on their triangulated mesh, where the
+    adjoint is complete.
 
 ## 10. Other routes, briefly
 

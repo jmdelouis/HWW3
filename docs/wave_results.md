@@ -2523,6 +2523,126 @@ The GPU time from 23 November 07:27 is 59.9 GPU-hours for all the `hww3`
 jobs, of which 6.18 for the adjoint jobs of this chapter (with 4714875,
 4714925, 4714977 and 4715036 for these speed-ups).
 
+### The adjoint of the UQ scheme (2 December)
+
+The structured grids run the third-order `UQ` scheme of WW3 (`W3XYP3`
+with `PR3`, module `prop_uq`) instead of the N scheme on triangles. Its
+adjoint is the transpose of the CubeCL tangent of `prop_uq`, in CUDA C
+(`src/cuda/w3uq_adj.cu`, module `cuda_uq`). For each frequency, the
+geographic step of the scheme:
+- gathers `Q = VA CLATS / CG` on the grid;
+- in each sub-step, averages `Q` over the neighbours against the
+  garden-sprinkler effect (Booij and Holthuijsen), runs the two sweeps of
+  `W3QCK3` (their order alternating from sub-step to sub-step) with the
+  transparencies and the closure in longitude, and sets the boundary
+  spectra;
+- scatters `VA = max(0, CG Q / CLATS)` back.
+
+The adjoint takes these back in reverse order:
+- the averaging is gathered at each source point from the points it
+  feeds, with the conditions of each of them, so no two threads write the
+  same cotangent;
+- each sweep is three kernels: the cotangents of the two faces of each
+  point, then their sum on each face, then the gather of the faces each
+  point reads, with the branches of the value run (the limiter and
+  `max(0, x)`);
+- the boundary points take a zero cotangent, since their values come from
+  the boundary data and not from the state.
+
+The values of the sub-steps of a frequency are recomputed in CUDA C from
+the spectra before the geographic step and kept on the device. When they
+do not fit, one sub-step in `s` is kept (`s` about the square root of the
+number of sub-steps) and each segment is recomputed in turn. `W3KTP3`
+(refraction and frequency shift) runs the same kernels as on the
+triangles, with the gradients of the structured grid, so its adjoint is
+unchanged.
+
+In the adjoint of whole steps, the checkpoints keep the global steps of
+the scheme (`W3Steps`, which carries the call under way from step to
+step) and the end of each step, since the steps of the scheme vary in
+length. Two changes lower the GPU memory of all the whole-step adjoints:
+- the spectra before the calls of `W3KTP3` are kept for one call in
+  ⌈√NTLOC⌉ (3 of 9) and recomputed in CUDA C for the others;
+- when the step has no output to seed, the source adjoint reads the
+  spectra of the model instead of a copy.
+
+The same tests as before (job 5044743 against 4715036) give the same dot
+products to the last digit printed, with a lower GPU peak: 56.6 GB
+instead of 60.4 GB for six steps of grid v5, and 55.8 GB instead of
+62.9 GB for four steps of ARC-15KM on the triangles with the ice step and
+the reflection.
+
+**The parts of one step** (`hww3-prop adj-prop`, jobs 4715175 and
+5044223). The model is the UQ scheme of the grid directory. The test runs
+after the forcing of the first step, with `x` random relative to the
+spectra and `y` random:
+- ARC-15KM (958 × 958, 358,184 sea points): from the restart of
+  1 January 2019 06 h, with the wind, currents and ice of the UQ runs;
+- IRIGLOB-7M (2880 × 562 and closed in longitude, 1,189,867 sea points):
+  from the restart of 4 January 00 h, without forcing, since the forcing
+  files of the UQ runs end before it.
+
+Both have `NTLOC` 9 calls of `W3KTP3` per step.
+
+| Part | ARC-15KM | IRIGLOB-7M |
+|---|---|---|
+| refraction | 6.9e-13 | 5.9e-13 |
+| frequency shift | 4.5e-13 | 0 (no currents: the shift leaves the spectra unchanged) |
+| geographic step, frequency 1 | 0 | 9.0e-16 |
+| geographic step, frequency 19 | 7.0e-14 | 7.5e-14 |
+| geographic step, frequency 36 | 1.0e-13 | 6.3e-14 |
+| whole propagation of the step | 2.7e-12 | not run |
+
+The adjoint of the geographic step of a frequency takes about twice its
+tangent, since it recomputes the values: 0.084 s against 0.043 s for
+frequency 19 on ARC-15KM, 0.196 s against 0.107 s on IRIGLOB-7M. The
+whole propagation of the check takes 91.5 s on ARC-15KM because the check
+moves the ten spectra it keeps (3.7 GB each) through host memory. In the
+adjoint of whole steps below, the propagation and forcing take 6.7 s per
+step. On IRIGLOB-7M the whole propagation is left out: ten copies of the
+spectra (12.3 GB each in double precision) do not fit beside the model on
+one A100. The GPU peak of the other parts is 77.5 GB there and 60.9 GB on
+ARC-15KM.
+
+**Two whole steps of ARC-15KM** (`hww3-prop adj-step --ice-ref`, job
+5044743). From the UQ restart of 1 January 2019 06 h, with the wind,
+currents and ice, the source terms of the IRI namelists, the ice step and
+the reflection. The steps are 30 min, with a checkpoint at each
+(3.95 GB). The GPU peak is 61.3 GB.
+
+| Direction | `<adj(y), x>` | `<y, tl(x)>` | Relative difference |
+|---|---|---|---|
+| spectrum | −1,208.182 | −1,208.182 | 6.5e-13 |
+| `BETAMAX` | 1,820.847 | 1,820.847 | 3.1e-13 |
+| `SDSC2` | −1,247.254 | −1,247.254 | 1.8e-12 |
+| `NLPROP` | 100.0462 | 100.0462 | 1.7e-12 |
+| `BJGAM` | −52.39523 | −52.39523 | 1.5e-15 |
+| `ICEF` at the start | −0.02110729 | −0.02110729 | 3.3e-14 |
+
+The tangent takes 48.8 s per direction for the 2 steps. The adjoint takes
+154.3 s with its value runs:
+
+| Part | Time |
+|---|---|
+| value run | 31.3 s |
+| segments run again | 32.2 s, of which checkpoints 0.9 s |
+| adjoint of the source terms | 59.3 s (value passes 13.1 s, adjoint kernel 45.9 s, 28 batches, none run again) |
+| adjoint of the propagation and the forcing | 13.4 s |
+| steps recomputed from their checkpoints | 18.0 s |
+
+Two things are not covered yet:
+- **Whole steps of IRIGLOB-7M.** They do not fit on one A100 in double
+  precision: the spectra are 12.3 GB, and the adjoint of a step needs
+  about ten copies of them. The copies kept before the calls of `W3KTP3`
+  would have to go to host memory.
+- **The coupled grids.** Their boundary spectra depend on the state of
+  the grid that feeds them (`UqBoundary::dbb` of the coupling, not yet
+  integrated). Here the boundary points take a zero cotangent.
+
+The GPU time from 23 November 07:27 is 61.2 GPU-hours for all the `hww3`
+jobs, of which 6.91 for the adjoint jobs of this chapter. The five jobs of
+the UQ adjoint (4715175, 4715260, 5044219, 5044223, 5044743) took 0.73.
+
 ## Coastal diagnostics of the buoy scores
 
 At the start of the calibration the buoy $H_s$ is too low (bias −4.85 cm on

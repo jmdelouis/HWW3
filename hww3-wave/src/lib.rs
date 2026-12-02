@@ -95,6 +95,8 @@ pub mod cuda_c;
 pub mod cuda_prop;
 #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
 pub mod cuda_ice;
+#[cfg(feature = "cuda-c")]
+pub mod cuda_uq;
 #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
 pub mod cuda_m4;
 

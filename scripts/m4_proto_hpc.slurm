@@ -30,6 +30,15 @@
 #   icestep: hww3-prop adj-step on ARC-15KM with the ice step and the
 #        reflection (--ice-ref), from the restart of 1 January 2019 06 h,
 #        STEPS steps (default 4) with checkpoints every K1 (default 2);
+#   uqprop: hww3-prop adj-prop on the UQ scheme of the structured grids
+#        (CUDA C adjoint of W3XYP3 against its CubeCL tangent): ARC-15KM from
+#        the restart of 1 January 2019 06 h, every part; IRIGLOB-7M from the
+#        restart of 4 January 00 h without forcing, the refraction, the
+#        frequency shift and the geographic step of three frequencies
+#        (UQGRIDS="arc iri" by default);
+#   uqstep: hww3-prop adj-step on the UQ scheme of ARC-15KM with the source
+#        terms, the ice step and the reflection, STEPS steps (default 2) with
+#        checkpoints every K1 (default 1);
 #   ncu: Nsight Compute on the adjoint kernel of the source terms;
 #   geo: hww3-prop adj-geo on grid v5 K=4 from the restart of 1 January
 #        00:10, one sub-step of frequency IK (default 12).
@@ -107,6 +116,28 @@ for part in ${PARTS:-dia geo}; do
       echo "== the adjoint of whole steps with the ice step and the reflection against their tangent (ARC-15KM, f64)"
       peak icestep $B/hww3-prop adj-step $GA --restart $S/struct/restarts/ARC-15KM_2019010106.ww3 --wind $FA/wind.ww3         --current $FA/current.ww3 --ice $FA/ice.ww3 --sources $O/src_arc.params --ice-ref $NM --steps ${STEPS:-4} --k1 ${K1:-2}
       rm -f $O/src_arc.params
+      ;;
+    uqprop)
+      A=$S/struct/agent_uq
+      FA="--wind $A/forcing/wind_ARC-15KM.ww3 --current $A/forcing/current_ARC-15KM.ww3 --ice $A/forcing/ice_ARC-15KM.ww3"
+      if [[ " ${UQGRIDS:-arc iri} " == *" arc "* ]]; then
+        echo "== CUDA C adjoint of the UQ propagation against its tangent (ARC-15KM, f64)"
+        peak uqprop_arc $B/hww3-prop adj-prop $A/grids/ARC-15KM_uq --restart $A/restarts/ARC-15KM_2019010106_uq.ww3 $FA
+      fi
+      if [[ " ${UQGRIDS:-arc iri} " == *" iri "* ]]; then
+        # (no forcing: those of the UQ runs end before the restart of 4 January)
+        echo "== the same on IRIGLOB-7M without forcing (refraction, frequency shift, geographic step)"
+        peak uqprop_iri $B/hww3-prop adj-prop $A/grids/IRIGLOB-7M_uq --restart $A/restarts/IRIGLOB-7M_2019010400_uq.ww3 --only theta,k,geo
+      fi
+      ;;
+    uqstep)
+      A=$S/struct/agent_uq
+      NM=$S/struct/iri/work/namelists_IRIGLOB-7M.nml
+      $B/hww3-src build-params $A/grids/ARC-15KM_uq $NM $O/src_arcuq.params > /dev/null || exit 1
+      FA="--wind $A/forcing/wind_ARC-15KM.ww3 --current $A/forcing/current_ARC-15KM.ww3 --ice $A/forcing/ice_ARC-15KM.ww3"
+      echo "== the adjoint of whole steps on the UQ scheme of ARC-15KM with the sources, the ice step and the reflection (f64)"
+      peak uqstep $B/hww3-prop adj-step $A/grids/ARC-15KM_uq --restart $A/restarts/ARC-15KM_2019010106_uq.ww3 $FA         --sources $O/src_arcuq.params --ice-ref $NM --steps ${STEPS:-2} --k1 ${K1:-1}
+      rm -f $O/src_arcuq.params
       ;;
     prop)
       FORCE="--current $D/current.ww3 --level $D/level.ww3 --ice $D/ice.ww3 --nest $D/nest.ww3 --wind $D/wind.ww3 --sources $P"
