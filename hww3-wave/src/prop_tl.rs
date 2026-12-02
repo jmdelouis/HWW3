@@ -659,8 +659,9 @@ pub fn ulev_node_tl<F: Float>(
 
 /// Tangent of the wind of the step ([`crate::srce::wind_interp()`]) for a
 /// relative change of the wind factor: the interpolated speed scales with
-/// the factor (the `WNT2` correction is homogeneous of degree 0), and the
-/// tangent goes through the wind relative to the current.
+/// the factor (the `WNT2` correction is homogeneous of degree 0; the `WCOR`
+/// correction multiplies it by `1 + WCOR2` above `WCOR1`), and the tangent
+/// goes through the wind relative to the current.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
 pub fn wind_interp_tl<F: Float>(
@@ -675,6 +676,8 @@ pub fn wind_interp_tl<F: Float>(
     rd_: f32,
     rwindc_: f32,
     flcur_: u32,
+    wcor1_: f32,
+    wcor2_: f32,
     np: usize,
 ) {
     let i = ABSOLUTE_POS;
@@ -689,6 +692,13 @@ pub fn wind_interp_tl<F: Float>(
         let an = a0 + ai;
         let ui2 = (rd2 * a0 * a0 + rd * an * an).sqrt();
         ua = ua * min(F::new(1.25f32), ui2 / max(F::new(1.0e-7f32), ua));
+        // WCOR: the corrected speed and its tangent (the speed before the
+        // correction is its own tangent)
+        let w1 = F::cast_from(wcor1_);
+        let w2 = F::cast_from(wcor2_);
+        let over = ua >= w1;
+        let dua = select(over, ua * (one + w2), ua);
+        ua = select(over, ua + (ua - w1) * w2, ua);
         let ud = ud0[i] + rd * udi[i];
         if flcur_ == 1u32 {
             let rw = F::cast_from(rwindc_);
@@ -698,10 +708,10 @@ pub fn wind_interp_tl<F: Float>(
             let uyr = ua * su - rw * cy[i];
             let n2 = uxr * uxr + uyr * uyr;
             let n = n2.sqrt();
-            du10[i] = select(n > F::new(0.001f32), (uxr * cu + uyr * su) * ua / n, zero);
-            du10d[i] = select(n2 > zero, (uxr * su - uyr * cu) * ua / n2, zero);
+            du10[i] = select(n > F::new(0.001f32), (uxr * cu + uyr * su) * dua / n, zero);
+            du10d[i] = select(n2 > zero, (uxr * su - uyr * cu) * dua / n2, zero);
         } else {
-            du10[i] = select(ua > F::new(0.001f32), ua, zero);
+            du10[i] = select(ua > F::new(0.001f32), dua, zero);
             du10d[i] = zero;
         }
     }

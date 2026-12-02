@@ -1824,9 +1824,10 @@ pub fn srce<F: Float>(
 }
 
 /// Wind of the step (`W3UWND` with `WNT2` and `RWND`): speed and direction
-/// interpolated in time with the speed correction of `WNT2`, then the wind
-/// relative to the current (`RWINDC` times the current), as WW3 passes it
-/// to `W3SRCE`.
+/// interpolated in time with the speed correction of `WNT2`, the bias
+/// correction of `WCOR` (`UA + (UA - WCOR1) WCOR2` where `UA >= WCOR1`; off
+/// with `WCOR1` infinite), then the wind relative to the current (`RWINDC`
+/// times the current), as WW3 passes it to `W3SRCE`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
 pub fn wind_interp<F: Float>(
@@ -1841,6 +1842,8 @@ pub fn wind_interp<F: Float>(
     rd_: f32,
     rwindc_: f32,
     flcur_: u32,
+    wcor1_: f32,
+    wcor2_: f32,
     np: usize,
 ) {
     let i = ABSOLUTE_POS;
@@ -1854,6 +1857,9 @@ pub fn wind_interp<F: Float>(
         let an = a0 + ai;
         let ui2 = (rd2 * a0 * a0 + rd * an * an).sqrt();
         ua = ua * min(F::new(1.25f32), ui2 / max(F::new(1.0e-7f32), ua));
+        // WCOR
+        let w1 = F::cast_from(wcor1_);
+        ua = select(ua >= w1, ua + (ua - w1) * F::cast_from(wcor2_), ua);
         let ud = ud0[i] + rd * udi[i];
         if flcur_ == 1u32 {
             let rw = F::cast_from(rwindc_);

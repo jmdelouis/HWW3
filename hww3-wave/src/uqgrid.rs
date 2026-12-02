@@ -93,6 +93,9 @@ pub struct UqSetup {
     pub dtkth: f64,
     /// `CFLTM` of `&PRO3` (default 0.7): the CFL limit of `W3KTP3`.
     pub cfltm: f64,
+    /// `WCOR1`, `WCOR2` of `&MISC` (defaults 99 and 0, `W3GRID`): the bias
+    /// correction of the wind speed of the `WCOR` switch.
+    pub wcor: (f64, f64),
 }
 
 fn write_f64s(p: &Path, v: &[f64]) -> Result<()> {
@@ -192,6 +195,7 @@ impl UqSetup {
             dtmax: gn.f("TIMESTEPS_NML", "TIMESTEPS%DTMAX", f64::NAN)?,
             dtkth: gn.f("TIMESTEPS_NML", "TIMESTEPS%DTKTH", f64::NAN)?,
             cfltm: pn.f("PRO3", "CFLTM", 0.7)?,
+            wcor: (pn.f("MISC", "WCOR1", 99.0)?, pn.f("MISC", "WCOR2", 0.0)?),
         })
     }
 

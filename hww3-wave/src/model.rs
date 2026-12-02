@@ -155,6 +155,11 @@ pub struct Config {
     /// `ww3_shel` and `ww3_multi` write them, instead of one value per sea
     /// point.
     pub restart_struct: bool,
+    /// `WCOR1`, `WCOR2` of `&MISC` with the `WCOR` switch (the bias
+    /// correction of the wind speed above `WCOR1`, `W3UWND`); `None`: off
+    /// (the HWW3 runs). [`Model::new_uq`] sets it from the namelists of the
+    /// grid directory, the IRI build having the switch.
+    pub wcor: Option<(f32, f32)>,
 }
 
 impl Default for Config {
@@ -184,6 +189,7 @@ impl Default for Config {
             tangent: None,
             steps_multi: false,
             restart_struct: false,
+            wcor: None,
         }
     }
 }
@@ -548,12 +554,17 @@ impl<F: Real> Model<F> {
     /// >= 4` instead of `WAVNU3` and the bathymetric test of the triangle
     /// path. The ice fields mask no point (`W3UICE` without the `IC0`
     /// switch, as in the IRI build). A restart in WW3's layout with
-    /// [`Config::restart_struct`].
+    /// [`Config::restart_struct`]. The wind takes the bias correction of
+    /// the `WCOR` switch with `WCOR1`, `WCOR2` of the namelists of the grid
+    /// directory ([`Config::wcor`], unless already set).
     pub fn new_uq(client: Client, grid: &Grid, setup: &crate::uqgrid::UqSetup, inp: &Inputs, mut cfg: Config) -> Result<Model<F>> {
         cfg.host_level = true;
         anyhow::ensure!(setup.dtmax > 0.0 && setup.dtkth > 0.0, "DTMAX {} and DTKTH {} of the grid", setup.dtmax, setup.dtkth);
         cfg.dtg = setup.dtmax as f32;
         cfg.dtkth = setup.dtkth as f32;
+        if cfg.wcor.is_none() {
+            cfg.wcor = Some((setup.wcor.0 as f32, setup.wcor.1 as f32));
+        }
         cfg.ctmax = setup.cfltm as f32;
         let geo = Geometry::without_triangles(grid);
         Model::build(client, grid, &geo, inp, cfg, Some(setup))
@@ -1398,6 +1409,8 @@ impl<F: Real> Model<F> {
             (Some(a), Some(b)) => (self.time.secs() - a.secs()) as f32 / ((b.secs() - a.secs()) as f32).max(1e-7),
             _ => return,
         };
+        // WCOR (off: no speed reaches an infinite WCOR1)
+        let wcor = self.cfg.wcor.unwrap_or((f32::INFINITY, 0.0));
         let (c, d) = self.dims(np);
         unsafe {
             crate::srce::wind_interp::launch_unchecked::<F>(
@@ -1415,6 +1428,8 @@ impl<F: Real> Model<F> {
                 rd,
                 self.cfg.rwindc,
                 self.cur.is_some() as u32,
+                wcor.0,
+                wcor.1,
                 np,
             );
         }
@@ -1436,6 +1451,8 @@ impl<F: Real> Model<F> {
                     rd,
                     self.cfg.rwindc,
                     self.cur.is_some() as u32,
+                    wcor.0,
+                    wcor.1,
                     np,
                 );
             }
