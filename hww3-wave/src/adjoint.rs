@@ -52,7 +52,7 @@ pub fn dia_value<F: Float>(
         let mut a = Shared::<[F]>::new_slice(nspec);
         let mut vs = Shared::<[F]>::new_slice(nspec);
         let mut vd = Shared::<[F]>::new_slice(nspec);
-        let mut dn = Shared::<[F]>::new_slice(nspec);
+        let mut dn = Array::<F>::new((nspec + nu - 1) / nu);
         let mut ue = Shared::<[F]>::new_slice(nspecy + nth);
         let mut b1 = Shared::<[F]>::new_slice(nspecx + nth);
         let mut b2 = Shared::<[F]>::new_slice(nspecx + nth);

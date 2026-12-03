@@ -14,9 +14,15 @@
 //!
 //! Shared arrays of a cube: the spectrum `a`, the sums `vs`, `vd` of the
 //! source terms and their diagonals, the wind-sea flags `ws`, the extended
-//! spectrum `ue` and the interaction arrays `b1`, `b2`, `dn` of the DIA
-//! (`b1` also holds the saturation of `W3SDS4`), per-frequency values `kb`,
-//! per-direction partial sums `dr`, scalars `sc` and a reduction buffer.
+//! spectrum `ue` and the interaction arrays `b1`, `b2` of the DIA (`b1`
+//! also holds the saturation of `W3SDS4`, `ue` its breaking-crest lengths
+//! or those of `sds4_romero`), per-frequency values `kb`, per-direction
+//! partial sums `dr`, scalars `sc` and a reduction buffer. The diagonal of
+//! the DIA stays with each unit (an `Array` of the elements of the unit),
+//! which leaves about 75 KB of shared memory per cube with 36 frequencies
+//! and directions in double precision, small enough for two cubes per
+//! multiprocessor of an A100 instead of one, and 38 KB in single precision
+//! (four cubes instead of three).
 
 // The `#[cube]` macro generates, for every kernel, a launch struct and
 // functions that carry no documentation; the kernels themselves are
@@ -866,8 +872,9 @@ fn sln1<F: Float>(
 }
 
 /// `W3SNL1`: nonlinear interactions by the DIA for the mean relative depth
-/// `kdmean`, added as `scale S` and `scale D` to `vs` and `vd`. Ends with a
-/// cube synchronisation.
+/// `kdmean`, added as `scale S` and `scale D` to `vs` and `vd`. `dn` holds
+/// the diagonal of the elements `r nu + t` of the unit at `r` (local to the
+/// unit: no other unit reads it). Ends with a cube synchronisation.
 #[cube]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn snl1<F: Float>(
@@ -881,7 +888,7 @@ pub(crate) fn snl1<F: Float>(
     ue: &mut Shared<[F]>,
     b1: &mut Shared<[F]>,
     b2: &mut Shared<[F]>,
-    dn: &mut Shared<[F]>,
+    dn: &mut Array<F>,
     vs: &mut Shared<[F]>,
     vd: &mut Shared<[F]>,
     kdmean: F,
@@ -966,7 +973,7 @@ pub(crate) fn snl1<F: Float>(
                     b1[isp + nth] = factor * (dal1 * e00 - dal3 * em1);
                     b2[isp + nth] = factor * (dal1 * e00 - dal3 * em2);
                     if isp < nspec {
-                        dn[isp] = -two * (caf * (sa1a + sa1b) + caf * (sa2a + sa2b));
+                        dn[r] = -two * (caf * (sa1a + sa1b) + caf * (sa2a + sa2b));
                     }
                 } else {
                     b1[isp + nth] = factor * (dal2 * e00 - dal3 * ep1);
@@ -988,14 +995,14 @@ pub(crate) fn snl1<F: Float>(
                     }
                     vs[is] += scale * (con * ss);
                 } else if pass == 1u32 {
-                    let mut d = dn[is];
+                    let mut d = dn[r];
                     for j in 0..4u32 {
                         let jj = j as usize;
                         d += par[P_SWG + jj] * (b1[dia_ic[2 * jj * nspec + is] as usize] + b2[dia_ic[(2 * jj + 1) * nspec + is] as usize]);
                     }
-                    dn[is] = d;
+                    dn[r] = d;
                 } else {
-                    let mut d = dn[is];
+                    let mut d = dn[r];
                     for j in 4..8u32 {
                         let jj = j as usize;
                         d += par[P_SWG + jj] * (b1[dia_ic[2 * jj * nspec + is] as usize] + b2[dia_ic[(2 * jj + 1) * nspec + is] as usize]);
@@ -1581,7 +1588,9 @@ pub fn srce<F: Float>(
             let mut vs = Shared::<[F]>::new_slice(nk * nth);
             let mut vd = Shared::<[F]>::new_slice(nk * nth);
             let mut ws = Shared::<[u8]>::new_slice(nk * nth);
-            let mut dn = Shared::<[F]>::new_slice(nk * nth);
+            // the diagonal of the DIA, unit by unit (element `r nu + t` at
+            // `r`), so that it takes no shared memory
+            let mut dn = Array::<F>::new((nk * nth + nu - 1) / nu);
             let mut ue = Shared::<[F]>::new_slice(nspecy + nth);
             let mut b1 = Shared::<[F]>::new_slice(nspecx + nth);
             let mut b2 = Shared::<[F]>::new_slice(nspecx + nth);
@@ -1676,10 +1685,10 @@ pub fn srce<F: Float>(
                     par, sig, dia_ip, dia_ic, af11, &a, &kb, &mut ue, &mut b1, &mut b2, &mut dn, &mut vs, &mut vd, wnmean * depth, isc_nl, nk, nth, nspecx, nspecy, nu,
                 );
                 if romero {
-                    sds4_romero::<F>(par, sig, ecos, esin, &a, &kb, &mut b1, &mut b2, &mut dn, &mut vs, &mut vd, ustar, udir, isc_ds, nk, nth, nu);
+                    sds4_romero::<F>(par, sig, ecos, esin, &a, &kb, &mut b1, &mut b2, &mut ue, &mut vs, &mut vd, ustar, udir, isc_ds, nk, nth, nu);
                 } else {
                     sds4::<F>(
-                        par, sig, ecos, esin, satw, sati, cumw, &a, &mut kb, &mut b1, &mut dn, &mut vs, &mut vd, depth, ustar, udir, isc_ds, nk, nth, nsat, nu,
+                        par, sig, ecos, esin, satw, sati, cumw, &a, &mut kb, &mut b1, &mut ue, &mut vs, &mut vd, depth, ustar, udir, isc_ds, nk, nth, nsat, nu,
                     );
                 }
                 let dbd = sdb1::<F>(par, emean, fmean, wnmean, depth);
