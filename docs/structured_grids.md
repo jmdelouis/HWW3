@@ -356,6 +356,38 @@ The boundary points of the polar grids and the receivers of IRIGLOB-7M
 show the same split, so the exchanges carry the tangent as the value.
 
 The `INIT` direction does not pass through the derivative of the WCOR
-correction, since the wind is fixed. That derivative, the factor
-`1 + WCOR2` above `WCOR1`, is not yet checked on a GPU: `check-tl` runs
-with WCOR off, and `hww3-prop multi` has no wind tangent.
+correction, since the wind is fixed. That derivative is the factor
+`1 + WCOR2` above `WCOR1`.
+
+### The tangent of the WCOR correction
+
+`scripts/wcor_tl_gpu_hpc.slurm` checks the wind tangent of ARC-15KM alone
+(`hww3-prop run --tangent WIND`) over one hour, with WCOR on and then off.
+It starts from the restarts of the GPU chain in WW3's layout
+(`--restart-struct`). It uses WW3's own forcing, the source terms and the
+ice and reflection step, in double precision. It compares the tangent with
+central differences of `--wind-factor`, and `--wcor off` removes the
+correction. Both options are off by default.
+
+From 06h with `h = 1e-6` (job 5268988, 3.3 min), the median relative
+difference between the tangent and the central difference is:
+
+| U10 (m/s)           | WCOR on | WCOR off |
+|---------------------|---------|----------|
+| below 5             | 1.5e-10 | 1.5e-10  |
+| 5 to 10             | 1.7e-10 | 1.7e-10  |
+| 10 to 15            | 3.0e-10 | 3.0e-10  |
+| 15 to 21            | 6.6e-10 | 6.6e-10  |
+| 21 and above        | 2.2e-8  | 6.9e-10  |
+
+Above `WCOR1`, the tangent with WCOR is 1.33 times the tangent without it
+(median), and the finite differences agree.
+
+Most of the rest of the points match one one-sided difference within
+1e-3. Neither side matches at 136 points, all below 21 m/s.
+
+With `h = 1e-4` the same runs agree only to 5e-3 to 3e-2 above 15 m/s,
+with WCOR on or off (job 5268970). There both perturbed runs often jump,
+through a switch of the number of dynamic source steps, which strong winds
+make frequent. One hour after a start from calm (job 5268963), the
+switches reach the moderate winds too.

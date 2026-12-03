@@ -53,7 +53,12 @@
 //!     the global steps of W3WAVE (DTMAX, DTKTH of the grid), the restart
 //!     holds one spectrum per sea point (hww3-pre restart-uq), and H_s,
 //!     T_m02 (and their tangents) are written on the whole NX x NY grid
-//!     (iy NX + ix, UNDEF off the sea points). The global steps are those
+//!     (iy NX + ix, UNDEF off the sea points). --restart-struct reads a
+//!     restart in WW3's layout of the structured grid instead (ww3_shel,
+//!     ww3_multi, --restart-out of multi). The wind takes the WCOR
+//!     correction of the namelists of a UQ grid directory; --wcor W1:W2
+//!     sets WCOR1, WCOR2 instead and --wcor off removes it (both off by
+//!     default, and no correction on other grids). The global steps are those
 //!     of ww3_shel (each hour in equal steps of at most DTMAX), or with
 //!     --steps multi those of ww3_multi (DTMAX, then the rest of the hour).
 //! hww3-prop multi CONFIG.json [--f64] [--hours H|--stop T] --out DIR [--start T] [--restart-out DIR]
@@ -167,7 +172,7 @@ fn parse() -> Result<Args> {
         "--restart", "--current", "--level", "--ice", "--nest", "--hours", "--out", "--block", "--itstep0", "--start", "--ref", "--nodes",
         "--dump", "--wind", "--sources", "--units", "--scale-par", "--wind-factor", "--tangent", "--init-factor", "--betamax",
         "--stop", "--restart-out", "--ice-ref", "--betau", "--betau-grid", "--probe", "--probe-check", "--tl-nlcut", "--ik", "--reps", "--only", "--steps", "--k1", "--seeds",
-        "--h",
+        "--h", "--wcor",
     ];
     let mut i = 2;
     while i < a.len() {
@@ -936,6 +941,19 @@ fn perturbations(a: &Args, cfg: &mut Config) -> Result<()> {
     if let Some(f) = a.opts.get("--wind-factor") {
         cfg.wind_factor = f.parse()?;
     }
+    // --wcor W1:W2|off: the WCOR correction of the wind with these WCOR1,
+    // WCOR2 instead of those of the namelists (UQ grids) or none (others)
+    if let Some(w) = a.opts.get("--wcor") {
+        cfg.wcor = Some(if w == "off" {
+            (f32::INFINITY, 0.0)
+        } else {
+            let (w1, w2) = w.split_once(':').ok_or_else(|| anyhow::anyhow!("--wcor wants WCOR1:WCOR2 or off, got {w}"))?;
+            (w1.parse()?, w2.parse()?)
+        });
+    }
+    // --restart-struct: the restart of a UQ grid in WW3's layout of the
+    // structured grids (as written by ww3_shel, ww3_multi or --restart-out of multi)
+    cfg.restart_struct |= a.flags.contains("--restart-struct");
     Ok(())
 }
 
