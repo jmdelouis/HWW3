@@ -3222,6 +3222,17 @@ tangent without it. With $h=10^{-4}$ the agreement falls to $5\times10^{-3}$
 to $3\times10^{-2}$ above \SI{15}{m/s}, with WCOR on or off: both perturbed
 runs then change the integer number of dynamic source steps. Checks
 against finite differences in strong winds therefore need small steps.
+\item A profile of the three coupled grids over two hours (commit
+\texttt{1a50fe0}) gives \SI{785}{s} per model day in single precision,
+the precision of WW3's R4 build (985\,s per model day on 252 processes),
+and \SI{1831}{s} in double precision. In single precision the source
+terms take 37\,\% of the time, the UQ geographic step 38\,\%, the forcing
+prepared on the host 19\,\% and the refraction 5\,\%. In double precision
+the source terms take 68\,\%, at about \SI{3}{\micro s} per node and
+sub-step on all three grids; a node takes four source sub-steps per step
+on average. The next speed-ups are the source kernel, the averaging
+against the garden-sprinkler effect of the UQ step, and preparing the
+forcing of the next step while the GPU runs.
 \end{itemize}
 
 
