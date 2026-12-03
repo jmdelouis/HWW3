@@ -19,6 +19,8 @@ N=$S/struct/iri/work/namelists_IRIGLOB-7M.nml
 RST=${RST:-$A/runs/mchain_4715277/rst_06}
 O=$A/runs/mtl_$SLURM_JOB_ID
 H=${H:-1e-4}
+# options of all three runs, e.g. EXTRA=--uq-weights
+EXTRA=${EXTRA:-}
 STOP=20190101064200
 source /etc/profile.d/modules.sh
 module load cuda/13.0.0
@@ -38,9 +40,9 @@ done
 echo "], \"restart_struct\": true, \"scrip\": [\"$A/scrip/002_001\", \"$A/scrip/003_001\"]}" >> $O/conf.json
 f() { grep -vE "^\s*$|^sources|^ice and|^restart /"; }
 echo "== tangent"
-$B/hww3-prop multi $O/conf.json --f64 --stop $STOP --tangent INIT --out64 --out $O/tl 2>&1 | f
+$B/hww3-prop multi $O/conf.json --f64 $EXTRA --stop $STOP --tangent INIT --out64 --out $O/tl 2>&1 | f
 echo "== +H"
-$B/hww3-prop multi $O/conf.json --f64 --stop $STOP --init-factor $(python3 -c "print(1+$H)") --out64 --out $O/p 2>&1 | f | tail -3
+$B/hww3-prop multi $O/conf.json --f64 $EXTRA --stop $STOP --init-factor $(python3 -c "print(1+$H)") --out64 --out $O/p 2>&1 | f | tail -3
 echo "== -H"
-$B/hww3-prop multi $O/conf.json --f64 --stop $STOP --init-factor $(python3 -c "print(1-$H)") --out64 --out $O/m 2>&1 | f | tail -3
+$B/hww3-prop multi $O/conf.json --f64 $EXTRA --stop $STOP --init-factor $(python3 -c "print(1-$H)") --out64 --out $O/m 2>&1 | f | tail -3
 $S/pyenv/bin/python $A/jobs/mtl_cmp.py $O $H
