@@ -58,7 +58,9 @@
 //!     ww3_multi, --restart-out of multi). The wind takes the WCOR
 //!     correction of the namelists of a UQ grid directory; --wcor W1:W2
 //!     sets WCOR1, WCOR2 instead and --wcor off removes it (both off by
-//!     default, and no correction on other grids). The global steps are those
+//!     default, and no correction on other grids). --uq-weights (run and
+//!     multi, off by default) finds the weights of the averaging of the UQ
+//!     scheme once per frequency and step. The global steps are those
 //!     of ww3_shel (each hour in equal steps of at most DTMAX), or with
 //!     --steps multi those of ww3_multi (DTMAX, then the rest of the hour).
 //! hww3-prop multi CONFIG.json [--f64] [--hours H|--stop T] --out DIR [--start T] [--restart-out DIR]
@@ -983,6 +985,9 @@ fn perturbations(a: &Args, cfg: &mut Config) -> Result<()> {
     // --restart-struct: the restart of a UQ grid in WW3's layout of the
     // structured grids (as written by ww3_shel, ww3_multi or --restart-out of multi)
     cfg.restart_struct |= a.flags.contains("--restart-struct");
+    // --uq-weights: the weights of the averaging of the UQ scheme once per
+    // frequency and step (uq_weights, uq_average_w)
+    cfg.uq_weights |= a.flags.contains("--uq-weights");
     Ok(())
 }
 

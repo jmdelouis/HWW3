@@ -155,6 +155,11 @@ pub struct Config {
     /// `ww3_shel` and `ww3_multi` write them, instead of one value per sea
     /// point.
     pub restart_struct: bool,
+    /// With the UQ scheme, the weights of the averaging of `W3XYP3` found
+    /// once per frequency and step ([`crate::prop_uq::UqState::set_weights`])
+    /// instead of at each point, neighbour and sub-step; no effect
+    /// otherwise.
+    pub uq_weights: bool,
     /// `WCOR1`, `WCOR2` of `&MISC` with the `WCOR` switch (the bias
     /// correction of the wind speed above `WCOR1`, `W3UWND`); `None`: off
     /// (the HWW3 runs). [`Model::new_uq`] sets it from the namelists of the
@@ -189,6 +194,7 @@ impl Default for Config {
             tangent: None,
             steps_multi: false,
             restart_struct: false,
+            uq_weights: false,
             wcor: None,
         }
     }
@@ -968,6 +974,10 @@ impl<F: Real> Model<F> {
             );
             let mut st = st;
             st.steps.multi = m.cfg.steps_multi;
+            if m.cfg.uq_weights {
+                st.set_weights(&m.client, true);
+                eprintln!("{}: weights of the averaging once per frequency and step, {:.2} GB", setup.sg.name, (9 * nth * st.tables.nsea * fb) as f64 / 1e9);
+            }
             m.uq = Some(st);
         }
         if let Some(p) = &inp.current {

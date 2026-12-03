@@ -544,6 +544,70 @@ fn source_w(t: &UqTables, pt: &[f64], s: usize, cgs: f64, tx: u32, ty: u32, fl: 
     }
 }
 
+/// [`corner_w`] for every neighbour and the source at once: adds to `w[3 ty
+/// + tx]` the share sent to `(tx, ty)` and returns what stays (selfmode,
+/// without the 1). The four targets of a corner are distinct and never the
+/// source, so each slot gets one share at most, and the sums are those of
+/// [`corner_w`] to the bit.
+pub fn corner_all(dxc: f64, dyc: f64, cgs: f64, wet: u32, central: bool, w: &mut [f64; 9]) -> f64 {
+    let ox = if dxc < 0.0 { 0u32 } else { 2 };
+    let oy = if dyc < 0.0 { 0u32 } else { 2 };
+    let xmajor = dxc.abs() > dyc.abs();
+    let ra = if xmajor {
+        (dyc / dxc).abs()
+    } else if dyc.abs() > 1e-5 {
+        (dxc / dyc).abs()
+    } else {
+        1.0
+    };
+    let rb = if xmajor { dxc.abs() } else { dyc.abs() };
+    let rdb = (rb * cgs).min(1.0);
+    let wd = rdb * ra / 6.0;
+    let wa = (1.0 - ra) * rdb / 6.0;
+    let (axx, axy) = if xmajor { (ox, 1) } else { (1, oy) };
+    let wb = |px: u32, py: u32| (wet >> (3 * py + px)) & 1 == 1;
+    let mut keep = 0.0;
+    for e in 0..4 {
+        let (px, py, we, diag) = match e {
+            0 => (ox, oy, wd, true),
+            1 => (2 - ox, 2 - oy, wd, true),
+            2 => (axx, axy, wa, false),
+            _ => (2 - axx, 2 - axy, wa, false),
+        };
+        let test = if diag { wb(px, py) && (wb(px, 1) || wb(1, py)) } else { wb(px, py) };
+        if central || test {
+            w[(3 * py + px) as usize] += we;
+        } else {
+            keep += we;
+        }
+    }
+    keep - rdb / 3.0
+}
+
+/// All the weights of `source_w` of sea point `s` at once: `w[3 ty + tx]`
+/// the share sent to the neighbour `(tx, ty)`, and `w[4]` what stays (with
+/// the 1), as the kernel [`crate::prop_uq::uq_weights()`] stores them.
+pub fn source_weights(t: &UqTables, pt: &[f64], s: usize, cgs: f64, fl: u32) -> [f64; 9] {
+    let [cl, dpdx, dpdy, dqdx, dqdy, _] = [0, 1, 2, 3, 4, 5].map(|j| t.metric[j][s]);
+    let (tmpx, tmpy) = (pt[2] / cl, pt[3]);
+    let dxn = dpdx * tmpx + dpdy * tmpy;
+    let dyn_ = dqdx * tmpx + dqdy * tmpy;
+    let (tmpx, tmpy) = (pt[4] / cl, pt[5]);
+    let dxs = dpdx * tmpx + dpdy * tmpy;
+    let dys = dqdx * tmpx + dqdy * tmpy;
+    let (wet, cen) = (fl & GF_WET, fl & GF_CEN != 0);
+    let mut wa = [0.0; 9];
+    let mut wb = [0.0; 9];
+    let ka = corner_all(dxn + dxs, dyn_ + dys, cgs, wet, cen, &mut wa);
+    let kb = corner_all(dxn - dxs, dyn_ - dys, cgs, wet, cen, &mut wb);
+    let mut w = [0.0; 9];
+    for j in 0..9 {
+        w[j] = wa[j] + wb[j];
+    }
+    w[4] = 1.0 + (ka + kb);
+    w
+}
+
 /// Neighbour `(dxi - 1, dyi - 1)` of point `k`: its index, and whether the
 /// move crosses the closure in longitude; `None` outside the grid.
 pub fn neighbour(t: &UqTables, k: usize, dxi: usize, dyi: usize) -> Option<(usize, bool)> {
@@ -594,6 +658,47 @@ pub fn average_at(t: &UqTables, pt: &[f64], cg: &[f64], q: &[f64], k: usize) -> 
                 seam += w;
             } else {
                 sum += w;
+            }
+        }
+    }
+    if fk & GF_MS2 != 0 {
+        sum = ak;
+    }
+    (sum + seam) * t.metric[5][sk]
+}
+
+/// [`average_at`] from the weights of the sea points found beforehand
+/// ([`source_weights`], `w[s]`): the kernel
+/// [`crate::prop_uq::uq_average_w()`].
+pub fn average_at_w(t: &UqTables, w: &[[f64; 9]], q: &[f64], k: usize) -> f64 {
+    let fk = t.gfl[k];
+    if fk & GF_SEA == 0 || fk & GF_POS == 0 {
+        return 0.0;
+    }
+    let sk = t.gsea[k] as usize;
+    let ak = q[k];
+    let trn = fk & GF_TRN != 0;
+    let mut sum = if trn { ak } else { ak * w[sk][4] };
+    let mut seam = 0.0;
+    for dyi in 0..3 {
+        for dxi in 0..3 {
+            if dxi == 1 && dyi == 1 {
+                continue;
+            }
+            let Some((s, cross)) = neighbour(t, k, dxi, dyi) else { continue };
+            let fs = t.gfl[s];
+            if fs & GF_POS == 0 || fs & GF_TRN != 0 || fs & GF_SEA == 0 {
+                continue;
+            }
+            if !cross && trn && t.gpos[s] <= t.gpos[k] {
+                continue;
+            }
+            let ss = t.gsea[s] as usize;
+            let v = q[s] * w[ss][3 * (2 - dyi) + (2 - dxi)];
+            if cross {
+                seam += v;
+            } else {
+                sum += v;
             }
         }
     }
@@ -789,6 +894,47 @@ mod tests {
                         let d = pg.sea_ij.iter().enumerate().map(|(s, &i)| (f0[i] - f1[s]).abs()).fold(0.0, f64::max);
                         assert!(d < 1e-12 * fmax, "closed {closed} cur {} isp {isp} secs {secs}: {d:e} of {fmax}", cur.is_some());
                     }
+                }
+            }
+        }
+    }
+
+    /// The weights of a source found all at once ([`source_weights`]) are
+    /// those of [`source_w`] to the bit, and the averaging from them
+    /// ([`average_at_w`]) is [`average_at`] to the bit, on the grids of
+    /// [`mirror_matches_xyp3`] for every component of two frequencies.
+    #[test]
+    fn weights_match_source_w() {
+        let (nx, ny) = (40, 16);
+        let land = |ix: usize, iy: usize| (ix == 17 && iy < 9) || (ix >= 25 && ix <= 27 && iy >= 5 && iy <= 7) || (ix == 3 && iy == 12) || (ix == 39 && iy == 4);
+        for closed in [true, false] {
+            let g = rect(nx, ny, closed, land);
+            let trnx: Vec<f64> = (0..nx * ny).map(|i| if i % nx == 8 && (i / nx) % 3 == 0 { 0.3 } else { 1.0 }).collect();
+            let tr = Transparencies { trnx, trny: vec![1.0; nx * ny] };
+            let params = Pro3Params { dtcfl: 300.0, flagtr: 4, ..Pro3Params::default() };
+            let pg = Pro3Grid::new(&g, Some(&tr), &params).unwrap();
+            let t = UqTables::new(&pg).unwrap();
+            let cg: Vec<f64> = (0..pg.nsea).map(|s| 9.0 + (s % 7) as f64 * 0.3).collect();
+            let cx: Vec<f64> = (0..pg.nsea).map(|s| 0.3 * ((s % 5) as f64 - 2.0)).collect();
+            let cy: Vec<f64> = (0..pg.nsea).map(|s| 0.2 * ((s % 3) as f64 - 1.0)).collect();
+            let (tab, _) = ptab(&pg, 900.0, Some((&cx, &cy)));
+            let fs = field(&pg, 0.7);
+            let mut q = vec![0.0; t.ng];
+            for s in 0..t.nsea {
+                q[t.ksea[s] as usize] = fs[s];
+            }
+            for isp in (0..8).chain(24..32) {
+                let pt = &tab[PT * isp..PT * (isp + 1)];
+                let w: Vec<[f64; 9]> = (0..t.nsea).map(|s| source_weights(&t, pt, s, cg[s], t.gfl[t.ksea[s] as usize])).collect();
+                for s in 0..t.nsea {
+                    let fl = t.gfl[t.ksea[s] as usize];
+                    for j in 0..9u32 {
+                        let r = source_w(&t, pt, s, cg[s], j % 3, j / 3, fl, j == 4);
+                        assert_eq!(w[s][j as usize].to_bits(), r.to_bits(), "closed {closed} isp {isp} s {s} slot {j}");
+                    }
+                }
+                for k in 0..t.ng {
+                    assert_eq!(average_at_w(&t, &w, &q, k).to_bits(), average_at(&t, pt, &cg, &q, k).to_bits(), "closed {closed} isp {isp} k {k}");
                 }
             }
         }

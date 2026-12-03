@@ -240,6 +240,190 @@ pub fn uq_average<F: Float>(
     }
 }
 
+/// [`corner_w()`] for every neighbour at once ([`crate::uqgrid::corner_all`]):
+/// adds the share sent to `(tx, ty)` to `w[base + (3 ty + tx) stride]`
+/// (zero beforehand) and returns what stays (selfmode, without the 1). The
+/// four targets of a corner are distinct and never the source, so the sums
+/// are those of [`corner_w()`].
+#[cube]
+#[allow(clippy::too_many_arguments)]
+fn corner_into<F: Float>(dxc: F, dyc: F, cgs: F, wet: u32, central: u32, w: &mut [F], base: usize, stride: usize) -> F {
+    let zero = F::new(0.0f32);
+    let one = F::new(1.0f32);
+    let six = F::new(6.0f32);
+    let ox = select(dxc < zero, 0u32, 2u32);
+    let oy = select(dyc < zero, 0u32, 2u32);
+    let adx = dxc.abs();
+    let ady = dyc.abs();
+    let xmajor = adx > ady;
+    let ra = select(xmajor, (dyc / dxc).abs(), select(ady > F::new(1.0e-5f32), (dxc / dyc).abs(), one));
+    let rb = select(xmajor, adx, ady);
+    let rdb = min(rb * cgs, one);
+    let wd = rdb * ra / six;
+    let wa = (one - ra) * rdb / six;
+    let axx = select(xmajor, ox, 1u32);
+    let axy = select(xmajor, 1u32, oy);
+    let mut keep = zero;
+    for e in 0..4u32 {
+        let neg = e % 2u32 == 1u32;
+        let diag = e < 2u32;
+        let bx = select(diag, ox, axx);
+        let by = select(diag, oy, axy);
+        let px = select(neg, 2u32 - bx, bx);
+        let py = select(neg, 2u32 - by, by);
+        let we = select(diag, wd, wa);
+        let wt = (wet >> (3u32 * py + px)) & 1u32;
+        let wx = (wet >> (3u32 + px)) & 1u32;
+        let wy = (wet >> (3u32 * py + 1u32)) & 1u32;
+        let test = wt == 1u32 && (!diag || wx == 1u32 || wy == 1u32);
+        if central == 1u32 || test {
+            let j = base + (3u32 * py + px) as usize * stride;
+            w[j] = w[j] + we;
+        } else {
+            keep += we;
+        }
+    }
+    keep - rdb / F::new(3.0f32)
+}
+
+/// The weights of the averaging of frequency `ik` for every sea point and
+/// direction, once for all the sub-steps of the step
+/// ([`crate::uqgrid::source_weights`]): `w[((3 ty + tx) nth + th) nsea + s]`
+/// the share of sea point `s` sent to its neighbour `(tx, ty)` and, at
+/// `(1, 1)`, what it keeps (with the 1); zero at the points that do not
+/// spread. One unit per sea point and direction.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+pub fn uq_weights<F: Float>(
+    w: &mut [F],
+    gfl: &[u32],
+    ksea: &[u32],
+    cg: &[F],
+    clats: &[F],
+    dpdx: &[F],
+    dpdy: &[F],
+    dqdx: &[F],
+    dqdy: &[F],
+    ptab: &[F],
+    np: usize,
+    ik: usize,
+    nsea: usize,
+    #[comptime] nth: usize,
+) {
+    let g = ABSOLUTE_POS;
+    if g < nth * nsea {
+        let th = g / nsea;
+        let s = g - th * nsea;
+        let stride = nth * nsea;
+        let zero = F::new(0.0f32);
+        for j in 0..9u32 {
+            w[g + j as usize * stride] = zero;
+        }
+        let fk = gfl[ksea[s] as usize];
+        if ((fk >> 10u32) & 1u32) == 1u32 && ((fk >> 11u32) & 1u32) == 1u32 {
+            let pt = (ik * nth + th) * 8;
+            let fthx = ptab[pt + 2];
+            let fthy = ptab[pt + 3];
+            let fcgx = ptab[pt + 4];
+            let fcgy = ptab[pt + 5];
+            let cl = clats[s];
+            let tmpx = fthx / cl;
+            let dxn = dpdx[s] * tmpx + dpdy[s] * fthy;
+            let dyn_ = dqdx[s] * tmpx + dqdy[s] * fthy;
+            let tmpx2 = fcgx / cl;
+            let dxs = dpdx[s] * tmpx2 + dpdy[s] * fcgy;
+            let dys = dqdx[s] * tmpx2 + dqdy[s] * fcgy;
+            let wet = fk & 511u32;
+            let cen = (fk >> 13u32) & 1u32;
+            let cgs = cg[(ik + 1) * np + s];
+            let ka = corner_into::<F>(dxn + dxs, dyn_ + dys, cgs, wet, cen, w, g, stride);
+            let kb = corner_into::<F>(dxn - dxs, dyn_ - dys, cgs, wet, cen, w, g, stride);
+            w[g + 4 * stride] = F::new(1.0f32) + (ka + kb);
+        }
+    }
+}
+
+/// [`uq_average()`] with the weights of [`uq_weights()`] (`w`, `nsea` sea
+/// points) in place of `source_w`: the same sums, without computing
+/// the weights of a source at each of its neighbours and sub-steps.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+pub fn uq_average_w<F: Float>(
+    qin: &[F],
+    qout: &mut [F],
+    gfl: &[u32],
+    gpos: &[u32],
+    gsea: &[u32],
+    gsqrt: &[F],
+    ptab: &[F],
+    w: &[F],
+    ik: usize,
+    nx: usize,
+    ny: usize,
+    nsea: usize,
+    closed: u32,
+    sub: u32,
+    #[comptime] nth: usize,
+) {
+    let ng = nx * ny;
+    let g = ABSOLUTE_POS;
+    if g < nth * ng {
+        let th = g / ng;
+        let k = g - th * ng;
+        let pt = (ik * nth + th) * 8;
+        let zero = F::new(0.0f32);
+        let mut out = qin[g];
+        if F::cast_from(sub) < ptab[pt] {
+            out = zero;
+            let fk = gfl[k];
+            if ((fk >> 10u32) & 1u32) == 1u32 && ((fk >> 11u32) & 1u32) == 1u32 {
+                let sk = gsea[k] as usize;
+                let wo = th * nsea;
+                let stride = nth * nsea;
+                let ak = qin[g];
+                let trn = (fk >> 12u32) & 1u32;
+                let mut sum = ak;
+                if trn == 0u32 {
+                    sum = ak * w[wo + 4 * stride + sk];
+                }
+                let mut seam = zero;
+                let ix = k / ny;
+                let iy = k - ix * ny;
+                let posk = gpos[k];
+                for dyi in 0..3u32 {
+                    for dxi in 0..3u32 {
+                        let center = dxi == 1u32 && dyi == 1u32;
+                        let rowok = !(iy == 0 && dyi == 0u32) && !(iy + 1 == ny && dyi == 2u32);
+                        let edge = (ix == 0 && dxi == 0u32) || (ix + 1 == nx && dxi == 2u32);
+                        if !center && rowok && (!edge || closed == 1u32) {
+                            let jx = (ix + nx + dxi as usize - 1) % nx;
+                            let s = jx * ny + iy + dyi as usize - 1;
+                            let fs = gfl[s];
+                            let spread = ((fs >> 10u32) & 1u32) == 1u32 && ((fs >> 11u32) & 1u32) == 1u32 && ((fs >> 12u32) & 1u32) == 0u32;
+                            let order = edge || trn == 0u32 || gpos[s] > posk;
+                            if spread && order {
+                                let ss = gsea[s] as usize;
+                                let slot = (3u32 * (2u32 - dyi) + 2u32 - dxi) as usize;
+                                let v = qin[th * ng + s] * w[wo + slot * stride + ss];
+                                if edge {
+                                    seam += v;
+                                } else {
+                                    sum += v;
+                                }
+                            }
+                        }
+                    }
+                }
+                if ((fk >> 14u32) & 1u32) == 1u32 {
+                    sum = ak;
+                }
+                out = (sum + seam) * gsqrt[sk];
+            }
+        }
+        qout[g] = out;
+    }
+}
+
 /// The next (`fwd = 1`) or previous point of `k` along the sweep: `y`
 /// (`ydir = 1`), or `x` with the wrap in longitude.
 #[cube]
@@ -711,6 +895,11 @@ pub struct UqState<F: Real> {
     d_b: Handle,
     d_da: Option<Handle>,
     d_db: Option<Handle>,
+    /// The weights of the averaging found once per frequency and step
+    /// ([`uq_weights()`], `9 nth nsea` values), with
+    /// [`UqState::set_weights`]; `None`: [`uq_average()`] finds them at
+    /// each sub-step.
+    d_w: Option<Handle>,
     _f: PhantomData<F>,
 }
 
@@ -745,6 +934,7 @@ impl<F: Real> UqState<F> {
             d_b: client.empty(nth * ng * fb),
             d_da: if tangent { Some(client.empty(nth * ng * fb)) } else { None },
             d_db: if tangent { Some(client.empty(nth * ng * fb)) } else { None },
+            d_w: None,
             steps: W3Steps::new(setup.dtmax),
             dtkth: setup.dtkth,
             cfltm: setup.cfltm,
@@ -776,6 +966,15 @@ impl<F: Real> UqState<F> {
         let w: Vec<F> = self.tables.atrn.iter().map(|&x| <F as crate::backend::Scalar>::of_f64(x)).collect();
         self.d_atrn = client.create_from_slice(F::as_bytes(&w));
         Ok(())
+    }
+
+    /// With `on`, the averaging of [`UqState::geographic`] takes the weights
+    /// of the sea points found once per frequency and step ([`uq_weights()`]
+    /// then [`uq_average_w()`], a buffer of `9 nth nsea` values) instead of
+    /// finding them at each point, neighbour and sub-step ([`uq_average()`]).
+    pub fn set_weights(&mut self, client: &Client, on: bool) {
+        let n = 9 * self.nth * self.tables.nsea * std::mem::size_of::<F>();
+        self.d_w = if on { Some(client.empty(n)) } else { None };
     }
 
     /// The parameters of the sub-steps for the global step `dtg` with the
@@ -851,7 +1050,7 @@ impl<F: Real> UqState<F> {
         let gather = |src: &Handle, dst: &Handle| unsafe {
             uq_gather::launch_unchecked::<F>(client, c.clone(), d, bf(src, nk * np * nth), bf(dst, n), bf(cg, ncg), bf(d_cl, ns), bf(&self.d_gsea, ng), np, ik, ng, nth);
         };
-        let average = |src: &Handle, dst: &Handle, sub: u32| unsafe {
+        let average_gse = |src: &Handle, dst: &Handle, sub: u32| unsafe {
             uq_average::launch_unchecked::<F>(
                 client,
                 c.clone(),
@@ -877,6 +1076,57 @@ impl<F: Real> UqState<F> {
                 sub,
                 nth,
             );
+        };
+        // the averaging from the weights of uq_weights
+        let average_w = |src: &Handle, dst: &Handle, w: &Handle, sub: u32| unsafe {
+            uq_average_w::launch_unchecked::<F>(
+                client,
+                c.clone(),
+                d,
+                bf(src, n),
+                bf(dst, n),
+                bf(&self.d_gfl, ng),
+                bf(&self.d_gpos, ng),
+                bf(&self.d_gsea, ng),
+                bf(d_gs, ns),
+                bf(&self.d_ptab, PT * nspec),
+                bf(w, 9 * nth * ns),
+                ik,
+                nx,
+                ny,
+                ns,
+                t.closed as u32,
+                sub,
+                nth,
+            );
+        };
+        if let Some(w) = self.d_w.as_ref() {
+            let (cw, dw) = dims(nth * ns);
+            unsafe {
+                uq_weights::launch_unchecked::<F>(
+                    client,
+                    cw,
+                    dw,
+                    bf(w, 9 * nth * ns),
+                    bf(&self.d_gfl, ng),
+                    bf(&self.d_ksea, ns),
+                    bf(cg, ncg),
+                    bf(d_cl, ns),
+                    bf(d_px, ns),
+                    bf(d_py, ns),
+                    bf(d_qx, ns),
+                    bf(d_qy, ns),
+                    bf(&self.d_ptab, PT * nspec),
+                    np,
+                    ik,
+                    ns,
+                    nth,
+                );
+            }
+        }
+        let average = |src: &Handle, dst: &Handle, sub: u32| match self.d_w.as_ref() {
+            Some(w) => average_w(src, dst, w, sub),
+            None => average_gse(src, dst, sub),
         };
         // (m1, m2) of the sweep
         let metric = |ydir: u32| if ydir == 1 { (d_qx, d_qy) } else { (d_px, d_py) };
