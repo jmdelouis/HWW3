@@ -319,3 +319,43 @@ points would need the `ICEF` coupling output in the `ww3_multi` chain.
 The 7 h from calm cost 446 s on one A100 with the full physics, about
 1,530 s per model day. The `ww3_multi` chain takes about 58 min on 84 to
 168 cores.
+
+### The tangent through the coupling
+
+`scripts/multi_tl_gpu_hpc.slurm` checks the tangent of one coupled sync
+interval in double precision, 06h00 to 06h42 on 1 January 2019. The set-up
+is that of the comparison above, started from the 06h restarts of the GPU
+chain:
+
+- WW3's own forcing, with WCOR active on the polar grids;
+- the source terms;
+- the ice and reflection step;
+- the SCRIP feedback.
+
+The tangent runs along a relative change of the spectra of all three grids
+(`--tangent INIT`). It is compared with central differences of step
+`h = 1e-4`.
+
+On one A100 (job 5230613, 7 min in all) the tangent and the central
+difference agree to 1e-4 at 98.5 % of the points of IRIGLOB-7M, 95.9 % of
+ARC-15KM and 97.4 % of ANTARC-15KM, with a median relative difference of
+2.5e-9.
+
+At most of the remaining points, one one-sided difference matches the
+tangent, with a median relative difference of 4e-5, while the other jumps
+by up to about 1e-2 m of H_s. These are discrete switches of the value
+run, which a tangent cannot follow. They gather where the winds are
+strong: more than half of the points where U10 reaches 21 m/s are among
+them, against 1.5 to 4 % overall.
+
+Neither side matches at 848, 911 and 662 points (0.07 %, 0.25 % and
+0.13 %), where both perturbed runs jumped. On the polar grids these are
+seas of about 4 m with winds near 18 m/s.
+
+The boundary points of the polar grids and the receivers of IRIGLOB-7M
+show the same split, so the exchanges carry the tangent as the value.
+
+The `INIT` direction does not pass through the derivative of the WCOR
+correction, since the wind is fixed. That derivative, the factor
+`1 + WCOR2` above `WCOR1`, is not yet checked on a GPU: `check-tl` runs
+with WCOR off, and `hww3-prop multi` has no wind tangent.
