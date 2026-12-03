@@ -62,7 +62,7 @@
 //!     of ww3_shel (each hour in equal steps of at most DTMAX), or with
 //!     --steps multi those of ww3_multi (DTMAX, then the rest of the hour).
 //! hww3-prop multi CONFIG.json [--f64] [--hours H|--stop T] --out DIR [--start T] [--restart-out DIR]
-//!     [--tangent INIT] [--init-factor F] [--out64] [--no-cth] [--no-ck] [--check-exchange]
+//!     [--tangent INIT] [--init-factor F] [--out64] [--no-cth] [--no-ck] [--check-exchange] [--profile]
 //!     The grids of ww3_multi coupled on one GPU (the IRI configuration):
 //!     CONFIG lists the grids, the regular one first then the polar ones in
 //!     rank order, each a grid directory of the UQ scheme with its restart
@@ -84,7 +84,10 @@
 //!     with --tangent; DIR/<name>/boundary.u32, corners_<polar>.u32 and
 //!     receivers_<polar>.u32 list the sea points of the exchange zones.
 //!     --check-exchange compares both exchanges with their
-//!     CPU transcriptions on the state of the start and stops. Not done:
+//!     CPU transcriptions on the state of the start and stops. --profile
+//!     times each part of the steps of every grid after a device
+//!     synchronisation (as run --profile: the ice and reflection step and
+//!     the source sub-steps by wind class too) and the hourly outputs. Not done:
 //!     the zero-length W3WAVE call of ww3_multi at the output times (it
 //!     only recomputes u*, tau_w and CHARN, which the source kernels
 //!     recompute at each step without using the previous values).
@@ -554,19 +557,10 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
         println!("restart {p} at {}, ITSTEP {} (continue with --itstep0 {}), {:.1} s", m.time, m.itstep, m.itstep, t.elapsed().as_secs_f64());
     }
     let t = &m.timers;
-    println!(
-        "{steps} steps in {wall:.1} s: {per_day:.1} s per model day; forcing {:.1} s (level update on the host {:.1} s, {} threads), iter {:.1} s, ktp3 {:.1} s (theta {:.1} s), geographic {:.1} s ({} sweeps), sources {:.1} s, outputs {:.1} s",
-        t.forcing,
-        t.level_host,
-        std::thread::available_parallelism().map_or(1, |n| n.get()),
-        t.iter,
-        t.ktp3,
-        t.ktp3_theta,
-        t.geographic,
-        t.sweeps,
-        t.sources,
-        t.outputs
-    );
+    println!("{steps} steps in {wall:.1} s: {per_day:.1} s per model day; {}", timers_line(t));
+    if m.profile {
+        println!("{}", profile_line(t));
+    }
     let summary = json!({
         "grid": a.grid.display().to_string(),
         "precision": if std::mem::size_of::<F>() == 8 { "f64" } else { "f32" },
@@ -909,6 +903,41 @@ fn check_ktp3<F: Real>(grid: &Grid, geo: &Geometry, a: &Args) -> Result<()> {
         m.time, m.itstep, nchk, active.len(), gpu_s, worst, worst_node, (sum_d2 / sum_v2).sqrt(), (changed / sum_v2).sqrt()
     );
     Ok(())
+}
+
+/// The timers of a run: the parts of the steps.
+fn timers_line(t: &hww3_wave::model::Timers) -> String {
+    format!(
+        "forcing {:.1} s (level update on the host {:.1} s, {} threads), iter {:.1} s, ktp3 {:.1} s (theta {:.1} s), geographic {:.1} s ({} sweeps), sources {:.1} s, outputs {:.1} s",
+        t.forcing,
+        t.level_host,
+        std::thread::available_parallelism().map_or(1, |n| n.get()),
+        t.iter,
+        t.ktp3,
+        t.ktp3_theta,
+        t.geographic,
+        t.sweeps,
+        t.sources,
+        t.outputs
+    )
+}
+
+/// The profiling timers of a run (`--profile`): the ice and reflection
+/// step and the source sub-steps by wind class.
+fn profile_line(t: &hww3_wave::model::Timers) -> String {
+    let lab = ["U10 < 5", "5 to 10", "10 to 15", "15 to 21", ">= 21"];
+    let parts: Vec<String> = (0..5)
+        .filter(|&c| t.substep_nodes[c] > 0.0)
+        .map(|c| format!("{} m/s {:.0} node-steps, {:.1} sub-steps", lab[c], t.substep_nodes[c], t.substep_sum[c] / t.substep_nodes[c]))
+        .collect();
+    let (n, s): (f64, f64) = (t.substep_nodes.iter().sum(), t.substep_sum.iter().sum());
+    format!(
+        "profile: ice and reflection {:.1} s; source sub-steps per node-step {:.2} (largest {:.0}): {}",
+        t.iceref,
+        s / n.max(1.0),
+        t.substep_max,
+        parts.join("; ")
+    )
 }
 
 /// `--scale-par NAME:F+NAME:F` (source parameters multiplied by F) and
@@ -1341,6 +1370,11 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
         println!("{}: {} sea points, set-up {:.1} s", g.name, grid.lon.len(), t.elapsed().as_secs_f64());
     }
     let (nk, nth) = (ms[0].nk, ms[0].nth);
+    // --profile: each part of the steps timed after a device synchronisation
+    let profile = a.flags.contains("--profile");
+    for m in ms.iter_mut() {
+        m.profile = profile;
+    }
     // inferred land (MAPST2 + 4), for good
     if let Some(f) = &fb {
         ms[0].mask_points(&f.inferred_land, 4);
@@ -1414,7 +1448,7 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
     }
     println!("coupled run {t_start} to {stop}, set-up {:.1} s", t_all.elapsed().as_secs_f64());
     let t_run = Instant::now();
-    let (mut t_ex, mut t_grid) = (0f64, vec![0f64; ms.len()]);
+    let (mut t_ex, mut t_out, mut t_grid) = (0f64, 0f64, vec![0f64; ms.len()]);
     let mut intervals = 0;
     while ms[0].time < stop {
         let t = Instant::now();
@@ -1443,6 +1477,7 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
         t_ex += t.elapsed().as_secs_f64();
         intervals += 1;
         if t1.secs() % 3600 == 0 || t1 == stop {
+            let t = Instant::now();
             for (j, (m, d)) in ms.iter_mut().zip(&dirs).enumerate() {
                 let (hs, _) = write_hourly(m, d, &tag(t1), out64)?;
                 let v: Vec<f64> = hs.iter().filter(|&&h| h > UNDEF).map(|&h| h as f64).collect();
@@ -1450,6 +1485,7 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
                     println!("{t1}: {} mean H_s {:.4} m ({} steps)", grids[j].0.name, v.iter().sum::<f64>() / v.len().max(1) as f64, m.itstep);
                 }
             }
+            t_out += t.elapsed().as_secs_f64();
         }
     }
     let wall = t_run.elapsed().as_secs_f64();
@@ -1460,6 +1496,13 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
         grids.iter().zip(&t_grid).map(|((g, _), t)| format!("{} {:.1} s", g.name, t)).collect::<Vec<_>>().join(", "),
         t_ex
     );
+    if profile {
+        println!("hourly outputs {t_out:.1} s");
+        for (m, (g, _)) in ms.iter().zip(&grids) {
+            println!("{} ({} steps): {}", g.name, m.itstep, timers_line(&m.timers));
+            println!("{}: {}", g.name, profile_line(&m.timers));
+        }
+    }
     if let Some(dr) = a.opts.get("--restart-out") {
         std::fs::create_dir_all(dr)?;
         for (m, (g, _)) in ms.iter().zip(&grids) {

@@ -243,7 +243,21 @@ pub struct Timers {
     pub sources: f64,
     /// Number of frequency sweeps of the geographic propagation.
     pub sweeps: u64,
+    /// The ice and reflection step of a value run (profiling only; part
+    /// of `sources` otherwise).
+    pub iceref: f64,
+    /// Profiling only: the source sub-steps of the nodes, by the wind speed
+    /// of the step in [`SUBSTEP_U10`] classes: node-steps, the sum of their
+    /// numbers of sub-steps (`DTG / DTDYN`), and the largest.
+    pub substep_nodes: [f64; 5],
+    /// Sum of the numbers of sub-steps of [`Timers::substep_nodes`].
+    pub substep_sum: [f64; 5],
+    /// Largest number of sub-steps of a node in a step.
+    pub substep_max: f64,
 }
+
+/// Lower bounds of the wind classes of [`Timers::substep_nodes`] (m/s).
+pub const SUBSTEP_U10: [f64; 5] = [0.0, 5.0, 10.0, 15.0, 21.0];
 
 /// Tangent state of a run with [`Config::tangent`]: the tangent of the
 /// spectrum and of its propagated form, the tangent inputs of the source
@@ -1490,6 +1504,17 @@ impl<F: Real> Model<F> {
             }
             None => k.launch(&self.client, &args, self.cfg.dtg, false, self.np, self.nk, self.nth),
         }
+        if self.profile && self.tl.is_none() {
+            self.tick(5, &mut t);
+            self.substep_stats();
+            t = std::time::Instant::now();
+            if let Some(ir) = self.iceref.as_ref() {
+                ir.launch(&self.client, &self.d_va, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, self.np, self.nk, self.nth, self.cfg.dtg)
+                    .expect("ice and reflection step");
+            }
+            self.tick(6, &mut t);
+            return;
+        }
         if let (Some(ir), None) = (self.iceref.as_ref(), self.tl.as_ref()) {
             ir.launch(&self.client, &self.d_va, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, self.np, self.nk, self.nth, self.cfg.dtg)
                 .expect("ice and reflection step");
@@ -2388,9 +2413,28 @@ impl<F: Real> Model<F> {
             2 => self.timers.ktp3 += e,
             3 => self.timers.geographic += e,
             5 => self.timers.sources += e,
+            6 => self.timers.iceref += e,
             _ => self.timers.outputs += e,
         }
         *t = std::time::Instant::now();
+    }
+
+    /// Profiling: the numbers of source sub-steps of the step by wind class
+    /// ([`Timers::substep_nodes`]), from the mean dynamic step of each node.
+    fn substep_stats(&mut self) {
+        let dt = self.download_f64(&self.d_dtdyn);
+        let u = self.download_f64(&self.d_u10);
+        let dtg = self.cfg.dtg as f64;
+        for (i, &d) in dt.iter().enumerate() {
+            if d <= 0.0 || self.mapsta[i] != 1 {
+                continue;
+            }
+            let n = (dtg / d).round();
+            let c = SUBSTEP_U10.iter().rposition(|&b| u[i] >= b).unwrap_or(0);
+            self.timers.substep_nodes[c] += 1.0;
+            self.timers.substep_sum[c] += n;
+            self.timers.substep_max = self.timers.substep_max.max(n);
+        }
     }
 
     /// First part of a global step of `W3WAVE`: time, forcing, boundary,
