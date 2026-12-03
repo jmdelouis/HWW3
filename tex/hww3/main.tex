@@ -3212,8 +3212,16 @@ of the three grids, agrees with central differences to $10^{-4}$ at
 $2.5\times10^{-9}$; commit \texttt{a45f029}). At most of the other
 points one one-sided difference matches the tangent and the other jumps:
 these are discrete switches of the value run, gathered in winds of more
-than \SI{21}{m/s}. The derivative of the WCOR correction is not yet
-checked on the GPU.
+than \SI{21}{m/s}. The derivative of the WCOR correction is checked on
+the Arctic grid alone over one hour in double precision, with the wind
+tangent against central differences of a wind factor (commit
+\texttt{6d769bf}). With a step $h=10^{-6}$ the median relative difference
+is $1.5\times10^{-10}$ to $6.6\times10^{-10}$ below \SI{21}{m/s} and
+$2.2\times10^{-8}$ above, where the tangent with WCOR is 1.33 times the
+tangent without it. With $h=10^{-4}$ the agreement falls to $5\times10^{-3}$
+to $3\times10^{-2}$ above \SI{15}{m/s}, with WCOR on or off: both perturbed
+runs then change the integer number of dynamic source steps. Checks
+against finite differences in strong winds therefore need small steps.
 \end{itemize}
 
 
