@@ -3205,7 +3205,15 @@ of the chain starts the floes again. Run as the same chain (commit
 and at most \SI{7.8e-3}{m} on the regular grid and \SI{1.3e-3}{m} on the
 polar grids, with at most \SI{4.6e-4}{m} at the exchange points. One A100
 runs the three coupled grids from calm at about \SI{1530}{s} per model
-day with all the physics.
+day with all the physics. The tangent of one coupled interval of
+42\,minutes in double precision, along a relative change of the spectra
+of the three grids, agrees with central differences to $10^{-4}$ at
+96 to 98.5\,\% of the points (median relative difference
+$2.5\times10^{-9}$; commit \texttt{a45f029}). At most of the other
+points one one-sided difference matches the tangent and the other jumps:
+these are discrete switches of the value run, gathered in winds of more
+than \SI{21}{m/s}. The derivative of the WCOR correction is not yet
+checked on the GPU.
 \end{itemize}
 
 
