@@ -44,7 +44,7 @@
 //! halo columns that are not folded back. [`UqTables::new`] checks it.
 
 use crate::grid::Spectrum;
-use crate::pro3::{substeps, Pro3Grid, Pro3Params};
+use crate::pro3::{current_extremes, substeps_ext, Pro3Grid, Pro3Params};
 use crate::ref1::Transparencies;
 use crate::structgrid::{spectrum, GridType, StructGrid};
 use crate::ww3grid::Namelists;
@@ -400,9 +400,11 @@ pub fn ptab(pg: &Pro3Grid, dtg: f64, cur: Option<(&[f64], &[f64])>) -> (Vec<f64>
     let p = &pg.params;
     let mut t = vec![0.0; PT * nspec];
     let mut nt = vec![0usize; nspec];
+    // the extremes of the currents once for all the components
+    let ext = current_extremes(pg.nsea, cur);
     for isp in 0..nspec {
         let ith = isp % pg.nth;
-        let ntloc = substeps(pg, isp, dtg, cur);
+        let ntloc = substeps_ext(pg, isp, dtg, ext);
         let dtloc = dtg / ntloc as f64;
         let dtrad = dtloc / (DERA * RADIUS);
         let mut fth = p.wdthth * pg.dth * dtloc;

@@ -932,16 +932,13 @@ pub fn qck1(mx: usize, my: usize, nx: usize, ny: usize, cfll: &mut [f64], q: &mu
 
 /// Velocities of the sub-step count of `W3XYP3` (section 1.a): `(CG0, CGX,
 /// CGY, CXC, CYC)` with the deep-water group velocities `0.575 g / SIG`.
-fn speeds(g: &Pro3Grid, isp: usize, cur: Option<(&[f64], &[f64])>) -> (f64, f64, f64, f64, f64) {
+fn speeds(g: &Pro3Grid, isp: usize, ext: Option<[f64; 4]>) -> (f64, f64, f64, f64, f64) {
     let (ith, ik) = (isp % g.nth, isp / g.nth);
     let cg0 = 0.575 * GRAV / g.sig[1];
     let cga = 0.575 * GRAV / g.sig[ik + 1];
     let (mut cgx, mut cgy) = (cga * g.ecos[ith], cga * g.esin[ith]);
     let (mut cxc, mut cyc) = (0.0, 0.0);
-    if let Some((cx, cy)) = cur {
-        let mm = |v: &[f64]| v.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| (a.min(x), b.max(x)));
-        let (cxmin, cxmax) = mm(&cx[..g.nsea]);
-        let (cymin, cymax) = mm(&cy[..g.nsea]);
+    if let Some([cxmin, cxmax, cymin, cymax]) = ext {
         // Fortran: the current is added to the deep-water speed with the
         // extreme that gives the largest magnitude.
         cgx += if (cgx + cxmin).abs() > (cgx + cxmax).abs() { cxmin } else { cxmax };
@@ -957,7 +954,23 @@ fn speeds(g: &Pro3Grid, isp: usize, cur: Option<(&[f64], &[f64])>) -> (f64, f64,
 /// deep-water speed components (with the extreme currents) and
 /// `0.001 CG0`. Fortran: the actual group velocities do not enter.
 pub fn substeps(g: &Pro3Grid, isp: usize, dtg: f64, cur: Option<(&[f64], &[f64])>) -> usize {
-    let (cg0, cgx, cgy, cxc, cyc) = speeds(g, isp, cur);
+    substeps_ext(g, isp, dtg, current_extremes(g.nsea, cur))
+}
+
+/// The extremes `[CXMIN, CXMAX, CYMIN, CYMAX]` of the currents `cur` over
+/// the `nsea` sea points (section 1.a of `W3XYP3`), `None` without currents.
+pub fn current_extremes(nsea: usize, cur: Option<(&[f64], &[f64])>) -> Option<[f64; 4]> {
+    let (cx, cy) = cur?;
+    let mm = |v: &[f64]| v.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| (a.min(x), b.max(x)));
+    let (cxmin, cxmax) = mm(&cx[..nsea]);
+    let (cymin, cymax) = mm(&cy[..nsea]);
+    Some([cxmin, cxmax, cymin, cymax])
+}
+
+/// [`substeps`] with the extremes of the currents already found
+/// ([`current_extremes`]), for all the components of a step at once.
+pub fn substeps_ext(g: &Pro3Grid, isp: usize, dtg: f64, ext: Option<[f64; 4]>) -> usize {
+    let (cg0, cgx, cgy, cxc, cyc) = speeds(g, isp, ext);
     let cgn = cgx.abs().max(cgy.abs()).max(cxc).max(cyc).max(0.001 * cg0);
     (1 + fint(dtg / (g.params.dtcfl * cg0 / cgn))) as usize
 }
@@ -1336,6 +1349,13 @@ mod tests {
         let g = rect(nx, ny, 0.0, -1.375, s, true, |_, _| false);
         let p = Pro3Grid::new(&g, None, &params(300.0)).unwrap();
         assert!(substeps(&p, 0, 900.0, None) > 1);
+        // the extremes of the currents found once give the same counts
+        let cx: Vec<f64> = (0..p.nsea).map(|i| 3.0 * ((i as f64) * 0.37).sin()).collect();
+        let cy: Vec<f64> = (0..p.nsea).map(|i| 2.0 * ((i as f64) * 0.11).cos()).collect();
+        let ext = current_extremes(p.nsea, Some((&cx, &cy)));
+        for isp in 0..p.nk * p.nth {
+            assert_eq!(substeps(&p, isp, 900.0, Some((&cx, &cy))), substeps_ext(&p, isp, 900.0, ext));
+        }
         let (x0, c, dtg, n) = (56.0, 10.0, 900.0, 24);
         let mut f = bump(&p, x0, 5.5, 2.5);
         let m0 = mass(&p, &f);
