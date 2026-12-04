@@ -13,9 +13,10 @@
 //! boundary data, then the adjoint of the step of the regular grid. The
 //! boundary data `BBPIN` of an interval are the `BBPI0` of the next one, so
 //! the cotangent of `BBPI0` is carried to the interval before. Two levels of
-//! checkpoints in host memory, as [`Model::adjoint_run`]: the states of all
-//! the grids every `k1` intervals, then those of the steps of each segment
-//! run again. The transposes of the exchanges are CUDA C kernels
+//! checkpoints, as [`Model::adjoint_run`]: the states of all the grids every
+//! `k1` intervals (in host memory, or their spectra on disk with
+//! [`CplOpts::ckpt_dir`]), then those of the steps of each segment run again
+//! (in host memory). The transposes of the exchanges are CUDA C kernels
 //! (`src/cuda/w3cpl_adj.cu`) that gather over transposed tables.
 
 use super::adjm::{raw_ptr, BoundaryBar, Snap, StepAdj, StepBar};
@@ -178,6 +179,59 @@ impl CplCuda {
     }
 }
 
+/// Options of the adjoint of the coupled grids (`hww3-prop adj-multi`,
+/// `adj-grad-multi`).
+#[derive(Debug, Clone, Default)]
+pub struct CplOpts {
+    /// The floe diameters `ICEF` of IS2 at the start, from `icef_NAME.f64` in
+    /// this directory (written by `multi --restart-out`), as `multi
+    /// --icef-in` reads them: the run then continues the one that wrote the
+    /// restarts.
+    pub icef_in: Option<PathBuf>,
+    /// The spectra of the first level of checkpoints (the states of all the
+    /// grids every `k1` intervals) in files of this directory instead of
+    /// host memory, each removed once read back: 21.5 GB per state of the
+    /// IRI grids in double precision, so that only the `k1` intervals of a
+    /// segment stay in host memory. The values are the same.
+    pub ckpt_dir: Option<PathBuf>,
+    /// `adj-grad-multi`: only the value run of the adjoint, writing the
+    /// hourly `H_s` and `T_m02` of each grid in double precision
+    /// (`NAME/hs_`, `t02_YYYYMMDDHH.f64` on the whole grid, as `multi
+    /// --out64`) for the derivatives of the cost, the seeds of the adjoint:
+    /// the run the adjoint takes back, to the bit.
+    pub value_out: Option<PathBuf>,
+}
+
+// the checkpoints on disk hold the bytes of the doubles as in memory
+const _: () = assert!(cfg!(target_endian = "little"), "the checkpoints on disk assume a little-endian host");
+
+/// `v` written to `p` as raw little-endian doubles.
+fn write_raw(p: &Path, v: &[f64]) -> Result<()> {
+    use std::io::Write;
+    // SAFETY: an f64 slice viewed as its bytes (no padding)
+    let b = unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 8) };
+    let mut f = std::io::BufWriter::with_capacity(1 << 24, std::fs::File::create(p).map_err(|e| anyhow!("{}: {e}", p.display()))?);
+    f.write_all(b)?;
+    f.flush()?;
+    Ok(())
+}
+
+/// `n` raw little-endian doubles from `p`.
+fn read_raw(p: &Path, n: usize) -> Result<Vec<f64>> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).map_err(|e| anyhow!("{}: {e}", p.display()))?;
+    let len = f.metadata()?.len();
+    if len != (n * 8) as u64 {
+        bail!("{}: {len} bytes for {n} values", p.display());
+    }
+    let mut v = vec![0f64; n];
+    // SAFETY: an f64 slice viewed as its bytes (no padding); every bit
+    // pattern is a double
+    let b = unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, n * 8) };
+    f.read_exact(b)?;
+    Ok(v)
+}
+
 /// The checkpoints of one sync interval run again: the regular grid at its
 /// start, each polar grid at the start of each of its steps (after the new
 /// boundary data), and the end of the interval.
@@ -195,6 +249,22 @@ struct CplStats {
     steps: Vec<f64>,
     exchanges: f64,
     held: usize,
+    /// States of the first level written to disk, their bytes, and the
+    /// time of the writes and reads (s).
+    on_disk: usize,
+    disk_bytes: usize,
+    disk_io: f64,
+}
+
+impl CplStats {
+    /// The first level on disk, if it was.
+    fn disk_text(&self) -> String {
+        if self.on_disk == 0 {
+            String::new()
+        } else {
+            format!(", {} states on disk, {:.1} GB, written and read in {:.1} s", self.on_disk, self.disk_bytes as f64 / 1e9, self.disk_io)
+        }
+    }
 }
 
 /// The grids of `ww3_multi` coupled on one GPU, in double precision.
@@ -208,6 +278,8 @@ struct Coupled {
     fadj: Vec<FbAdj>,
     client: Client,
     stop: Time,
+    /// See [`CplOpts::ckpt_dir`].
+    ckpt: Option<PathBuf>,
 }
 
 impl Coupled {
@@ -284,7 +356,45 @@ impl Coupled {
                 bail!("{n} starts at {}, {} at {t0}", m.time, names[0]);
             }
         }
-        Ok(Coupled { names, inps, ms, bdev, fdev, badj, fadj, client, stop: t0 })
+        Ok(Coupled { names, inps, ms, bdev, fdev, badj, fadj, client, stop: t0, ckpt: None })
+    }
+
+    /// The options of `opts` that act on the run: `ICEF` at the start from
+    /// [`CplOpts::icef_in`], the directory of [`CplOpts::ckpt_dir`].
+    fn apply_opts(&mut self, opts: &CplOpts) -> Result<()> {
+        if let Some(dir) = &opts.icef_in {
+            for (m, n) in self.ms.iter_mut().zip(&self.names) {
+                let p = dir.join(format!("icef_{n}.f64"));
+                if p.exists() {
+                    let v = read_raw(&p, m.np)?;
+                    m.set_icef(&v).map_err(|e| anyhow!("{}: {e}", p.display()))?;
+                    println!("{n}: ICEF from {}", p.display());
+                }
+            }
+        }
+        if let Some(d) = &opts.ckpt_dir {
+            std::fs::create_dir_all(d)?;
+            println!("first level of checkpoints on disk in {}", d.display());
+        }
+        self.ckpt = opts.ckpt_dir.clone();
+        Ok(())
+    }
+
+    /// The hourly `H_s` and `T_m02` of each grid at `t`, in double precision
+    /// on the whole grid, in `dirs[m]` (as `multi --out64`).
+    fn write_outputs(&mut self, dirs: &[PathBuf], t: Time) -> Result<()> {
+        let tag = format!("{:08}{:02}", t.0, t.1 / 10000);
+        for (m, d) in self.ms.iter_mut().zip(dirs) {
+            let (hs, t02) = m.outputs_f64();
+            for (name, v) in [("hs", hs), ("t02", t02)] {
+                let w = match m.uq() {
+                    Some(u) => u.expand(&v, UNDEF as f64),
+                    None => v,
+                };
+                write_raw(&d.join(format!("{name}_{tag}.f64")), &w)?;
+            }
+        }
+        Ok(())
     }
 
     /// The boundary data of the polar grids from the spectra of the regular
@@ -412,28 +522,55 @@ impl Coupled {
         let t0 = std::time::Instant::now();
         let mut l1: Vec<Vec<Snap>> = vec![];
         let mut nint = 0;
+        let ckpt = self.ckpt.clone();
         while self.ms[0].time < self.stop {
             if nint % k1 == 0 {
-                l1.push(self.snaps());
+                let mut s = self.snaps();
+                if let Some(d) = &ckpt {
+                    let td = std::time::Instant::now();
+                    let i = l1.len();
+                    for (m, sn) in s.iter_mut().enumerate() {
+                        write_raw(&d.join(format!("ckpt_{i}_{m}.f64")), &sn.va)?;
+                        stats.disk_bytes += sn.va.len() * 8;
+                        sn.va = Vec::new();
+                    }
+                    stats.on_disk += 1;
+                    stats.disk_io += td.elapsed().as_secs_f64();
+                }
+                l1.push(s);
             }
             self.interval(None)?;
             nint += 1;
         }
         stats.value += t0.elapsed().as_secs_f64();
-        stats.held = l1.len();
+        stats.held = if ckpt.is_some() { 0 } else { l1.len() };
         let s_first_cg = l1.first().map(|s| s[0].cg.clone()).unwrap_or_default();
         // the cotangents of BBPI0 of the interval after, for each polar grid
         let mut carry: Vec<Option<BoundaryBar>> = (1..ng).map(|_| None).collect();
-        for (sg, c) in l1.iter().enumerate().rev() {
+        for sg in (0..l1.len()).rev() {
             let t1s = std::time::Instant::now();
-            self.restore(c)?;
+            if let Some(d) = &ckpt {
+                let td = std::time::Instant::now();
+                for (m, sn) in l1[sg].iter_mut().enumerate() {
+                    let p = d.join(format!("ckpt_{sg}_{m}.f64"));
+                    sn.va = read_raw(&p, self.ms[m].nk * self.ms[m].np * self.ms[m].nth)?;
+                    std::fs::remove_file(&p)?;
+                }
+                stats.disk_io += td.elapsed().as_secs_f64();
+            }
+            self.restore(&l1[sg])?;
+            if ckpt.is_some() {
+                for sn in l1[sg].iter_mut() {
+                    sn.va = Vec::new();
+                }
+            }
             let mut recs = vec![];
             for _ in sg * k1..((sg + 1) * k1).min(nint) {
                 self.interval(Some(&mut recs))?;
             }
             let s0_end = self.ms[0].snapshot();
             let cg_end: Vec<Vec<f64>> = self.ms[1..].iter().map(|m| m.download_f64(m.cg_handle())).collect();
-            stats.held = stats.held.max(l1.len() + recs.len());
+            stats.held = stats.held.max(if ckpt.is_some() { recs.len() } else { l1.len() + recs.len() });
             stats.again += t1s.elapsed().as_secs_f64();
             for q in (0..recs.len()).rev() {
                 let t1 = recs[q].t1;
@@ -591,8 +728,9 @@ impl Model<f64> {
     /// `BJGAM` each in every grid (those of `dirs`), and `y` random
     /// cotangents of the spectra of every grid at the end and of `H_s` and
     /// `T_m02` of every grid at each full hour. The adjoint runs with
-    /// checkpoints every `k1` intervals.
-    pub fn coupled_adj_check(client: Client, conf: &Path, start: Option<Time>, cfg: Config, hours: f64, k1: usize, dirs: &[String]) -> Result<serde_json::Value> {
+    /// checkpoints every `k1` intervals, and the options `opts`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn coupled_adj_check(client: Client, conf: &Path, start: Option<Time>, cfg: Config, hours: f64, k1: usize, dirs: &[String], opts: &CplOpts) -> Result<serde_json::Value> {
         use crate::sources::{NPAR, P_BBETA, P_BT_N, P_SDBC2, P_SDSC2, P_SNLC1};
         let mut cfg = cfg;
         // the tangent buffers of the UQ scheme
@@ -601,6 +739,7 @@ impl Model<f64> {
         let ctx = cudarc::driver::CudaContext::new(0)?;
         let st0 = ctx.default_stream();
         let mut c = Coupled::build(client.clone(), conf, start, cfg, &st0)?;
+        c.apply_opts(opts)?;
         let cpl = CplCuda::new(c.ms[0].nk, c.ms[0].nth)?;
         let t0 = c.ms[0].time;
         c.stop = Time::from_secs(t0.secs() + (hours * 3600.0).round() as i64);
@@ -706,9 +845,10 @@ impl Model<f64> {
         }
         let abar: Vec<Vec<f64>> = abs.iter().map(|a| st.clone_dtoh(a)).collect::<Result<_, _>>()?;
         println!(
-            "adj-multi from {t0} to {}: {nint} sync intervals, checkpoints every {k1} intervals ({} held at most); tangent {:.1} s per direction, adjoint {t_adj:.1} s (value run {:.1}, segments again {:.1}, exchanges {:.2}; adjoint steps {})",
+            "adj-multi from {t0} to {}: {nint} sync intervals, checkpoints every {k1} intervals ({} held at most in host memory{}); tangent {:.1} s per direction, adjoint {t_adj:.1} s (value run {:.1}, segments again {:.1}, exchanges {:.2}; adjoint steps {})",
             c.stop,
             stats.held,
+            stats.disk_text(),
             t_tl / rhs.len().max(1) as f64,
             stats.value,
             stats.again,
@@ -738,6 +878,7 @@ impl Model<f64> {
             "t_tl": t_tl / rows.len().max(1) as f64, "t_adj": t_adj, "value": stats.value, "again": stats.again,
             "exchanges": stats.exchanges, "steps": stats.steps, "tight": bars.iter().map(|b| b.tight).collect::<Vec<_>>(),
             "free_min": bars.iter().map(|b| b.free_min).collect::<Vec<_>>(), "tape_cap": bars.iter().map(|b| b.tape_cap).collect::<Vec<_>>(),
+            "on_disk": stats.on_disk, "disk_bytes": stats.disk_bytes, "disk_io": stats.disk_io,
             "rows": rows,
         }))
     }
@@ -750,8 +891,10 @@ impl Model<f64> {
     /// the configuration), with checkpoints every `k1` intervals (default the
     /// square root of their number): `dJ/dln p` of `BETAMAX`, `SDSC2`,
     /// `NLPROP`, `BJGAM`, each the sum over the grids, and `dJ/dc_k` of
-    /// `BETAMAX(U)`.
-    pub fn coupled_adj_grad(client: Client, conf: &Path, start: Option<Time>, cfg: Config, hours: f64, k1: Option<usize>, seeds: &Path) -> Result<serde_json::Value> {
+    /// `BETAMAX(U)`. With [`CplOpts::value_out`], only the value run that
+    /// the adjoint takes back, writing the fields of the cost.
+    #[allow(clippy::too_many_arguments)]
+    pub fn coupled_adj_grad(client: Client, conf: &Path, start: Option<Time>, cfg: Config, hours: f64, k1: Option<usize>, seeds: &Path, opts: &CplOpts) -> Result<serde_json::Value> {
         use crate::sources::{NPAR, P_BBETA, P_BU_NK, P_SDBC2, P_SDSC2, P_SNLC1};
         let mut cfg = cfg;
         cfg.tangent = None;
@@ -759,9 +902,34 @@ impl Model<f64> {
         let ctx = cudarc::driver::CudaContext::new(0)?;
         let st0 = ctx.default_stream();
         let mut c = Coupled::build(client, conf, start, cfg, &st0)?;
-        let cpl = CplCuda::new(c.ms[0].nk, c.ms[0].nth)?;
+        c.apply_opts(opts)?;
         let t0 = c.ms[0].time;
         c.stop = Time::from_secs(t0.secs() + (hours * 3600.0).round() as i64);
+        if let Some(out) = &opts.value_out {
+            // the value run of the adjoint below (the boundary data of the
+            // start, then the intervals), with the outputs of each full hour
+            let dirs: Vec<PathBuf> = c.names.iter().map(|n| out.join(n)).collect();
+            for d in &dirs {
+                std::fs::create_dir_all(d)?;
+            }
+            c.push();
+            let t = std::time::Instant::now();
+            if t0.secs() % 3600 == 0 {
+                c.write_outputs(&dirs, t0)?;
+            }
+            let mut nint = 0;
+            while c.ms[0].time < c.stop {
+                let t1 = c.interval(None)?;
+                nint += 1;
+                if t1.secs() % 3600 == 0 {
+                    c.write_outputs(&dirs, t1)?;
+                }
+            }
+            let secs = t.elapsed().as_secs_f64();
+            println!("value run from {t0} to {}: {nint} sync intervals in {secs:.1} s, hourly H_s and T_m02 in {}", c.stop, out.display());
+            return Ok(serde_json::json!({"value_out": out.display().to_string(), "start": t0.to_string(), "stop": c.stop.to_string(), "intervals": nint, "secs": secs}));
+        }
+        let cpl = CplCuda::new(c.ms[0].nk, c.ms[0].nth)?;
         // about one interval per DTMAX and one more per hour
         let est = (hours * 3600.0 / 2520.0).ceil() as usize + hours.ceil() as usize;
         let k1 = k1.unwrap_or(((est as f64).sqrt().ceil() as usize).max(1));
@@ -777,9 +945,10 @@ impl Model<f64> {
         let (bars, stats, nint) = c.adjoint(&ks, &cpl, k1, &mut abs, &sd)?;
         let secs = t.elapsed().as_secs_f64();
         println!(
-            "adj-grad-multi from {t0} to {}: {nint} sync intervals, checkpoints every {k1} intervals ({} held at most), {secs:.0} s (value run {:.0}, segments again {:.0}, exchanges {:.1}; adjoint steps {})",
+            "adj-grad-multi from {t0} to {}: {nint} sync intervals, checkpoints every {k1} intervals ({} held at most in host memory{}), {secs:.0} s (value run {:.0}, segments again {:.0}, exchanges {:.1}; adjoint steps {})",
             c.stop,
             stats.held,
+            stats.disk_text(),
             stats.value,
             stats.again,
             stats.exchanges,
@@ -812,6 +981,9 @@ impl Model<f64> {
         out.insert("steps".into(), serde_json::json!(stats.steps));
         out.insert("tight".into(), serde_json::json!(bars.iter().map(|b| b.tight).collect::<Vec<_>>()));
         out.insert("free_min".into(), serde_json::json!(bars.iter().map(|b| b.free_min).collect::<Vec<_>>()));
+        out.insert("on_disk".into(), serde_json::json!(stats.on_disk));
+        out.insert("disk_bytes".into(), serde_json::json!(stats.disk_bytes));
+        out.insert("disk_io".into(), serde_json::json!(stats.disk_io));
         Ok(serde_json::Value::Object(out))
     }
 }

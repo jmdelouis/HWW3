@@ -51,6 +51,14 @@
 #        (IRIGLOB-7M, ARC-15KM, ANTARC-15KM) against their tangent from the
 #        same restarts over HOURS hours (default 1), checkpoints every KM
 #        intervals (default 1), directions DIRS (default spectrum,BETAMAX);
+#   cplgrad: hww3-prop adj-grad-multi, the gradient of a cost of the hourly
+#        H_s and T_m02 of the coupled IRI grids by the adjoint, from the same
+#        restarts over HOURS hours (default 1): the value run of the adjoint
+#        (--value-out) against multi --f64, to the bit; random derivatives of
+#        the cost (seeds, scripts/m4_cplgrad.py); dJ/dln BETAMAX of the
+#        adjoint against the tangent of multi (--tangent BETAMAX) applied to
+#        the seeds; and the adjoint again with the first level of
+#        checkpoints on disk (--ckpt-dir), the gradient to the bit;
 #   ncu: Nsight Compute on the adjoint kernel of the source terms;
 #   occsrc: the occupancy of the value kernels of the source terms in
 #        double precision, the CubeCL kernel of the model and the CUDA C
@@ -239,6 +247,40 @@ PY
       echo "== the adjoint of the coupled IRI grids against their tangent (f64)"
       peak multi $B/hww3-prop adj-multi $O/conf.json --hours ${HOURS:-1} --k1 ${KM:-1} --only ${DIRS:-spectrum,BETAMAX}
       rm -f $O/*.params
+      ;;
+    cplgrad)
+      A=$S/struct/agent_uq
+      NM=$S/struct/iri/work/namelists_IRIGLOB-7M.nml
+      RST=$A/runs/mchain_4715277/rst_06
+      PY=$S/pyenv/bin/python
+      HC=${HOURS:-1}
+      echo '{"grids": [' > $O/conf.json
+      sep=""
+      for g in IRIGLOB-7M ARC-15KM ANTARC-15KM; do
+        $B/hww3-src build-params $A/grids/${g}_uq $NM $O/$g.params > /dev/null || exit 1
+        F="\"wind\": \"$A/forcing/wind_$g.ww3\", \"current\": \"$A/forcing/current_$g.ww3\""
+        [ -f $A/forcing/ice_$g.ww3 ] && F="$F, \"ice\": \"$A/forcing/ice_$g.ww3\""
+        echo "$sep{\"name\": \"$g\", \"dir\": \"$A/grids/${g}_uq\", \"restart\": \"$RST/restart_$g.ww3\", $F, \"sources\": \"$O/$g.params\", \"ice_ref\": \"$NM\"}" >> $O/conf.json
+        sep=","
+      done
+      echo "], \"restart_struct\": true, \"scrip\": [\"$A/scrip/002_001\", \"$A/scrip/003_001\"]}" >> $O/conf.json
+      echo "== the gradient of the coupled IRI grids by the adjoint against the tangent of multi (f64, $HC h)"
+      $B/hww3-prop multi $O/conf.json --f64 --out64 --hours $HC --out $O/mval 2>&1 | grep -E "sync intervals|rror"
+      peak cplval $B/hww3-prop adj-grad-multi $O/conf.json --hours $HC --value-out $O/aval 2>&1 | grep -E "value run|rror|GPU memory"
+      echo "-- the value run of the adjoint against multi"
+      $PY scripts/m4_cplgrad.py same $O/conf.json $O/mval $O/aval
+      $PY scripts/m4_cplgrad.py seeds $O/conf.json $O/aval $O/seeds
+      $B/hww3-prop multi $O/conf.json --f64 --out64 --hours $HC --tangent BETAMAX --out $O/mtl 2>&1 | grep -E "sync intervals|rror"
+      peak cplgrad $B/hww3-prop adj-grad-multi $O/conf.json --hours $HC --seeds $O/seeds --k1 1 > $O/adj.txt 2>&1
+      grep -v '^{' $O/adj.txt | grep -vE "^restart |^sources:|^tangent: rel|^ice and refl|^UQ scheme"
+      echo "-- dJ/dln BETAMAX of the adjoint against the tangent"
+      $PY scripts/m4_cplgrad.py dot $O/conf.json $O/seeds $O/mtl $O/adj.txt BETAMAX
+      peak cplckpt $B/hww3-prop adj-grad-multi $O/conf.json --hours $HC --seeds $O/seeds --k1 1 --ckpt-dir $O/ckpt > $O/adjd.txt 2>&1
+      grep -E "adj-grad-multi from|rror" $O/adjd.txt
+      echo "-- the gradient with the checkpoints on disk against the one in host memory"
+      $PY scripts/m4_cplgrad.py samegrad $O/adj.txt $O/adjd.txt
+      # the large outputs (the seeds and the logs stay)
+      rm -rf "${O:?}/ckpt" "${O:?}/mval" "${O:?}/aval" "${O:?}/mtl"
       ;;
     prop)
       FORCE="--current $D/current.ww3 --level $D/level.ww3 --ice $D/ice.ww3 --nest $D/nest.ww3 --wind $D/wind.ww3 --sources $P"

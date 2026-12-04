@@ -78,6 +78,8 @@ mod adjm;
 /// Milestone M4: the adjoint of the grids of `ww3_multi` coupled on one GPU.
 #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
 mod adjc;
+#[cfg(all(feature = "cubecl", feature = "cuda-c"))]
+pub use adjc::CplOpts;
 
 /// Output value where a field is undefined (WW3 `UNDEF`).
 pub const UNDEF: f32 = -999.9;

@@ -140,7 +140,7 @@
 //!     the others (four buffers of spectra, as IRIGLOB-7M needs in double
 //!     precision), --roomy keeps those before the parts of the step; by
 //!     default the tight plan is taken when the other does not fit.
-//! hww3-prop adj-multi CONFIG.json [options of multi] [--hours H] [--k1 K] [--only spectrum,BETAMAX,SDSC2,NLPROP,BJGAM]   (feature cuda-c)
+//! hww3-prop adj-multi CONFIG.json [options of multi] [--hours H] [--k1 K] [--only spectrum,BETAMAX,SDSC2,NLPROP,BJGAM] [--icef-in DIR] [--ckpt-dir DIR]   (feature cuda-c)
 //!     Milestone M4: the dot-product tests of the adjoint of the grids of
 //!     multi coupled on one GPU over H hours (default 1) in double
 //!     precision, against the tangent of the same run: x a random change of
@@ -151,7 +151,7 @@
 //!     grid, the feedback, the steps of the polar grids with their boundary
 //!     data, the boundary data, the step of the regular grid) with
 //!     checkpoints every K intervals (default 2).
-//! hww3-prop adj-grad-multi CONFIG.json [options of multi] --hours H --seeds DIR [--k1 K]   (feature cuda-c)
+//! hww3-prop adj-grad-multi CONFIG.json [options of multi] --hours H (--seeds DIR | --value-out DIR) [--k1 K] [--icef-in DIR] [--ckpt-dir DIR]   (feature cuda-c)
 //!     Milestone M4: the gradient of a cost of the hourly H_s and T_m02 of
 //!     the coupled grids over H hours by the adjoint, from the derivatives of
 //!     the cost with respect to those fields of each grid (hsb_,
@@ -212,7 +212,7 @@ fn parse() -> Result<Args> {
         "--restart", "--current", "--level", "--ice", "--nest", "--hours", "--out", "--block", "--itstep0", "--start", "--ref", "--nodes",
         "--dump", "--wind", "--sources", "--units", "--scale-par", "--wind-factor", "--tangent", "--init-factor", "--betamax",
         "--stop", "--restart-out", "--ice-ref", "--betau", "--betau-grid", "--probe", "--probe-check", "--tl-nlcut", "--ik", "--reps", "--only", "--steps", "--k1", "--seeds",
-        "--h", "--wcor", "--icef-in", "--out-from", "--out-every",
+        "--h", "--wcor", "--icef-in", "--out-from", "--out-every", "--ckpt-dir", "--value-out",
     ];
     let mut i = 2;
     while i < a.len() {
@@ -1640,14 +1640,24 @@ fn adj_multi(a: &Args) -> Result<()> {
     cfg.flck = !a.flags.contains("--no-ck");
     let hours: f64 = a.opts.get("--hours").map(|s| s.parse()).transpose()?.unwrap_or(1.0);
     let k1: Option<usize> = a.opts.get("--k1").map(|s| s.parse()).transpose()?;
+    let opts = hww3_wave::model::CplOpts {
+        icef_in: a.opts.get("--icef-in").map(PathBuf::from),
+        ckpt_dir: a.opts.get("--ckpt-dir").map(PathBuf::from),
+        value_out: a.opts.get("--value-out").map(PathBuf::from),
+    };
     let device = Device::cuda(0);
     let client = hww3_wave::burn_ext::client(&device)?;
     let rep = if a.cmd == "adj-multi" {
+        anyhow::ensure!(opts.value_out.is_none(), "--value-out is an option of adj-grad-multi");
         let dirs: Vec<String> = a.opts.get("--only").map(|s| s.split(',').map(String::from).collect()).unwrap_or_else(|| ["spectrum", "BETAMAX", "SDSC2", "NLPROP", "BJGAM"].map(String::from).to_vec());
-        Model::<f64>::coupled_adj_check(client, &a.grid, start, cfg, hours, k1.unwrap_or(2), &dirs)?
+        Model::<f64>::coupled_adj_check(client, &a.grid, start, cfg, hours, k1.unwrap_or(2), &dirs, &opts)?
     } else {
-        let seeds = PathBuf::from(a.opts.get("--seeds").ok_or_else(|| anyhow::anyhow!("adj-grad-multi needs --seeds DIR"))?);
-        Model::<f64>::coupled_adj_grad(client, &a.grid, start, cfg, hours, k1, &seeds)?
+        let seeds = match (a.opts.get("--seeds"), &opts.value_out) {
+            (Some(s), _) => PathBuf::from(s),
+            (None, Some(_)) => PathBuf::new(),
+            (None, None) => bail!("adj-grad-multi needs --seeds DIR (or --value-out DIR)"),
+        };
+        Model::<f64>::coupled_adj_grad(client, &a.grid, start, cfg, hours, k1, &seeds, &opts)?
     };
     println!("{}", serde_json::to_string(&rep)?);
     Ok(())
