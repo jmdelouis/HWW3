@@ -41,7 +41,7 @@ echo "], \"restart_struct\": true, \"scrip\": [\"$A/scrip/002_001\", \"$A/scrip/
 nvidia-smi --query-gpu=name,clocks.max.sm --format=csv,noheader
 # compare the outputs of run $1 with the reference directory $2
 cmp_out() {
-  python3 - "$1" "$2" <<'P'
+  $S/pyenv/bin/python - "$1" "$2" <<'P'
 import sys, os, numpy as np
 a, b = sys.argv[1:3]
 for g in sorted(d for d in os.listdir(b) if os.path.isdir(os.path.join(b, d))):
