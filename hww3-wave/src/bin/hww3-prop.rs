@@ -1463,16 +1463,25 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
     let t_run = Instant::now();
     let (mut t_ex, mut t_out, mut t_grid) = (0f64, 0f64, vec![0f64; ms.len()]);
     let mut intervals = 0;
+    // the device is synchronised after each grid and exchange only with
+    // --profile (for the times of the grids); otherwise the host prepares
+    // the forcing of the next grid while the kernels of the previous one run
+    // (all grids share one device stream, so the order is kept)
+    let sync = |m: &Model<F>| {
+        if profile {
+            m.sync();
+        }
+    };
     while ms[0].time < stop {
         let t = Instant::now();
         ms[0].step_end = Some(stop);
         ms[0].step()?;
-        ms[0].sync();
+        sync(&ms[0]);
         t_grid[0] += t.elapsed().as_secs_f64();
         let t1 = ms[0].time;
         let t = Instant::now();
         push(&mut ms);
-        ms[0].sync();
+        sync(&ms[0]);
         t_ex += t.elapsed().as_secs_f64();
         for j in 1..ms.len() {
             let t = Instant::now();
@@ -1480,13 +1489,13 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
                 ms[j].step_end = Some(t1);
                 ms[j].step()?;
             }
-            ms[j].sync();
+            sync(&ms[j]);
             t_grid[j] += t.elapsed().as_secs_f64();
             anyhow::ensure!(ms[j].time == t1, "{} at {} after the sync time {t1}", grids[j].0.name, ms[j].time);
         }
         let t = Instant::now();
         feed(&mut ms);
-        ms[0].sync();
+        sync(&ms[0]);
         t_ex += t.elapsed().as_secs_f64();
         intervals += 1;
         if t1.secs() % 3600 == 0 || t1 == stop {
@@ -1501,14 +1510,26 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
             t_out += t.elapsed().as_secs_f64();
         }
     }
+    ms[0].sync();
     let wall = t_run.elapsed().as_secs_f64();
     let day = (stop.secs() - t_start.secs()) as f64 / 86400.0;
-    println!(
-        "{intervals} sync intervals in {wall:.1} s: {:.1} s per model day; {}; exchanges {:.2} s",
-        wall / day,
-        grids.iter().zip(&t_grid).map(|((g, _), t)| format!("{} {:.1} s", g.name, t)).collect::<Vec<_>>().join(", "),
-        t_ex
-    );
+    if profile {
+        println!(
+            "{intervals} sync intervals in {wall:.1} s: {:.1} s per model day; {}; exchanges {:.2} s",
+            wall / day,
+            grids.iter().zip(&t_grid).map(|((g, _), t)| format!("{} {:.1} s", g.name, t)).collect::<Vec<_>>().join(", "),
+            t_ex
+        );
+    } else {
+        // without --profile the times of the grids are host times (the
+        // kernels run asynchronously): the host part of the forcing and the
+        // waits for the device instead
+        println!(
+            "{intervals} sync intervals in {wall:.1} s: {:.1} s per model day; host forcing (wait for the device) {}",
+            wall / day,
+            grids.iter().zip(&ms).map(|((g, _), m)| format!("{} {:.1} s ({:.1} s)", g.name, m.timers.host_prepare, m.timers.host_wait)).collect::<Vec<_>>().join(", ")
+        );
+    }
     if profile {
         println!("hourly outputs {t_out:.1} s");
         for (m, (g, _)) in ms.iter().zip(&grids) {

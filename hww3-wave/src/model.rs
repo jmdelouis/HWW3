@@ -265,6 +265,15 @@ pub struct Timers {
     pub substep_sum: [f64; 5],
     /// Largest number of sub-steps of a node in a step.
     pub substep_max: f64,
+    /// Wall time on the host in [`Model::prepare`] (the forcing and the
+    /// sub-cycling count, kernel launches included) outside the wait for
+    /// the device, measured without synchronisation: with the UQ scheme the
+    /// part before the wait overlaps the kernels still queued.
+    pub host_prepare: f64,
+    /// Wall time of [`Model::prepare`] spent waiting for the device (the
+    /// read of the currents of the step for the sub-steps of `W3XYP3`,
+    /// which waits for the kernels queued before it).
+    pub host_wait: f64,
 }
 
 /// Lower bounds of the wind classes of [`Timers::substep_nodes`] (m/s).
@@ -2459,6 +2468,8 @@ impl<F: Real> Model<F> {
     /// First part of a global step of `W3WAVE`: time, forcing, boundary,
     /// ice, levels and the sub-cycling count. Returns `(NTLOC, ITLOCH, FACTH, FACK)`.
     pub fn prepare(&mut self) -> Result<(usize, usize, f32, f32)> {
+        let h0 = std::time::Instant::now();
+        let w0 = self.timers.host_wait;
         let mut t = std::time::Instant::now();
         let t_start = self.time;
         // ww3_shel reads fields at the start of each W3WAVE call; calls start
@@ -2489,6 +2500,7 @@ impl<F: Real> Model<F> {
         let day0 = Time(self.time.0, 0).secs();
         let istep = ((self.time.secs() - day0) as f64 / dtg as f64).round() as i64;
         let itloch = ((ntloc as i64 + 1 - istep.rem_euclid(2)) / 2) as usize;
+        self.timers.host_prepare += h0.elapsed().as_secs_f64() - (self.timers.host_wait - w0);
         Ok((ntloc, itloch, facth, fack))
     }
 
@@ -2629,7 +2641,9 @@ impl<F: Real> Model<F> {
     /// The sub-steps of `W3XYP3` for the step (`NTLOC` from the deep-water
     /// group velocities and the extreme currents of the step).
     fn uq_substeps(&mut self) {
+        let tw = std::time::Instant::now();
         let cur = if self.cur.is_some() { Some((self.download_f64(&self.d_cx), self.download_f64(&self.d_cy))) } else { None };
+        self.timers.host_wait += tw.elapsed().as_secs_f64();
         let dtg = self.cfg.dtg as f64;
         let u = self.uq.as_mut().expect("UQ scheme");
         u.set_step(&self.client, dtg, cur.as_ref().map(|(x, y)| (x.as_slice(), y.as_slice())));
