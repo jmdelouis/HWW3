@@ -3240,20 +3240,29 @@ component, with the same numbers of sub-steps. The option
 per frequency and step. The option \texttt{--dia-unit-dn} keeps the
 diagonal of the DIA in each unit instead of shared memory, which halves the
 shared memory per cube in double precision and lets two cubes share a
-multiprocessor. Over the same two hours with the per-unit diagonal, the
-coupled run takes \SI{735}{s} per model day in single precision and
-\SI{632}{s} with \texttt{--uq-weights}, against 985\,s for WW3, and
-\SI{1155}{s} and \SI{1046}{s} in double precision, against 1831\,s before.
-Every option gives the same fields to the bit as the run without it, and
+multiprocessor. Over the same two hours, the coupled run by default takes
+\SI{642}{s} per model day in single precision, with the same fields to the
+bit as before, and \SI{538}{s} with \texttt{--uq-weights}, against 985\,s
+for WW3. In double precision it takes \SI{1684}{s} by default and
+\SI{1049}{s} with both options, against 1831\,s before; the per-unit
+diagonal helps double precision only and slows single precision down
+(\SI{737}{s}). Synchronising the device only when profiling lets the host
+prepare the forcing of the next grid while the kernels run (commit
+\texttt{b5a5872}), 1\,\% faster with the same results: the host part of the
+forcing is now 0.1 to \SI{0.4}{s} per grid over two hours, and the run is
+bound by the GPU. Every option except the per-unit diagonal gives the same
+fields to the bit as the run without it, and
 the coupled tangent with \texttt{--uq-weights} is the same as without it
 and 8\,\% faster. The per-unit diagonal changes the compiler's rounding of
 the source kernel: on grid v5 $K=4$ (32 frequencies) it differs from the
 shared-memory version by up to $1.7\times10^{-15}$ in double precision and
 \SI{5.9e-4}{m} of $H_s$ in single precision, while the IRI grids are
 identical to the bit in double precision. It is therefore an option, off by
-default, and the default path stays that of the shared-memory diagonal; the
-timing of that default and the GPU check of the option as committed wait
-for the end of the GPU freeze.
+default; the default path is again identical to the bit to that of the
+previous build (job 5447131). A run cut in two by \texttt{--restart-out}
+and \texttt{--icef-in}, which saves the IS2 floe diameter that WW3's
+restarts do not hold, gives the same fields to the bit as one run, ready
+for a comparison over four months with the IRI run of WW3.
 \end{itemize}
 
 
