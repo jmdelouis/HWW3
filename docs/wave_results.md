@@ -2760,8 +2760,41 @@ per launch.
 The CUDA API gives 72–80 B of local memory per thread for `srce_fwd` and
 600–608 B for `srce_adj`. The spectra of the two value kernels agree to
 4.2e-15 and 5.4e-15 of each node's largest value. The CUDA C kernel is 6 %
-faster on grid v5 and 12 % faster on the IRI settings. Its speed on the
-coupled IRI run is not measured yet.
+faster on grid v5 and 12 % faster on the IRI settings.
+
+On the coupled IRI run (job 5655743: two hours from the 06h restarts of
+the GPU chain, compared with the default run of each precision) it gains
+much more. In double precision:
+
+| Run | s per model day |
+|---|---|
+| default | 1,676 |
+| `--srce-cuda` | 1,068 (−36 %) |
+| `--dia-unit-dn --uq-weights` | 1,057 |
+| all three | 958 (−43 %) |
+
+On the full IRI grids, the CubeCL kernel needs 85.0 kB of shared memory per
+node in double precision, so it runs one node per multiprocessor (two with
+`--dia-unit-dn`). The CUDA C kernel needs 49,248 B and runs three.
+
+The hourly H_s with `--srce-cuda` stays within 3.0e-9 m of the default run
+(ARC-15KM identical to the bit, 3 of 6 files of IRIGLOB-7M and 5 of 6 of
+ANTARC-15KM identical). The option acts in double precision only: the
+single precision runs equal the default (636 s per model day).
+
+With `--srce-cuda` the host wait of the forcing drops from 25, 75 and 25 s
+to 0.1 to 0.3 s per grid. The wait itself has not gone; it has moved into
+the source step:
+- that wait is the time the host blocks in `Model::uq_substeps`, where it
+  reads back the currents of the step for the sub-steps of `W3XYP3`, until
+  the kernels queued by the previous step have run;
+- the CUDA C kernel synchronises the device in the source step: it takes
+  the buffers of CubeCL once their kernels are done, and gives them back
+  once its own stream is done;
+- so the host has already waited there when it reaches the read-back, and
+  the device is idle.
+
+The time saved is that of the faster source kernel.
 
 The GPU time from 23 November 07:27 is 64.83 GPU-hours for all the `hww3`
 jobs, of which 8.56 for the adjoint jobs of this chapter. The jobs of this

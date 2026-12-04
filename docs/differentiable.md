@@ -1386,7 +1386,7 @@ GPU-hours on one A100, measured on the coupled grids:
 | Run | GPU-hours per model day |
 |---|---|
 | value, single precision | 0.18 |
-| value, double precision | 0.47 (0.29 with `--dia-unit-dn --uq-weights`) |
+| value, double precision | 0.47 (0.27 with `--srce-cuda --dia-unit-dn --uq-weights`, job 5655743) |
 | tangent, double precision, one direction | 0.8 to 1.0 |
 | gradient by the adjoint, double precision, every parameter at once | 3.2 |
 
@@ -1397,7 +1397,10 @@ calibration over 1,000. The plan samples the month instead:
 - windows of 36 h start from them: 12 h without observations, then 24 h
   of cost;
 - every cost, tangent and adjoint run is in double precision from the same
-  restarts, so the gradient is that of the cost evaluated.
+  restarts, so the gradient is that of the cost evaluated;
+- the value runs and the adjoint take `--srce-cuda`, whose value kernel is
+  the one the adjoint of the source terms replays, and which is 36 %
+  faster on the coupled run.
 
 Two ways compare:
 - Gauss–Newton on the tangents, as on grid v5. With four parameters a

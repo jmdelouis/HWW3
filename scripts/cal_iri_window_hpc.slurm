@@ -28,6 +28,11 @@
 #     removed at the end) every K1 intervals (default 6): dJ/dln p of
 #     BETAMAX, SDSC2, NLPROP, BJGAM (grad.json), and the check against the
 #     tangents of the same TAG where they were run (cal_iri.py check).
+# EXTRA: options of multi for every run of the window, the same in all of
+# them, e.g. EXTRA="--srce-cuda --dia-unit-dn --uq-weights" (958 s per model
+# day against 1,676 for the value run in double precision, job 5655743;
+# --srce-cuda acts on the value runs and the value runs of the adjoint, whose
+# source adjoint replays that same CUDA C value kernel).
 # Memory: value and tangent runs within 96 GB of host memory; the adjoint
 # of a window of 36 h about 180 GB of host memory with K1 = 6 and 260 GB of
 # disk (sbatch --mem=200G).
