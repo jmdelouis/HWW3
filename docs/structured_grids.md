@@ -360,23 +360,44 @@ Three changes followed:
 
   Hence an option.
 
-`scripts/iri_speed_gpu_hpc.slurm` (job 5353445, the diagonal kept by the
-units in all runs, as it then was by default) gave, in s per model day:
+`scripts/iri_speed_gpu_hpc.slurm` (job 5447132, commit 1c2b3a7) gave, in
+s per model day:
 
 | run | single | double |
 |---|---|---|
-| default | 735 | 1,155 |
-| `--uq-weights` | 632 | 1,046 |
-| `--units 64` | 666 | 1,306 |
-| `--units 256` | 1,000 | 1,499 |
+| default | 642 | 1,684 |
+| `--uq-weights` | 538 | 1,572 |
+| `--dia-unit-dn` | 737 | 1,159 |
+| `--dia-unit-dn --uq-weights` | 637 | 1,049 |
+| `--units 64` | 712 | 2,050 |
 
-The runs in double precision were identical to the bit with the reference
-job 5273209, and each option to the default of its precision. The coupled
-tangent (`scripts/multi_tl_gpu_hpc.slurm`, `H=1e-6`) gave the same
-statistics with and without `--uq-weights` (jobs 5353447 and 5353448).
+- **Bit identity.**
+  - Each default run is identical to the bit with the reference job
+    5273209.
+  - So are `--uq-weights` and `--units 64`.
+  - `--dia-unit-dn` changes H_s by at most 1.0e-3 m in single precision
+    (median 0) and not at all in double precision.
+- **Which options to use.** In single precision the per-unit diagonal is
+  slower, so the fastest run is `--uq-weights` alone, against 985 s for
+  WW3. In double precision the fastest run is `--dia-unit-dn
+  --uq-weights`.
+- **Default path.** On grid v5 K=4 the default path is identical to the bit
+  with main (job 5447131).
+- **Tangent.** The coupled tangent (`scripts/multi_tl_gpu_hpc.slurm`,
+  `H=1e-6`) gave the same statistics with and without `--uq-weights`
+  (jobs 5353447 and 5353448).
 
-The default path without `--dia-unit-dn` (the shared-memory diagonal) has
-not yet been timed with the other two changes.
+Without `--profile`, `hww3-prop multi` no longer synchronises the device
+after each grid, so the host prepares the forcing of a grid while the
+kernels of the previous one run. The host part of the forcing is now
+0.1 to 0.4 s per grid over the 2 h, against waits for the device of 9 to
+29 s, and the run is 1 % faster (job 5447393, the same results to the
+bit). The forcing no longer limits the coupled run.
+
+A run cut into parts by `--restart-out` and continued with `--icef-in`
+gives the same H_s and T_m02 to the bit as one run (06h to 08h, job
+5447393). Without `--icef-in`, the floe diameters of IS2 start again
+from 1000 m and H_s differs by up to 0.14 m on the polar grids.
 
 ### The long comparison with WW3 (prepared, not run)
 
