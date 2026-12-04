@@ -187,10 +187,12 @@ impl<F: Real> Model<F> {
     /// `adj-step --boundary`): the boundary points of a structured grid
     /// (`MAPSTA = 2`) get `BBPI0 / CG` at the time of the model and
     /// `BBPIN / CG` two hours later, the spectra of the model at those points
-    /// over their group velocity times random factors in [0.5, 1.5], and
-    /// random tangents relative to them. Returns the number of boundary
-    /// points.
-    pub fn uq_boundary_test_data(&mut self) -> Result<usize> {
+    /// (the mean spectrum of the sea points at those where it is zero, as in
+    /// a grid run alone, which gets no boundary data) over their group
+    /// velocity times random factors in [0.5, 1.5], and random tangents
+    /// relative to them. Returns the number of boundary points and the
+    /// number of them whose spectra were zero.
+    pub fn uq_boundary_test_data(&mut self) -> Result<(usize, usize)> {
         if self.uq.is_none() {
             bail!("boundary data that depend on the state need the UQ scheme of a structured grid");
         }
@@ -204,6 +206,19 @@ impl<F: Real> Model<F> {
         let cg = self.download_f64(&self.d_cg);
         let mut rng = Lcg(2028);
         let bnode = self.bnode.clone();
+        // the spectrum of a boundary point, or the mean spectrum of the sea
+        // points where it is zero (a grid run alone gets no boundary data,
+        // and its boundary points may hold none)
+        let mut mean = vec![0.0; nspec];
+        for ik in 0..nk {
+            for i in 0..np {
+                for th in 0..nth {
+                    mean[ik * nth + th] += va[(ik * np + i) * nth + th] / np as f64;
+                }
+            }
+        }
+        let empty: Vec<bool> = bnode.iter().map(|&i| (0..nspec).all(|isp| va[((isp / nth) * np + i as usize) * nth + isp % nth] == 0.0)).collect();
+        let nempty = empty.iter().filter(|&&e| e).count();
         let data = |rng: &mut Lcg| -> (Vec<f64>, Vec<f64>) {
             let r = rng.vec(nb * nspec, 0.5, 1.5);
             let v: Vec<f64> = (0..nb * nspec)
@@ -211,7 +226,8 @@ impl<F: Real> Model<F> {
                     let (b, isp) = (o / nspec, o % nspec);
                     let (ik, th) = (isp / nth, isp % nth);
                     let i = bnode[b] as usize;
-                    va[(ik * np + i) * nth + th] / cg[(ik + 1) * np + i] * r[o]
+                    let e = if empty[b] { mean[isp] } else { va[(ik * np + i) * nth + th] };
+                    e / cg[(ik + 1) * np + i] * r[o]
                 })
                 .collect();
             let d = rng.vec(nb * nspec, -1.0, 1.0).iter().zip(&v).map(|(a, b)| a * b).collect();
@@ -223,7 +239,7 @@ impl<F: Real> Model<F> {
             let (hv, hd) = (self.upd(&v), self.upd(&d));
             self.uq_push_boundary(hv, Some(hd), tt);
         }
-        Ok(nb)
+        Ok((nb, nempty))
     }
 
     /// Milestone M4 (`hww3-prop adj-prop`): the dot-product tests of the CUDA
@@ -543,6 +559,13 @@ pub struct StepBar {
     /// The steps taken back with the tight plan of the memory
     /// ([`StepAdj::tight`]).
     pub tight: usize,
+    /// The least free memory of the device seen in the adjoint steps
+    /// (bytes; `usize::MAX`: none seen yet).
+    pub free_min: usize,
+    /// The smallest bound of the tape of a batch of the adjoint of the
+    /// source terms taken ([`crate::cuda_adj::AdjInfo::tape_cap`], bytes;
+    /// `usize::MAX`: none yet).
+    pub tape_cap: usize,
 }
 
 /// The names of the parts of [`StepBar::parts`]: the restore of the
@@ -555,7 +578,31 @@ pub const STEP_PARTS: [&str; 8] = ["restore", "forcing", "propagation", "sources
 impl StepBar {
     /// No cotangent and no time yet.
     pub fn new() -> StepBar {
-        StepBar { par: vec![0.0; crate::cuda_adj::NPB], secs: [0.0; 3], secs_runs: [0.0; 3], icef: vec![], parts: [0.0; 8], wait: 0.0, srce: [0.0; 5], bb: None, tight: 0 }
+        StepBar {
+            par: vec![0.0; crate::cuda_adj::NPB],
+            secs: [0.0; 3],
+            secs_runs: [0.0; 3],
+            icef: vec![],
+            parts: [0.0; 8],
+            wait: 0.0,
+            srce: [0.0; 5],
+            bb: None,
+            tight: 0,
+            free_min: usize::MAX,
+            tape_cap: usize::MAX,
+        }
+    }
+
+    /// Note the free memory of the device now.
+    pub fn note_free(&mut self) {
+        self.free_min = self.free_min.min(crate::cuda_adj::free_mem());
+    }
+
+    /// The least free memory of the device and the smallest tape bound, as
+    /// text.
+    pub fn mem_text(&self) -> String {
+        let gb = |b: usize| if b == usize::MAX { "-".to_string() } else { format!("{:.2} GB", b as f64 / 1e9) };
+        format!("least free memory of the device {}, tape of a batch of the source terms at most {}", gb(self.free_min), gb(self.tape_cap))
     }
 
     /// The parts of the adjoint steps as text.
@@ -563,8 +610,14 @@ impl StepBar {
         let p = STEP_PARTS.iter().zip(&self.parts).map(|(n, t)| format!("{n} {t:.1}")).collect::<Vec<_>>().join(", ");
         let s = &self.srce;
         format!(
-            "{p} s (source adjoint: value passes {:.1} s, adjoint kernel {:.1} s, {} batches, {} run again, {} steps counted); {} steps in the tight plan of the memory",
-            s[0], s[1], s[2], s[3], s[4], self.tight
+            "{p} s (source adjoint: value passes {:.1} s, adjoint kernel {:.1} s, {} batches, {} run again, {} steps counted); {} steps in the tight plan of the memory; {}",
+            s[0],
+            s[1],
+            s[2],
+            s[3],
+            s[4],
+            self.tight,
+            self.mem_text()
         )
     }
 }
@@ -1030,16 +1083,19 @@ impl<F: Real> Model<F> {
         // the plan of the memory: the spectra kept before one W3KTP3 call in
         // `s_k` of each chain and before the geographic part (roomy), or
         // only those at the start of the step, the others recomputed (tight:
-        // four buffers of spectra, the model's, the cotangent and two more),
-        // when the roomy plan does not fit in the free memory of the device
+        // four buffers of spectra, the model's, the cotangent and two more,
+        // one of them the buffer of the value passes of the adjoint of the
+        // source terms), when the roomy plan (with that buffer, the tape and
+        // the scratch of that adjoint) does not fit in the free memory of
+        // the device
         let s_k = ((ntloc as f64).sqrt().ceil() as usize).max(1);
         let ice_on = k.ice.is_some() && self.src.is_some();
         let tight = match k.tight {
             Some(t) => t,
             None => {
-                let nbuf = itloch.div_ceil(s_k) + (ntloc - itloch).div_ceil(s_k) + 2 + seed.is_some() as usize + ice_on as usize + (s_k > 1) as usize;
+                let nbuf = itloch.div_ceil(s_k) + (ntloc - itloch).div_ceil(s_k) + 3 + seed.is_some() as usize + ice_on as usize + (s_k > 1) as usize;
                 let (free, _) = cudarc::driver::result::mem_get_info()?;
-                free < nbuf * n * 8 + k.tape_max + (1 << 30)
+                free < nbuf * n * 8 + 2 * k.tape_max + (1 << 30)
             }
         };
         bar.tight += tight as usize;
@@ -1054,6 +1110,7 @@ impl<F: Real> Model<F> {
                 self.ktp3(facth, fack);
             }
             let d_g = self.copy_va(&st)?;
+            bar.note_free();
             if self.cfg.flcx {
                 for ik in 0..nk {
                     self.geographic(ik);
@@ -1178,6 +1235,7 @@ impl<F: Real> Model<F> {
                     raw_ptr(&d_udb, &st),
                     raw_ptr(&d_pb, &st),
                     None,
+                    None,
                     self.cfg.dtg as f64,
                     np,
                     k.tape_max,
@@ -1188,6 +1246,8 @@ impl<F: Real> Model<F> {
                 bar.srce[2] += info.batches as f64;
                 bar.srce[3] += info.reruns as f64;
                 bar.srce[4] += info.counted as u32 as f64;
+                bar.free_min = bar.free_min.min(info.free_min);
+                bar.tape_cap = bar.tape_cap.min(info.tape_cap);
                 let pb = st.clone_dtoh(&d_pb)?;
                 for i in 0..np {
                     for j in 0..NPB {
@@ -1250,7 +1310,8 @@ impl<F: Real> Model<F> {
                 psic: self.dptr(&self.d_psic),
                 nflag: self.dptr(&self.d_nflag),
             };
-            let mut x = st.alloc_zeros::<f64>(n)?;
+            let x = st.alloc_zeros::<f64>(n)?;
+            bar.note_free();
             // with the ice step and the reflection: ICEF at the start of the
             // step, and in x the spectra after the source terms (the value
             // pass of their adjoint), before that step
@@ -1345,8 +1406,9 @@ impl<F: Real> Model<F> {
                 self.propagate(ntloc, itloch, facth, fack);
                 self.sync();
             }
-            // the source terms: the cotangent before them into x, which then
-            // becomes ab
+            // the source terms: the cotangent before them in place in ab
+            // (each node's block reads its cotangent before writing it), x
+            // the buffer of the value passes
             let d_ub = st.alloc_zeros::<f64>(np)?;
             let d_udb = st.alloc_zeros::<f64>(np)?;
             let d_pb = st.alloc_zeros::<f64>(np * NPB)?;
@@ -1356,11 +1418,12 @@ impl<F: Real> Model<F> {
                     &d,
                     pva,
                     raw_ptr(ab, &st),
-                    raw_ptr(&x, &st),
+                    raw_ptr(ab, &st),
                     raw_ptr(&d_ub, &st),
                     raw_ptr(&d_udb, &st),
                     raw_ptr(&d_pb, &st),
                     None,
+                    Some(raw_ptr(&x, &st)),
                     self.cfg.dtg as f64,
                     np,
                     k.tape_max,
@@ -1371,6 +1434,8 @@ impl<F: Real> Model<F> {
                 bar.srce[2] += info.batches as f64;
                 bar.srce[3] += info.reruns as f64;
                 bar.srce[4] += info.counted as u32 as f64;
+                bar.free_min = bar.free_min.min(info.free_min);
+                bar.tape_cap = bar.tape_cap.min(info.tape_cap);
                 let pb = st.clone_dtoh(&d_pb)?;
                 for i in 0..np {
                     for j in 0..NPB {
@@ -1378,7 +1443,6 @@ impl<F: Real> Model<F> {
                     }
                 }
                 st.synchronize()?;
-                std::mem::swap(ab, &mut x);
             }
             drop((d_ub, d_udb, d_pb));
             st.synchronize()?;
@@ -1417,6 +1481,7 @@ impl<F: Real> Model<F> {
                 self.ktp3(facth, fack);
             }
             self.sync();
+            bar.note_free();
             if self.cfg.flcx {
                 for ik in (0..nk).rev() {
                     self.geographic_adj(pc, k.uq.as_ref(), ik, pva, pab, pbb)?;
@@ -1848,7 +1913,13 @@ impl<F: Real> Model<F> {
         // the adjoint through the driver with two levels of checkpoints (the
         // memory of the tangents released for it)
         let saved = self.tl.take();
+        let free0 = crate::cuda_adj::free_mem();
         let _ = self.client.memory_cleanup();
+        println!(
+            "device memory free: {:.2} GB after the tangent runs, {:.2} GB once their buffers are released",
+            free0 as f64 / 1e9,
+            crate::cuda_adj::free_mem() as f64 / 1e9
+        );
         self.restore(&s0, inp)?;
         let mut ab = st.clone_htod(&ybar)?;
         let t = std::time::Instant::now();
@@ -1868,7 +1939,7 @@ impl<F: Real> Model<F> {
             bar.secs[2],
             s0.bytes() as f64 / 1e9
         );
-        println!("adjoint steps: {} s; waits for the copies of the checkpoints {:.2} s", bar.parts_text(), bar.wait);
+        println!("adjoint steps: {}; waits for the copies of the checkpoints {:.2} s", bar.parts_text(), bar.wait);
         println!("{:<10} {:>14} {:>14} {:>10}", "direction", "<adj(y),x>", "<y,tl(x)>", "rel");
         let mut rows = vec![];
         for (name, r, dpar) in rhs {
@@ -1888,7 +1959,7 @@ impl<F: Real> Model<F> {
             println!("{name:<10} {l:>14.6e} {r:>14.6e} {rel:>10.2e}");
             rows.push(serde_json::json!({"direction": name, "adj": l, "tl": r, "rel": rel}));
         }
-        Ok(serde_json::json!({"start": s0.time.to_string(), "steps": nsteps, "k1": k1, "held": held, "t_tl": t_fwd, "t_adj": t_adj, "secs": bar.secs, "secs_runs": bar.secs_runs, "parts": bar.parts, "wait": bar.wait, "srce": bar.srce, "tight": bar.tight, "snap_gb": s0.bytes() as f64 / 1e9, "rows": rows}))
+        Ok(serde_json::json!({"start": s0.time.to_string(), "steps": nsteps, "k1": k1, "held": held, "t_tl": t_fwd, "t_adj": t_adj, "secs": bar.secs, "secs_runs": bar.secs_runs, "parts": bar.parts, "wait": bar.wait, "srce": bar.srce, "tight": bar.tight, "free_min": bar.free_min, "tape_cap": bar.tape_cap, "snap_gb": s0.bytes() as f64 / 1e9, "rows": rows}))
     }
 }
 

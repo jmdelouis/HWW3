@@ -487,9 +487,11 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, mas
     let du = gust.iter().zip(&cust).fold(0f64, |m, (a, b)| m.max((a - b).abs() / b.abs().max(1e-300)));
     let ddt = gdt.iter().zip(&cdt).fold(0f64, |m, (a, b)| m.max((a - b).abs() / b.abs().max(1e-300)));
     println!(
-        "CUDA C source terms ({} registers, {} B of shared memory per node) against CubeCL, f64, {n} nodes ({}): spectra max {worst:.3e} relative to the node's largest ({same} nodes identical to the bit), u* {du:.3e}, mean dynamic step {ddt:.3e}; {tcu:.4} s against {tcube:.4} s",
+        "CUDA C source terms ({} registers, {} B of local memory per thread, {} B of shared memory per node, {} nodes resident per multiprocessor) against CubeCL, f64, {n} nodes ({}): spectra max {worst:.3e} relative to the node's largest ({same} nodes identical to the bit), u* {du:.3e}, mean dynamic step {ddt:.3e}; {tcu:.4} s against {tcube:.4} s",
         sc.regs_fwd,
+        sc.local_fwd,
         sc.smem_fwd,
+        sc.occ_fwd,
         if t.par[P_RO] != 0.0 { "SDSBCHOICE 3" } else { "SDSBCHOICE 1" }
     );
     // the directions and the cotangent of the output
@@ -602,9 +604,11 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, mas
         }
         let ns = bar.nsub.iter().map(|&x| x as f64).sum::<f64>() / n as f64;
         println!(
-            "      adjoint kernel {} registers, {} B of shared memory per node; value pass with the tape {:.4} s, adjoint {:.4} s ({:.2} times the value kernel); {ns:.2} sub-steps per node, tape {:.1} MB",
+            "      adjoint kernel {} registers, {} B of local memory per thread, {} B of shared memory per node, {} nodes resident per multiprocessor; value pass with the tape {:.4} s, adjoint {:.4} s ({:.2} times the value kernel); {ns:.2} sub-steps per node, tape {:.1} MB",
             sc.regs_adj,
+            sc.local_adj,
             sc.smem_adj,
+            sc.occ_adj,
             bar.secs_fwd,
             bar.secs_adj,
             bar.secs_adj / tcu,

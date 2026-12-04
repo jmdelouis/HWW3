@@ -14,7 +14,7 @@
 
 use crate::dia_adj::DiaAdjTables;
 use crate::sources::*;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, ensure, Result};
 use cudarc::driver::sys::CUfunction_attribute_enum;
 use cudarc::driver::{CudaContext, CudaFunction, CudaSlice, CudaStream, DevicePtr, LaunchArgs, LaunchConfig, PushKernelArg};
 use cudarc::nvrtc::{compile_ptx_with_opts, CompileOptions};
@@ -112,6 +112,16 @@ pub struct SrceCuda {
     pub smem_adj: u32,
     /// Registers per thread of the adjoint kernel.
     pub regs_adj: i32,
+    /// Blocks (nodes) of the value kernel resident on one multiprocessor
+    /// (`cuOccupancyMaxActiveBlocksPerMultiprocessor`, 128 threads).
+    pub occ_fwd: u32,
+    /// The same for the adjoint kernel.
+    pub occ_adj: u32,
+    /// Local memory per thread of the value kernel (bytes: register spills
+    /// and local arrays).
+    pub local_fwd: i32,
+    /// The same for the adjoint kernel.
+    pub local_adj: i32,
     /// The scratch of the value kernel of [`SrceCuda::forward_into`], kept
     /// from call to call.
     fwd_scr: std::sync::Mutex<Option<CudaSlice<f64>>>,
@@ -195,6 +205,19 @@ pub struct AdjInfo {
     pub secs_fwd: f64,
     /// Time of the adjoint kernel (s).
     pub secs_adj: f64,
+    /// The bound of the tape of a batch taken (bytes): `tape_max`, or less
+    /// when the tape and the scratch of a batch did not fit in the free
+    /// memory of the device.
+    pub tape_cap: usize,
+    /// The scratch of the kernels (bytes).
+    pub scratch_bytes: usize,
+    /// The least free memory of the device seen in the call (bytes).
+    pub free_min: usize,
+}
+
+/// The free memory of the device (bytes; 0 if the driver does not say).
+pub fn free_mem() -> usize {
+    cudarc::driver::result::mem_get_info().map(|(f, _)| f).unwrap_or(0)
 }
 
 /// The cotangents of one global step of the source terms
@@ -270,6 +293,10 @@ impl SrceCuda {
             .set_attribute(CUfunction_attribute_enum::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem_adj as i32)
             .map_err(|e| anyhow!("adjoint kernel with {smem_adj} B of shared memory: {e:?}"))?;
         let regs_adj = f_adj.num_regs()?;
+        let occ_fwd = f_fwd.occupancy_max_active_blocks_per_multiprocessor(128, smem_fwd as usize, None)?;
+        let occ_adj = f_adj.occupancy_max_active_blocks_per_multiprocessor(128, smem_adj as usize, None)?;
+        let local_fwd = f_fwd.get_attribute(CUfunction_attribute_enum::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES)?;
+        let local_adj = f_adj.get_attribute(CUfunction_attribute_enum::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES)?;
         let st = ctx.default_stream();
         let one = |v: &[f64]| if v.is_empty() { vec![0.0] } else { v.to_vec() };
         let oneu = |v: &[u32]| if v.is_empty() { vec![0u32] } else { v.to_vec() };
@@ -334,6 +361,10 @@ impl SrceCuda {
             regs_fwd,
             smem_adj,
             regs_adj,
+            occ_fwd,
+            occ_adj,
+            local_fwd,
+            local_adj,
         })
     }
 
@@ -403,12 +434,15 @@ impl SrceCuda {
     /// One global step `dtg` of the source terms on the `np` nodes of `d`, on
     /// device buffers: the spectra at `va` are replaced by those at the end
     /// of the step (the value pass of [`SrceCuda::adjoint_dev`], without a
-    /// tape). Synchronous.
+    /// tape). Synchronous. The scratch of the kernel is freed after the
+    /// call (the adjoint of a step needs the memory).
     pub fn forward_dev(&self, d: &SrceDev, va: u64, dtg: f64, np: usize) -> Result<()> {
         let st = &self.st;
         let d_ust = st.alloc_zeros::<f64>(np)?;
         let d_dtdyn = st.alloc_zeros::<f64>(np)?;
-        self.forward_into(d, va, raw(&d_ust, st), raw(&d_dtdyn, st), dtg, np)
+        let r = self.forward_into(d, va, raw(&d_ust, st), raw(&d_dtdyn, st), dtg, np);
+        *self.fwd_scr.lock().map_err(|_| anyhow!("the scratch of the value kernel"))? = None;
+        r
     }
 
     /// [`SrceCuda::forward_dev`] writing u* and the mean dynamic step of
@@ -468,6 +502,13 @@ impl SrceCuda {
     /// again with the tape sized from the counts. Without `hint`, at the
     /// first call (or on another number of nodes), a value pass counts the
     /// sub-steps first.
+    ///
+    /// The value passes run on a copy of the spectra: `vtape` (`np` spectra
+    /// the call may overwrite, from the caller) or a buffer allocated here.
+    /// `abar` may be `ybar` (each node's cotangent is read before it is
+    /// written, by the same block). The tape of a batch and the scratch of
+    /// the kernels (at most as large as the tape) take at most the free
+    /// memory of the device less 1 GiB, `tape_max` or less.
     #[allow(clippy::too_many_arguments)]
     pub fn adjoint_dev(
         &self,
@@ -479,6 +520,7 @@ impl SrceCuda {
         udbar: u64,
         pbar: u64,
         vout: Option<u64>,
+        vtape: Option<u64>,
         dtg: f64,
         np: usize,
         tape_max: usize,
@@ -488,17 +530,32 @@ impl SrceCuda {
         let nspec = self.nk * self.nth;
         let n = nspec * np;
         let mut info = AdjInfo::default();
-        let d_vtape = st.alloc_zeros::<f64>(n)?;
+        let d_vtape = if vtape.is_none() { Some(st.alloc_zeros::<f64>(n)?) } else { None };
         let d_ust = st.alloc_zeros::<f64>(np)?;
         let d_dtdyn = st.alloc_zeros::<f64>(np)?;
         let d_nsub = st.alloc_zeros::<u32>(np)?;
-        let (ptape, pust, pdt) = (raw(&d_vtape, st), raw(&d_ust, st), raw(&d_dtdyn, st));
+        let ptape = match (vtape, d_vtape.as_ref()) {
+            (Some(p), _) => p,
+            (None, Some(b)) => raw(b, st),
+            (None, None) => unreachable!(),
+        };
+        let (pust, pdt) = (raw(&d_ust, st), raw(&d_dtdyn, st));
         st.synchronize()?;
         let t0 = std::time::Instant::now();
         unsafe { cudarc::driver::result::memcpy_dtod_async(ptape, va, n * 8, st.cu_stream())? };
-        // the scratch of the kernels (8 nspec values per node of a batch)
+        // the tape of a batch and the scratch of the kernels (8 nspec values
+        // per node of a batch, at most the tape) in the free memory
+        let free = free_mem();
+        let tape_max = tape_max.min(free.saturating_sub(1 << 30) / 2);
+        ensure!(
+            tape_max >= 1 << 28,
+            "the tape of the adjoint of the source terms does not fit on the device ({:.2} GB free, {np} nodes)",
+            free as f64 / 1e9
+        );
+        info.tape_cap = tape_max;
         let max_nodes = (tape_max / (64 * nspec)).clamp(1, 1 << 16);
         let d_scr = st.alloc_zeros::<f64>(8 * nspec * max_nodes.min(np))?;
+        info.scratch_bytes = 64 * nspec * max_nodes.min(np);
         let pscr = raw(&d_scr, st);
         // the tape of each node (records): from the counts of the last call,
         // or from a count pass
@@ -508,17 +565,17 @@ impl SrceCuda {
         } else if last.len() == np {
             last.iter().map(|&k| k + (k / 4).max(1)).collect()
         } else {
+            // the count pass in the buffer of the value passes, then the
+            // spectra at the start back in it
             info.counted = true;
-            let d_vend = st.alloc_zeros::<f64>(n)?;
-            let pend = raw(&d_vend, st);
-            unsafe { cudarc::driver::result::memcpy_dtod_async(pend, va, n * 8, st.cu_stream())? };
             let pnsub = raw(&d_nsub, st);
             let mut b0 = 0usize;
             while b0 < np {
                 let nb = max_nodes.min(np - b0);
-                self.launch_fwd(d, pend, pust, pdt, dtg, np, b0, nb, [0; 3], pnsub, pscr)?;
+                self.launch_fwd(d, ptape, pust, pdt, dtg, np, b0, nb, [0; 3], pnsub, pscr)?;
                 b0 += nb;
             }
+            unsafe { cudarc::driver::result::memcpy_dtod_async(ptape, va, n * 8, st.cu_stream())? };
             st.clone_dtoh(&d_nsub)?
         };
         st.synchronize()?;
@@ -547,6 +604,9 @@ impl SrceCuda {
                 let d_off = st.clone_htod(&off)?;
                 let d_cap = st.clone_htod(&cap)?;
                 let d_tape = st.alloc_zeros::<f64>((tot / 8).max(1) as usize)?;
+                if info.batches == 0 {
+                    info.free_min = free_mem();
+                }
                 let (ptp, poff, pcap, pnsub) = (raw(&d_tape, st), raw(&d_off, st), raw(&d_cap, st), raw(&d_nsub, st));
                 self.launch_fwd(d, ptape, pust, pdt, dtg, np, i0, i1 - i0, [ptp, poff, pcap], pnsub, pscr)?;
                 let got = st.clone_dtoh(&d_nsub.slice(i0..i1))?;
@@ -619,6 +679,7 @@ impl SrceCuda {
             raw(&d_udb, st),
             raw(&d_pb, st),
             Some(raw(&d_vout, st)),
+            None,
             dtg,
             np,
             usize::MAX,

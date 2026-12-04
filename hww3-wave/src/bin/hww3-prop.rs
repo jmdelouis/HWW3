@@ -661,8 +661,8 @@ fn adj_model(client: cubecl::client::Client, grid: &Grid, geo: Option<&Geometry>
 #[cfg(feature = "cuda-c")]
 fn adj_boundary(m: &mut Model<f64>, a: &Args) -> Result<()> {
     if a.flags.contains("--boundary") {
-        let nb = m.uq_boundary_test_data()?;
-        println!("boundary data that depend on the state at {nb} boundary points, with their tangents");
+        let (nb, nempty) = m.uq_boundary_test_data()?;
+        println!("boundary data that depend on the state at {nb} boundary points, with their tangents ({nempty} of the points with zero spectra in the state, given the mean spectrum of the sea points)");
     }
     Ok(())
 }

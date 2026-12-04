@@ -52,10 +52,15 @@
 #        same restarts over HOURS hours (default 1), checkpoints every KM
 #        intervals (default 1), directions DIRS (default spectrum,BETAMAX);
 #   ncu: Nsight Compute on the adjoint kernel of the source terms;
-#   ncusrc: Nsight Compute on the value kernels of the source terms in
-#        double precision, the CubeCL kernel of the model (hww3-src check-gpu
-#        --f64) and the CUDA C kernel of the adjoint (srce_fwd), on the
-#        harness repeated 10 times: occupancy, launch and throughput;
+#   occsrc: the occupancy of the value kernels of the source terms in
+#        double precision, the CubeCL kernel of the model and the CUDA C
+#        kernel of the adjoint (srce_fwd), without the performance counters
+#        (not open to users on hpc, ERR_NVGPUCTRPERM): hww3-src adj-src on
+#        the harness of grid v5 K=4 and on that of the IRI settings, each
+#        repeated 10 times, under Nsight Systems (CUDA trace only), then for
+#        each kernel its launches, mean time, grid, block, registers, local
+#        and shared memory from the trace and the blocks resident per
+#        multiprocessor from the limits of the A100 (sm_80);
 #   geo: hww3-prop adj-geo on grid v5 K=4 from the restart of 1 January
 #        00:10, one sub-step of frequency IK (default 12).
 #   sbatch --export=ALL,BIN=$S/opt/bin_m4 scripts/m4_proto_hpc.slurm
@@ -114,14 +119,41 @@ for part in ${PARTS:-dia geo}; do
       ncu --kernel-name regex:srce_adj --launch-count 1 --section SpeedOfLight --section Occupancy --section LaunchStats         --section WarpStateStats --section SchedulerStats --section SourceCounters --csv --page details         --log-file $O/ncu_srce_adj.csv $B/hww3-src adj-src $H --replicate 10 --masks 0 | grep -E "adjoint kernel"
       grep -vE "^==PROF==" $O/ncu_srce_adj.csv | cut -d, -f12- | head -120
       ;;
-    ncusrc)
-      SEC="--section SpeedOfLight --section Occupancy --section LaunchStats --section WarpStateStats --section MemoryWorkloadAnalysis"
-      echo "== Nsight Compute on the CubeCL value kernel of the source terms in double precision (harness repeated 10 times)"
-      ncu --kernel-name regex:srce --launch-count 1 $SEC --csv --page details --log-file $O/ncu_srce_cubecl.csv $B/hww3-src check-gpu $H --f64 --replicate 10 > /dev/null
-      grep -vE "^==PROF==" $O/ncu_srce_cubecl.csv | cut -d, -f5,12- | head -90
-      echo "== Nsight Compute on the CUDA C value kernel of the source terms (srce_fwd, harness repeated 10 times)"
-      ncu --kernel-name srce_fwd --launch-count 1 $SEC --csv --page details --log-file $O/ncu_srce_fwd.csv $B/hww3-src adj-src $H --replicate 10 --masks 0 > /dev/null
-      grep -vE "^==PROF==" $O/ncu_srce_fwd.csv | cut -d, -f5,12- | head -90
+    occsrc)
+      for hh in $H $S/struct/romero/iri/harness.bin; do
+        [ -f $hh ] || continue
+        tag=occ_$(basename $(dirname $hh))
+        echo "== the f64 value kernels of the source terms, CubeCL and CUDA C, on $hh repeated 10 times (Nsight Systems, CUDA trace)"
+        nsys profile --trace=cuda --sample=none --cpuctxsw=none --force-overwrite=true -o $O/$tag $B/hww3-src adj-src $hh --replicate 10 --masks 0 | grep -E "^CUDA C|adjoint kernel"
+        nsys export --type sqlite --force-overwrite=true -o $O/$tag.sqlite $O/$tag.nsys-rep > /dev/null
+        python3 - $O/$tag.sqlite <<'PY'
+import sqlite3, sys, math
+db = sqlite3.connect(sys.argv[1])
+cols = [r[1] for r in db.execute("PRAGMA table_info(CUPTI_ACTIVITY_KIND_KERNEL)")]
+loc = "k.localMemoryPerThread" if "localMemoryPerThread" in cols else "0"
+q = ("SELECT s.value, k.gridX * k.gridY * k.gridZ, k.blockX * k.blockY * k.blockZ, k.registersPerThread, k.staticSharedMemory, "
+     "k.dynamicSharedMemory, " + loc + ", k.end - k.start FROM CUPTI_ACTIVITY_KIND_KERNEL k JOIN StringIds s ON k.shortName = s.id")
+agg = {}
+for name, grid, block, regs, ssm, dsm, lm, dur in db.execute(q):
+    key = (name[:40], block, regs, ssm, dsm, lm)
+    a = agg.setdefault(key, [0, 0.0, 0])
+    a[0] += 1
+    a[1] += dur
+    a[2] = max(a[2], grid)
+# the A100 (sm_80): 64 warps, 32 blocks, 65536 registers (256 per warp at a
+# time) and 164 KiB of shared memory (1 KiB per block reserved, 128 B at a
+# time) per multiprocessor
+print("%-40s %7s %9s %7s %6s %5s %7s %7s %6s %6s %5s" % ("kernel", "launches", "mean ms", "grid", "block", "regs", "smem B", "local B", "blocks", "warps", "occ"))
+for (name, block, regs, ssm, dsm, lm), (cnt, tot, grid) in sorted(agg.items(), key=lambda x: -x[1][1])[:12]:
+    wpb = math.ceil(block / 32)
+    rpw = math.ceil(max(regs, 1) * 32 / 256) * 256
+    by_regs = (65536 // rpw) // wpb if rpw * wpb <= 65536 else 0
+    sm = ssm + dsm
+    by_smem = 167936 // (math.ceil((sm + 1024) / 128) * 128)
+    blocks = min(32, 64 // wpb, by_regs, by_smem)
+    print("%-40s %7d %9.3f %7d %6d %5d %7d %7d %6d %6d %4.0f%%" % (name, cnt, tot / cnt / 1e6, grid, block, regs, sm, lm, blocks, blocks * wpb, 100.0 * blocks * wpb / 64))
+PY
+      done
       ;;
     step)
       FORCE="--current $D/current.ww3 --level $D/level.ww3 --ice $D/ice.ww3 --nest $D/nest.ww3 --wind $D/wind.ww3 --sources $P"

@@ -610,9 +610,12 @@ impl Model<f64> {
         }
         println!("coupled grids set up in {:.1} s", t_set.elapsed().as_secs_f64());
         let s0 = c.snaps();
-        let mut rng = Lcg(2029);
-        let dva: Vec<Vec<f64>> = s0.iter().map(|s| rng.vec(s.va.len(), -1.0, 1.0).iter().zip(&s.va).map(|(r, x)| r * x).collect()).collect();
-        let ybar: Vec<Vec<f64>> = s0.iter().map(|s| rng.vec(s.va.len(), -1.0, 1.0)).collect();
+        // the random change of the spectra of grid m at the start and the
+        // cotangent of its spectra at the end, drawn again each time they
+        // are needed rather than kept (21.5 GB each on the IRI grids)
+        let dva_of = |m: usize| -> Vec<f64> { Lcg(2029 + m as u64).vec(s0[m].va.len(), -1.0, 1.0).iter().zip(&s0[m].va).map(|(r, x)| r * x).collect() };
+        let ybar_of = |m: usize| -> Vec<f64> { Lcg(3029 + m as u64).vec(s0[m].va.len(), -1.0, 1.0) };
+        let mut rng = Lcg(4029);
         let pars: Vec<Vec<f64>> = c.ms.iter().map(|m| m.source_par().ok_or_else(|| anyhow!("the adjoint needs the source terms"))).collect::<Result<_>>()?;
         let dtau: Vec<Vec<f64>> = c.ms.iter().zip(&c.inps).map(|(m, inp)| m.dtauhf_unit(inp)).collect::<Result<_>>()?;
         // the seeds of the outputs at each full hour, drawn at the first
@@ -640,7 +643,7 @@ impl Model<f64> {
                         dtab = dtau[m].iter().map(|x| x * pars[m][P_BBETA]).collect();
                     }
                 }
-                let dv = if slot.is_none() { dva[m].clone() } else { vec![0f64; dva[m].len()] };
+                let dv = if slot.is_none() { dva_of(m) } else { vec![0f64; s0[m].va.len()] };
                 c.ms[m].set_check_tangent(&dv, &dpar, &dtab);
             }
             for m in c.ms[1..].iter_mut() {
@@ -667,7 +670,7 @@ impl Model<f64> {
             }
             for m in 0..ng {
                 let d = c.ms[m].download_f64(&c.ms[m].tl.as_ref().expect("tangent").d_vad);
-                jl += dot(&ybar[m], &d);
+                jl += dot(&ybar_of(m), &d);
             }
             c.ms[0].sync();
             t_tl += t.elapsed().as_secs_f64();
@@ -683,11 +686,17 @@ impl Model<f64> {
                 ir.icefd = None;
             }
         }
+        let free0 = crate::cuda_adj::free_mem();
         let _ = client.memory_cleanup();
+        println!(
+            "device memory free: {:.2} GB after the tangent runs, {:.2} GB once their buffers are released",
+            free0 as f64 / 1e9,
+            crate::cuda_adj::free_mem() as f64 / 1e9
+        );
         let ks = c.kernels(4 << 30)?;
         c.start(&s0)?;
         let st = cpl.st.clone();
-        let mut abs: Vec<CudaSlice<f64>> = ybar.iter().map(|y| st.clone_htod(y)).collect::<Result<_, _>>()?;
+        let mut abs: Vec<CudaSlice<f64>> = (0..ng).map(|m| st.clone_htod(&ybar_of(m))).collect::<Result<_, _>>()?;
         let t = std::time::Instant::now();
         let sd = |m: usize, t: Time| -> Result<Option<(Vec<f64>, Vec<f64>)>> { Ok(seeds.get(&(m, t.secs())).cloned()) };
         let (bars, stats, n) = c.adjoint(&ks, &cpl, k1, &mut abs, &sd)?;
@@ -714,7 +723,7 @@ impl Model<f64> {
         let mut rows = vec![];
         for (name, slot, r) in rhs {
             let l = match slot {
-                None => (0..ng).map(|m| dot(&abar[m], &dva[m])).sum::<f64>(),
+                None => (0..ng).map(|m| dot(&abar[m], &dva_of(m))).sum::<f64>(),
                 Some(sl) => {
                     let j = slots.iter().position(|&x| x == sl).expect("slot");
                     (0..ng).map(|m| bars[m].par[j] * pars[m][sl]).sum::<f64>()
@@ -728,6 +737,7 @@ impl Model<f64> {
             "start": t0.to_string(), "stop": c.stop.to_string(), "intervals": nint, "k1": k1, "held": stats.held,
             "t_tl": t_tl / rows.len().max(1) as f64, "t_adj": t_adj, "value": stats.value, "again": stats.again,
             "exchanges": stats.exchanges, "steps": stats.steps, "tight": bars.iter().map(|b| b.tight).collect::<Vec<_>>(),
+            "free_min": bars.iter().map(|b| b.free_min).collect::<Vec<_>>(), "tape_cap": bars.iter().map(|b| b.tape_cap).collect::<Vec<_>>(),
             "rows": rows,
         }))
     }
@@ -775,6 +785,9 @@ impl Model<f64> {
             stats.exchanges,
             c.names.iter().zip(&stats.steps).map(|(g, t)| format!("{g} {t:.0} s")).collect::<Vec<_>>().join(", ")
         );
+        for (g, b) in c.names.iter().zip(&bars) {
+            println!("{g}: {}", b.parts_text());
+        }
         let pars: Vec<Vec<f64>> = c.ms.iter().map(|m| m.source_par().unwrap_or_else(|| vec![0.0; NPAR])).collect();
         let mut out = serde_json::Map::new();
         let names = ["BETAMAX", "SDSC2", "NLPROP", "BJGAM"];
@@ -798,6 +811,7 @@ impl Model<f64> {
         out.insert("again".into(), serde_json::json!(stats.again));
         out.insert("steps".into(), serde_json::json!(stats.steps));
         out.insert("tight".into(), serde_json::json!(bars.iter().map(|b| b.tight).collect::<Vec<_>>()));
+        out.insert("free_min".into(), serde_json::json!(bars.iter().map(|b| b.free_min).collect::<Vec<_>>()));
         Ok(serde_json::Value::Object(out))
     }
 }
