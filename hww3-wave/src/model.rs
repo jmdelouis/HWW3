@@ -160,6 +160,10 @@ pub struct Config {
     /// instead of at each point, neighbour and sub-step; no effect
     /// otherwise.
     pub uq_weights: bool,
+    /// The diagonal of the DIA kept by each unit of the value source kernel
+    /// ([`crate::srce::SourceKernel::unit_dn`], option `--dia-unit-dn`):
+    /// round-off differences, off by default.
+    pub dia_unit_dn: bool,
     /// `WCOR1`, `WCOR2` of `&MISC` with the `WCOR` switch (the bias
     /// correction of the wind speed above `WCOR1`, `W3UWND`); `None`: off
     /// (the HWW3 runs). [`Model::new_uq`] sets it from the namelists of the
@@ -195,6 +199,7 @@ impl Default for Config {
             steps_multi: false,
             restart_struct: false,
             uq_weights: false,
+            dia_unit_dn: false,
             wcor: None,
         }
     }
@@ -779,6 +784,10 @@ impl<F: Real> Model<F> {
                 k.parred = cfg.par_red;
                 if cfg.par_red {
                     eprintln!("sources: parallel reductions in the value kernel (round-off; --par-red)");
+                }
+                k.unit_dn = cfg.dia_unit_dn;
+                if cfg.dia_unit_dn {
+                    eprintln!("sources: diagonal of the DIA kept by each unit of the value kernel (round-off; --dia-unit-dn)");
                 }
                 Some((k, d50, psic, seeds, ntab, t))
             }
@@ -2863,6 +2872,7 @@ impl<F: Real> Model<F> {
                 t2.par[crate::sources::P_TLNLNODE] = node;
                 let mut k2 = SourceKernel::<F>::new(&self.client, &t2, self.cfg.units);
                 k2.parred = self.cfg.par_red;
+                k2.unit_dn = self.cfg.dia_unit_dn;
                 let (d_va, d_ust, d_dt) = (self.upd(&to_k(&va)), self.upd(&zeros), self.upd(&zeros));
                 let args = SrceArgs {
                     va: &d_va,

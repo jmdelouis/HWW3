@@ -23,7 +23,9 @@ use crate::srce_tl::snl1_tl;
 use cubecl::prelude::*;
 
 /// `S` and `D` of `W3SNL1` alone at each node (spectrum `va[i nspec + is]`,
-/// group velocities `cg[i nk + ik]`, `k_mean depth` in `kdm`), scale 1.
+/// group velocities `cg[i nk + ik]`, `k_mean depth` in `kdm`), scale 1;
+/// with `unit_dn` the diagonal of the DIA kept by each unit
+/// ([`crate::srce::SourceKernel::unit_dn`]).
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
 pub fn dia_value<F: Float>(
@@ -43,6 +45,7 @@ pub fn dia_value<F: Float>(
     #[comptime] nspecx: usize,
     #[comptime] nspecy: usize,
     #[comptime] nu: usize,
+    #[comptime] unit_dn: bool,
 ) {
     let i = CUBE_POS as usize;
     let t = UNIT_POS as usize;
@@ -52,7 +55,7 @@ pub fn dia_value<F: Float>(
         let mut a = Shared::<[F]>::new_slice(nspec);
         let mut vs = Shared::<[F]>::new_slice(nspec);
         let mut vd = Shared::<[F]>::new_slice(nspec);
-        let mut dn = Array::<F>::new((nspec + nu - 1) / nu);
+        let mut dn = Shared::<[F]>::new_slice(comptime!(if unit_dn { 1usize } else { nspec }));
         let mut ue = Shared::<[F]>::new_slice(nspecy + nth);
         let mut b1 = Shared::<[F]>::new_slice(nspecx + nth);
         let mut b2 = Shared::<[F]>::new_slice(nspecx + nth);
@@ -69,10 +72,18 @@ pub fn dia_value<F: Float>(
             kb[K_CG * nk + t] = cg[i * nk + t];
         }
         sync_cube();
-        crate::srce::snl1::<F>(
-            par, sig, dia_ip, dia_ic, af11, &a, &kb, &mut ue, &mut b1, &mut b2, &mut dn, &mut vs, &mut vd, kdm[i], F::new(1.0f32), nk, nth, nspecx,
-            nspecy, nu,
-        );
+        if unit_dn {
+            let mut dnu = Array::<F>::new((nspec + nu - 1) / nu);
+            crate::srce::snl1_unit::<F>(
+                par, sig, dia_ip, dia_ic, af11, &a, &kb, &mut ue, &mut b1, &mut b2, &mut dnu, &mut vs, &mut vd, kdm[i], F::new(1.0f32), nk, nth, nspecx,
+                nspecy, nu,
+            );
+        } else {
+            crate::srce::snl1::<F>(
+                par, sig, dia_ip, dia_ic, af11, &a, &kb, &mut ue, &mut b1, &mut b2, &mut dn, &mut vs, &mut vd, kdm[i], F::new(1.0f32), nk, nth, nspecx,
+                nspecy, nu,
+            );
+        }
         for r in 0..(nspec + nu - 1) / nu {
             let is = r * nu + t;
             if is < nspec {
@@ -507,6 +518,7 @@ pub fn dia_check(
             nspecx,
             nspecy,
             nu,
+            k.unit_dn,
         );
     };
     let tangent = || unsafe {
@@ -589,10 +601,12 @@ pub fn dia_check(
     let scale = (dot(&ds, &ds) + dot(&dd, &dd)).sqrt() * (dot(&sbar, &sbar) + dot(&dbar, &dbar)).sqrt();
     // shared memory per node of the three kernels (f64)
     let f = 8usize;
-    let smem_value = (4 * nspec + (nspecy + nth) + 2 * (nspecx + nth) + NKB * nk) * f;
+    // a, vs, vd and dn (one element with unit_dn)
+    let ndn = if k.unit_dn { 1 } else { nspec };
+    let smem_value = (3 * nspec + ndn + (nspecy + nth) + 2 * (nspecx + nth) + NKB * nk) * f;
     let smem_tangent = (2 * (nspecy + 1) + 2 * (nspecx + nth) + NKB * nk) * f;
     let smem_adjoint = (2 * (nspecy + nth) + 2 * nspec + nspecx + nk) * f;
-    println!("DIA (W3SNL1 alone), f64, {n} nodes, {nu} units per cube:");
+    println!("DIA (W3SNL1 alone), f64, {n} nodes, {nu} units per cube{}:", if k.unit_dn { ", diagonal kept by each unit" } else { "" });
     println!(
         "  time per launch (mean of {reps}; first launch with compilation): value {:.4} s ({:.2}), tangent {:.4} s ({:.2}), hand-written adjoint {:.4} s ({:.2})",
         tv.1, tv.0, tt.1, tt.0, ta.1, ta.0

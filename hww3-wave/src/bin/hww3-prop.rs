@@ -60,7 +60,11 @@
 //!     sets WCOR1, WCOR2 instead and --wcor off removes it (both off by
 //!     default, and no correction on other grids). --uq-weights (run and
 //!     multi, off by default) finds the weights of the averaging of the UQ
-//!     scheme once per frequency and step. The global steps are those
+//!     scheme once per frequency and step. --dia-unit-dn (run and multi,
+//!     off by default) keeps the diagonal of the DIA with each unit of the
+//!     value source kernel instead of in shared memory: more cubes per
+//!     multiprocessor, the same operations but results that may differ at
+//!     round-off (they do with 32 frequencies). The global steps are those
 //!     of ww3_shel (each hour in equal steps of at most DTMAX), or with
 //!     --steps multi those of ww3_multi (DTMAX, then the rest of the hour).
 //! hww3-prop multi CONFIG.json [--f64] [--hours H|--stop T] --out DIR [--start T] [--restart-out DIR]
@@ -586,6 +590,7 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
                    "tl_nlcut": cfg.tl_nlcut,
                    "tl_nlnode": cfg.tl_nlnode,
                    "par_red": cfg.par_red,
+                   "dia_unit_dn": cfg.dia_unit_dn,
                    "betau": cfg.betau.as_ref().map(|b| json!({"knots": b.knots, "coefs": b.coefs, "grid": [b.b0, b.db, b.n]})),
                    "scale_par": cfg.scale_par.iter().map(|(n, f)| json!([n, f])).collect::<Vec<_>>()},
     });
@@ -988,6 +993,9 @@ fn perturbations(a: &Args, cfg: &mut Config) -> Result<()> {
     // --uq-weights: the weights of the averaging of the UQ scheme once per
     // frequency and step (uq_weights, uq_average_w)
     cfg.uq_weights |= a.flags.contains("--uq-weights");
+    // --dia-unit-dn: the diagonal of the DIA kept by each unit of the value
+    // source kernel (SourceKernel::unit_dn)
+    cfg.dia_unit_dn |= a.flags.contains("--dia-unit-dn");
     Ok(())
 }
 

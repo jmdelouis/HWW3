@@ -14,15 +14,17 @@
 //!
 //! Shared arrays of a cube: the spectrum `a`, the sums `vs`, `vd` of the
 //! source terms and their diagonals, the wind-sea flags `ws`, the extended
-//! spectrum `ue` and the interaction arrays `b1`, `b2` of the DIA (`b1`
-//! also holds the saturation of `W3SDS4`, `ue` its breaking-crest lengths
-//! or those of `sds4_romero`), per-frequency values `kb`, per-direction
-//! partial sums `dr`, scalars `sc` and a reduction buffer. The diagonal of
-//! the DIA stays with each unit (an `Array` of the elements of the unit),
-//! which leaves about 75 KB of shared memory per cube with 36 frequencies
-//! and directions in double precision, small enough for two cubes per
-//! multiprocessor of an A100 instead of one, and 38 KB in single precision
-//! (four cubes instead of three).
+//! spectrum `ue` and the interaction arrays `b1`, `b2`, `dn` of the DIA
+//! (`b1` also holds the saturation of `W3SDS4`), per-frequency values `kb`,
+//! per-direction partial sums `dr`, scalars `sc` and a reduction buffer.
+//! With `--dia-unit-dn` ([`SourceKernel::unit_dn`]) the diagonal of the DIA
+//! stays with each unit instead (an `Array` of the elements of the unit)
+//! and `W3SDS4` takes `ue` as its scratch, which leaves about 75 KB of
+//! shared memory per cube with 36 frequencies and directions in double
+//! precision (two cubes per multiprocessor of an A100 instead of one) and
+//! 38 KB in single precision (four instead of three); the same operations,
+//! but the compiled code rounds otherwise with 32 frequencies, hence an
+//! option.
 
 // The `#[cube]` macro generates, for every kernel, a launch struct and
 // functions that carry no documentation; the kernels themselves are
@@ -872,12 +874,157 @@ fn sln1<F: Float>(
 }
 
 /// `W3SNL1`: nonlinear interactions by the DIA for the mean relative depth
-/// `kdmean`, added as `scale S` and `scale D` to `vs` and `vd`. `dn` holds
-/// the diagonal of the elements `r nu + t` of the unit at `r` (local to the
-/// unit: no other unit reads it). Ends with a cube synchronisation.
+/// `kdmean`, added as `scale S` and `scale D` to `vs` and `vd`. Ends with a
+/// cube synchronisation.
 #[cube]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn snl1<F: Float>(
+    par: &[F],
+    sig: &[F],
+    dia_ip: &[u32],
+    dia_ic: &[u32],
+    af11: &[F],
+    a: &Shared<[F]>,
+    kb: &Shared<[F]>,
+    ue: &mut Shared<[F]>,
+    b1: &mut Shared<[F]>,
+    b2: &mut Shared<[F]>,
+    dn: &mut Shared<[F]>,
+    vs: &mut Shared<[F]>,
+    vd: &mut Shared<[F]>,
+    kdmean: F,
+    scale: F,
+    #[comptime] nk: usize,
+    #[comptime] nth: usize,
+    #[comptime] nspecx: usize,
+    #[comptime] nspecy: usize,
+    #[comptime] nu: usize,
+) {
+    let t = UNIT_POS as usize;
+    let zero = F::new(0.0f32);
+    let one = F::new(1.0f32);
+    let two = F::new(2.0f32);
+    let nspec = nk * nth;
+    let x = max(par[P_KDCON] * kdmean, par[P_KDMN]);
+    let x2 = max(F::new(-1.0e15f32), par[P_SNLS3] * x);
+    let cons = par[P_SNLC1] * (one + par[P_SNLS1] / x * (one - par[P_SNLS2] * x) * x2.exp());
+    let dal1 = par[P_DAL1];
+    let dal2 = par[P_DAL2];
+    let dal3 = par[P_DAL3];
+    // extended spectrum UE(1-NTH..NSPECY) at ue[ISP + NTH - 1]
+    for r in 0..(nspecy + nth + nu - 1) / nu {
+        let u = r * nu + t;
+        if u < nspecy + nth {
+            let mut v = zero;
+            if u >= nth && u < nspec + nth {
+                let is = u - nth;
+                let ik = is / nth;
+                let conx = tpiinv::<F>() / sig[ik + 1] * kb[K_CG * nk + ik];
+                v = a[is] / conx;
+            }
+            ue[u] = v;
+        }
+    }
+    for r in 0..(nth + nu - 1) / nu {
+        let u = r * nu + t;
+        if u < nth {
+            b1[u] = zero;
+            b2[u] = zero;
+        }
+    }
+    sync_cube();
+    if t < nth {
+        for ifr in nk..nspecy / nth {
+            ue[nth + ifr * nth + t] = ue[ifr * nth + t] * par[P_FACHFE];
+        }
+    }
+    sync_cube();
+    // three passes over the interaction arrays: SA1/SA2, DA1P/DA2P, DA1M/DA2M
+    for pass in 0..3u32 {
+        for r in 0..(nspecx + nu - 1) / nu {
+            let isp = r * nu + t;
+            if isp < nspecx {
+                let e00 = ue[isp + nth];
+                let ep1 = par[P_AWG] * ue[dia_ip[isp] as usize]
+                    + par[P_AWG + 1] * ue[dia_ip[nspecx + isp] as usize]
+                    + par[P_AWG + 2] * ue[dia_ip[2 * nspecx + isp] as usize]
+                    + par[P_AWG + 3] * ue[dia_ip[3 * nspecx + isp] as usize];
+                let em1 = par[P_AWG + 4] * ue[dia_ip[4 * nspecx + isp] as usize]
+                    + par[P_AWG + 5] * ue[dia_ip[5 * nspecx + isp] as usize]
+                    + par[P_AWG + 6] * ue[dia_ip[6 * nspecx + isp] as usize]
+                    + par[P_AWG + 7] * ue[dia_ip[7 * nspecx + isp] as usize];
+                let ep2 = par[P_AWG] * ue[dia_ip[8 * nspecx + isp] as usize]
+                    + par[P_AWG + 1] * ue[dia_ip[9 * nspecx + isp] as usize]
+                    + par[P_AWG + 2] * ue[dia_ip[10 * nspecx + isp] as usize]
+                    + par[P_AWG + 3] * ue[dia_ip[11 * nspecx + isp] as usize];
+                let em2 = par[P_AWG + 4] * ue[dia_ip[12 * nspecx + isp] as usize]
+                    + par[P_AWG + 5] * ue[dia_ip[13 * nspecx + isp] as usize]
+                    + par[P_AWG + 6] * ue[dia_ip[14 * nspecx + isp] as usize]
+                    + par[P_AWG + 7] * ue[dia_ip[15 * nspecx + isp] as usize];
+                let caf = cons * af11[isp];
+                let factor = caf * e00;
+                let sa1a = e00 * (ep1 * dal1 + em1 * dal2);
+                let sa1b = sa1a - ep1 * em1 * dal3;
+                let sa2a = e00 * (ep2 * dal1 + em2 * dal2);
+                let sa2b = sa2a - ep2 * em2 * dal3;
+                if pass == 0u32 {
+                    b1[isp + nth] = factor * sa1b;
+                    b2[isp + nth] = factor * sa2b;
+                } else if pass == 1u32 {
+                    b1[isp + nth] = factor * (dal1 * e00 - dal3 * em1);
+                    b2[isp + nth] = factor * (dal1 * e00 - dal3 * em2);
+                    if isp < nspec {
+                        dn[isp] = -two * (caf * (sa1a + sa1b) + caf * (sa2a + sa2b));
+                    }
+                } else {
+                    b1[isp + nth] = factor * (dal2 * e00 - dal3 * ep1);
+                    b2[isp + nth] = factor * (dal2 * e00 - dal3 * ep2);
+                }
+            }
+        }
+        sync_cube();
+        for r in 0..(nspec + nu - 1) / nu {
+            let is = r * nu + t;
+            if is < nspec {
+                if pass == 0u32 {
+                    let ik = is / nth;
+                    let con = tpiinv::<F>() / sig[ik + 1] * kb[K_CG * nk + ik];
+                    let mut ss = -two * (b1[is + nth] + b2[is + nth]);
+                    for j in 0..8u32 {
+                        let jj = j as usize;
+                        ss += par[P_AWG + jj] * (b1[dia_ic[2 * jj * nspec + is] as usize] + b2[dia_ic[(2 * jj + 1) * nspec + is] as usize]);
+                    }
+                    vs[is] += scale * (con * ss);
+                } else if pass == 1u32 {
+                    let mut d = dn[is];
+                    for j in 0..4u32 {
+                        let jj = j as usize;
+                        d += par[P_SWG + jj] * (b1[dia_ic[2 * jj * nspec + is] as usize] + b2[dia_ic[(2 * jj + 1) * nspec + is] as usize]);
+                    }
+                    dn[is] = d;
+                } else {
+                    let mut d = dn[is];
+                    for j in 4..8u32 {
+                        let jj = j as usize;
+                        d += par[P_SWG + jj] * (b1[dia_ic[2 * jj * nspec + is] as usize] + b2[dia_ic[(2 * jj + 1) * nspec + is] as usize]);
+                    }
+                    vd[is] += scale * d;
+                }
+            }
+        }
+        sync_cube();
+    }
+}
+
+/// [`snl1`] with the diagonal of the DIA kept by each unit (option
+/// `--dia-unit-dn`): `dn` holds the diagonal of the elements `r nu + t` of
+/// the unit at `r` (no other unit reads it), so that it takes no shared
+/// memory. The same operations, but the compiled code may round otherwise
+/// (round-off differences with 32 frequencies). Ends with a cube
+/// synchronisation.
+#[cube]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn snl1_unit<F: Float>(
     par: &[F],
     sig: &[F],
     dia_ip: &[u32],
@@ -1574,6 +1721,7 @@ pub fn srce<F: Float>(
     #[comptime] nu: usize,
     #[comptime] parred: bool,
     #[comptime] romero: bool,
+    #[comptime] unit_dn: bool,
 ) {
     let i = CUBE_POS as usize;
     let t = UNIT_POS as usize;
@@ -1588,9 +1736,9 @@ pub fn srce<F: Float>(
             let mut vs = Shared::<[F]>::new_slice(nk * nth);
             let mut vd = Shared::<[F]>::new_slice(nk * nth);
             let mut ws = Shared::<[u8]>::new_slice(nk * nth);
-            // the diagonal of the DIA, unit by unit (element `r nu + t` at
-            // `r`), so that it takes no shared memory
-            let mut dn = Array::<F>::new((nk * nth + nu - 1) / nu);
+            // the diagonal of the DIA (one element with --dia-unit-dn, where
+            // each unit keeps its own)
+            let mut dn = Shared::<[F]>::new_slice(comptime!(if unit_dn { 1usize } else { nk * nth }));
             let mut ue = Shared::<[F]>::new_slice(nspecy + nth);
             let mut b1 = Shared::<[F]>::new_slice(nspecx + nth);
             let mut b2 = Shared::<[F]>::new_slice(nspecx + nth);
@@ -1681,15 +1829,31 @@ pub fn srce<F: Float>(
                 );
                 let stauwx = sc[S_TAUWX];
                 let stauwy = sc[S_TAUWY];
-                snl1::<F>(
-                    par, sig, dia_ip, dia_ic, af11, &a, &kb, &mut ue, &mut b1, &mut b2, &mut dn, &mut vs, &mut vd, wnmean * depth, isc_nl, nk, nth, nspecx, nspecy, nu,
-                );
-                if romero {
-                    sds4_romero::<F>(par, sig, ecos, esin, &a, &kb, &mut b1, &mut b2, &mut ue, &mut vs, &mut vd, ustar, udir, isc_ds, nk, nth, nu);
-                } else {
-                    sds4::<F>(
-                        par, sig, ecos, esin, satw, sati, cumw, &a, &mut kb, &mut b1, &mut ue, &mut vs, &mut vd, depth, ustar, udir, isc_ds, nk, nth, nsat, nu,
+                if unit_dn {
+                    // the diagonal of the DIA unit by unit (element `r nu + t`
+                    // at `r`), and `ue` (dead after the DIA) as the scratch of W3SDS4
+                    let mut dnu = Array::<F>::new((nk * nth + nu - 1) / nu);
+                    snl1_unit::<F>(
+                        par, sig, dia_ip, dia_ic, af11, &a, &kb, &mut ue, &mut b1, &mut b2, &mut dnu, &mut vs, &mut vd, wnmean * depth, isc_nl, nk, nth, nspecx, nspecy, nu,
                     );
+                    if romero {
+                        sds4_romero::<F>(par, sig, ecos, esin, &a, &kb, &mut b1, &mut b2, &mut ue, &mut vs, &mut vd, ustar, udir, isc_ds, nk, nth, nu);
+                    } else {
+                        sds4::<F>(
+                            par, sig, ecos, esin, satw, sati, cumw, &a, &mut kb, &mut b1, &mut ue, &mut vs, &mut vd, depth, ustar, udir, isc_ds, nk, nth, nsat, nu,
+                        );
+                    }
+                } else {
+                    snl1::<F>(
+                        par, sig, dia_ip, dia_ic, af11, &a, &kb, &mut ue, &mut b1, &mut b2, &mut dn, &mut vs, &mut vd, wnmean * depth, isc_nl, nk, nth, nspecx, nspecy, nu,
+                    );
+                    if romero {
+                        sds4_romero::<F>(par, sig, ecos, esin, &a, &kb, &mut b1, &mut b2, &mut dn, &mut vs, &mut vd, ustar, udir, isc_ds, nk, nth, nu);
+                    } else {
+                        sds4::<F>(
+                            par, sig, ecos, esin, satw, sati, cumw, &a, &mut kb, &mut b1, &mut dn, &mut vs, &mut vd, depth, ustar, udir, isc_ds, nk, nth, nsat, nu,
+                        );
+                    }
                 }
                 let dbd = sdb1::<F>(par, emean, fmean, wnmean, depth);
                 sbt4::<F>(par, sig, dden, ecos, esin, fwtab, erftab, &a, &mut kb, &mut sc, &mut vs, &mut vd, depth, sd50, spsic, nk, nth, nu);
@@ -1973,6 +2137,12 @@ pub struct SourceKernel<F: Real> {
     /// `W3SDS4` with `SDSBCHOICE = 3` and the isotropic cumulative term
     /// (`sds4_romero`), from the parameters; the value kernel only.
     pub romero: bool,
+    /// The diagonal of the DIA kept by each unit and `ue` as the scratch of
+    /// `W3SDS4` (option `--dia-unit-dn`): less shared memory per cube, so
+    /// more cubes per multiprocessor, the same operations but round-off
+    /// differences of the compiled code with 32 frequencies (off by default;
+    /// the value kernel and the DIA prototype [`crate::adjoint::dia_value()`]).
+    pub unit_dn: bool,
     _f: std::marker::PhantomData<F>,
 }
 
@@ -2014,6 +2184,7 @@ impl<F: Real> SourceKernel<F> {
             nu,
             parred: false,
             romero: t.par[P_RO] != 0.0,
+            unit_dn: false,
             _f: std::marker::PhantomData,
         }
     }
@@ -2068,6 +2239,7 @@ impl<F: Real> SourceKernel<F> {
                 self.nu,
                 self.parred,
                 self.romero,
+                self.unit_dn,
             );
         }
     }

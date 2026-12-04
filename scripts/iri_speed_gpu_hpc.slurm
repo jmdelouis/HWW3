@@ -13,6 +13,12 @@
 # T_m02 of each run are compared with those of the run without --profile
 # of a profile job (REF, default job 5273209, main 1a50fe0): identical
 # byte for byte, or the largest and median |dH_s| over the sea points.
+# The variants: --uq-weights (the weights of the UQ averaging once per
+# frequency and step, the same results to the bit), --dia-unit-dn (the
+# diagonal of the DIA kept by each unit of the source kernel: more cubes
+# per multiprocessor, round-off differences), both, and the units per cube.
+# Job 5353445 ran before --dia-unit-dn was an option, with the diagonal
+# kept by the units in every run.
 S=/scratch/jmdeloui/HWW3
 A=$S/struct/agent_uq
 B=${BIN:-$S/struct/target_gpu/release}
@@ -20,7 +26,7 @@ N=$S/struct/iri/work/namelists_IRIGLOB-7M.nml
 T0=${T0:-06}
 HOURS=${HOURS:-2}
 REF=${REF:-$A/runs/iriprof_5273209}
-VARIANTS=${VARIANTS:-"--uq-weights|--units 256|--units 64"}
+VARIANTS=${VARIANTS:-"--uq-weights|--dia-unit-dn|--dia-unit-dn --uq-weights|--units 64"}
 RST=$A/runs/mchain_4715277/rst_$T0
 O=$A/runs/irispeed_$SLURM_JOB_ID
 source /etc/profile.d/modules.sh

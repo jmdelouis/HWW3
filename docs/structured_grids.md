@@ -102,7 +102,8 @@ The IRI configuration (`IRIGLOB-7M`, `ARC-15KM`, `ANTARC-15KM` under
 
 The spectral grid is the configuration's (`NK = 36`, `NTH = 36`, `FREQ1 =
 0.0339`, `XFR = 1.1`), with the source parameters of its namelists. The
-option `--par-red` of the source kernel needs `NK <= 32` and is off.
+option `--par-red` of the source kernel needs `NK <= 32` and is off; the
+options `--uq-weights` and `--dia-unit-dn` (below) are off by default.
 
 ## Results on IRIGLOB-7M (one A100, single precision)
 
@@ -319,6 +320,63 @@ points would need the `ICEF` coupling output in the `ww3_multi` chain.
 The 7 h from calm cost 446 s on one A100 with the full physics, about
 1,530 s per model day. The `ww3_multi` chain takes about 58 min on 84 to
 168 cores.
+
+### Speed of the coupled run
+
+Over the 2 h from the restarts of 1 January 06 h
+(`scripts/iri_profile_gpu_hpc.slurm`, job 5273209), the coupled run took
+785 s per model day in single precision and 1,831 s in double precision,
+against 985 s for WW3 on 252 processes. With `--profile`, the time went:
+
+| part | single | double |
+|---|---|---|
+| source kernel | 37 % | 68 % |
+| UQ geographic step | 38 % | 19 % |
+| forcing on the host | 19 % | 8 % |
+| `ktp3` | 5 % | 4 % |
+
+Three changes followed:
+
+- **Extremes of the currents (default).** The sub-step counts of
+  `W3XYP3` (`uqgrid::ptab`) take the extremes of the currents once per
+  step instead of once per spectral component. The counts are the same to
+  the bit.
+- **`--uq-weights` (off by default).** The weights of the averaging of the
+  UQ scheme are found once per frequency and step (kernel `uq_weights`,
+  9 `NTH NSEA` values, 1.54 GB for IRIGLOB-7M in single precision) instead
+  of at every point, neighbour and sub-step.
+- **`--dia-unit-dn` (off by default).** The value source kernel keeps the
+  diagonal of the DIA with each unit instead of in shared memory, and
+  `W3SDS4` takes the extended spectrum as its scratch. A cube with the
+  IRI DIA then needs 74.6 KB of shared memory in double precision instead
+  of 85.0 KB (two cubes per A100 multiprocessor instead of one), and
+  38.0 KB in single precision instead of 43.2 KB (four instead of three).
+  The operations are the same, but the compiled code rounds otherwise:
+  - the 2 h of grid v5 K=4 (`NK 32`) differ from the default by at most
+    1.7e-15 m in H_s in double precision and 5.9e-4 m in single
+    precision (job 5353446);
+  - the IRI grids (`NK 36`) were identical to the bit in double
+    precision.
+
+  Hence an option.
+
+`scripts/iri_speed_gpu_hpc.slurm` (job 5353445, the diagonal kept by the
+units in all runs, as it then was by default) gave, in s per model day:
+
+| run | single | double |
+|---|---|---|
+| default | 735 | 1,155 |
+| `--uq-weights` | 632 | 1,046 |
+| `--units 64` | 666 | 1,306 |
+| `--units 256` | 1,000 | 1,499 |
+
+The runs in double precision were identical to the bit with the reference
+job 5273209, and each option to the default of its precision. The coupled
+tangent (`scripts/multi_tl_gpu_hpc.slurm`, `H=1e-6`) gave the same
+statistics with and without `--uq-weights` (jobs 5353447 and 5353448).
+
+The default path without `--dia-unit-dn` (the shared-memory diagonal) has
+not yet been timed with the other two changes.
 
 ### The tangent through the coupling
 
