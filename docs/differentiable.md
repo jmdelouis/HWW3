@@ -1376,6 +1376,58 @@ differences ([GPU model results](wave_results.md)).
   structured grids also run on their triangulated mesh, where the adjoint
   is complete.
 
+### 9.11 The calibration on the coupled IRI grids (planned, 4 December 2026)
+
+The calibration of the ST4 parameters moves to the coupled IRI grids
+(IRIGLOB-7M, ARC-15KM, ANTARC-15KM on one A100), on January 2019 with
+February as the independent validation month. Its costs per model day, in
+GPU-hours on one A100, measured on the coupled grids:
+
+| Run | GPU-hours per model day |
+|---|---|
+| value, single precision | 0.18 |
+| value, double precision | 0.47 (0.29 with `--dia-unit-dn --uq-weights`) |
+| tangent, double precision, one direction | 0.8 to 1.0 |
+| gradient by the adjoint, double precision, every parameter at once | 3.2 |
+
+So the exact gradient of a whole month costs about 115 GPU-hours, and a
+calibration over 1,000. The plan samples the month instead:
+- an f32 chain from calm on 12 December 2018, as the IRI run of WW3, gives
+  restarts every four days;
+- windows of 36 h start from them: 12 h without observations, then 24 h
+  of cost;
+- every cost, tangent and adjoint run is in double precision from the same
+  restarts, so the gradient is that of the cost evaluated.
+
+Two ways compare:
+- Gauss–Newton on the tangents, as on grid v5. With four parameters a
+  Jacobian costs about as much as one gradient by the adjoint, and two or
+  three steps suffice. The adjoint checks $J^T r$ on two windows.
+- L-BFGS on gradients by the adjoint. Its cost does not grow with the
+  number of parameters (the knots of `BETAMAX`$(U)$, M5).
+
+With four windows the first costs about 85 GPU-hours in all, the second
+about 200. Before either runs, the forcing of December 2018 to February
+2019 and the altimeter and buoy data of January and February 2019 have to
+be copied to hpc, which needs Jean-Marc's approval.
+
+The tools are ready on CPU:
+- `cal_obs_iri.py` applies the operators of `cal_obs.py` on the three
+  grids. Each observation goes to the grid that owns its place, and the
+  seeds are written at the sea points of each grid.
+- `cal_iri_window_hpc.slurm` runs one window: the value run, a tangent, or
+  the adjoint.
+- `cal_iri.py` merges the windows for `cal_gn.py` and checks the tangents
+  against the adjoint.
+- `hww3-prop adj-grad-multi` takes `--icef-in`, `--ckpt-dir` (the first
+  level of checkpoints on disk: a window of 36 h then holds about 180 GB
+  of host memory instead of 370) and `--value-out`. Its GPU check is part
+  `cplgrad` of `m4_proto_hpc.slurm`.
+
+On synthetic grids, the derivative of the cost along a tangent equals the
+product of the seeds with that tangent to the last digit, and the
+observations fall on the right grids.
+
 ## 10. Other routes, briefly
 
 | route | effort | why not the main route |
