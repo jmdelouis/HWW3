@@ -1095,7 +1095,7 @@ impl<F: Real> Model<F> {
             None => {
                 let nbuf = itloch.div_ceil(s_k) + (ntloc - itloch).div_ceil(s_k) + 3 + seed.is_some() as usize + ice_on as usize + (s_k > 1) as usize;
                 let (free, _) = cudarc::driver::result::mem_get_info()?;
-                free < nbuf * n * 8 + 2 * k.tape_max + (1 << 30)
+                free < nbuf * n * 8 + 2 * k.tape_max + crate::cuda_adj::ADJ_RESERVE
             }
         };
         bar.tight += tight as usize;
@@ -1848,8 +1848,11 @@ impl<F: Real> Model<F> {
         let client = self.client.clone();
         let e = |c: usize| client.empty(c.max(1) * fb);
         let mut classes = vec!["spectrum", "BETAMAX", "SDSC2", "NLPROP", "BJGAM"];
-        if !dicef.is_empty() {
+        if dicef.iter().any(|&x| x != 0.0) {
             classes.push("ICEF");
+        } else if !dicef.is_empty() {
+            // IRIGLOB-7M takes no ice forcing in ww3_multi.nml: no ice node
+            println!("no ice node in the state: no change of ICEF");
         }
         if dbb.is_some() {
             classes.push("boundary");

@@ -215,6 +215,12 @@ pub struct AdjInfo {
     pub free_min: usize,
 }
 
+/// Device memory the tape and the scratch of the adjoint of the source
+/// terms leave free (bytes): their sizes follow the free memory, and IRIGLOB-7M
+/// came within 1 GiB of the 80 GB of the A100 when they left only 1 GiB
+/// (peak 80,225 MiB, job 5631321).
+pub const ADJ_RESERVE: usize = 4 << 30;
+
 /// The free memory of the device (bytes; 0 if the driver does not say).
 pub fn free_mem() -> usize {
     cudarc::driver::result::mem_get_info().map(|(f, _)| f).unwrap_or(0)
@@ -544,9 +550,10 @@ impl SrceCuda {
         let t0 = std::time::Instant::now();
         unsafe { cudarc::driver::result::memcpy_dtod_async(ptape, va, n * 8, st.cu_stream())? };
         // the tape of a batch and the scratch of the kernels (8 nspec values
-        // per node of a batch, at most the tape) in the free memory
+        // per node of a batch, at most the tape) in the free memory, less
+        // ADJ_RESERVE
         let free = free_mem();
-        let tape_max = tape_max.min(free.saturating_sub(1 << 30) / 2);
+        let tape_max = tape_max.min(free.saturating_sub(ADJ_RESERVE) / 2);
         ensure!(
             tape_max >= 1 << 28,
             "the tape of the adjoint of the source terms does not fit on the device ({:.2} GB free, {np} nodes)",

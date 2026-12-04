@@ -1358,13 +1358,23 @@ differences ([GPU model results](wave_results.md)).
   The whole-step adjoints now keep one copy in three of the spectra before
   the calls of `W3KTP3` and recompute the others. Their dot products are
   unchanged, and their GPU peak drops by 4–7 GB.
-- **Not covered.**
-  - Whole steps of IRIGLOB-7M: the spectra take 12.3 GB in double
-    precision, too large for the copies of a step on one A100.
-  - The boundary spectra of coupled grids, which depend on the state of
-    the grid that feeds them.
-  - The structured grids also run on their triangulated mesh, where the
-    adjoint is complete.
+- **Boundary data, IRIGLOB-7M and the coupled grids (4 December).**
+  - Boundary spectra that depend on the state of the grid that feeds them
+    now take their cotangents. On ARC-15KM the whole propagation of a step
+    agrees to 2.8e-12, and two whole steps agree to 7.7e-13 along the
+    boundary data (job 5635892).
+  - One whole step of IRIGLOB-7M agrees to 5.6e-12 or better (job
+    5631321). It fits on one A100 with the tight plan of the memory: four
+    copies of the spectra (12.3 GB each in double precision), the others
+    recomputed.
+  - The adjoint of the coupled grids of `ww3_multi` (`hww3-prop
+    adj-multi`) ran out of memory in job 5633855. CubeCL's pools sized
+    their pages to the spectra, and the pages the small buffers held kept
+    35 GB more than the buffers of the models. The spectra now get device
+    allocations of their own. The check has not run again yet.
+- **Not covered.** The dot-product test of the coupled grids, above. The
+  structured grids also run on their triangulated mesh, where the adjoint
+  is complete.
 
 ## 10. Other routes, briefly
 

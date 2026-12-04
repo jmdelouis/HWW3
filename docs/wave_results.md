@@ -2643,6 +2643,130 @@ The GPU time from 23 November 07:27 is 61.2 GPU-hours for all the `hww3`
 jobs, of which 6.91 for the adjoint jobs of this chapter. The five jobs of
 the UQ adjoint (4715175, 4715260, 5044219, 5044223, 5044743) took 0.73.
 
+### Boundary data, IRIGLOB-7M and the coupled grids (4 December)
+
+**Boundary data that depend on the state.** In the coupled run, the
+boundary spectra of a polar grid (`BBPI0`, `BBPIN`) come from the spectra
+of IRIGLOB-7M. The adjoint of the UQ scheme now adds the cotangent of each
+boundary point to those of `BBPI0 / CG` and `BBPIN / CG`, with the weights
+of the value kernel, instead of zeroing it, and the checkpoints keep the
+boundary data. The test (`hww3-prop adj-prop --boundary`, `adj-step
+--boundary`) builds boundary data from the state of ARC-15KM at its 1,455
+points of `MAPSTA = 2`. In the restart of a run of ARC-15KM alone those
+points hold zero spectra, which made the boundary direction zero on both
+sides in job 5450927, so the test now gives them the mean spectrum of the
+sea points. Job 5635892:
+
+| Test | `<adj(y), x>` | `<y, tl(x)>` | Relative difference |
+|---|---|---|---|
+| whole propagation of a step (`adj-prop`) | 398.8691 | 398.8691 | 2.8e-12 |
+| two whole steps, boundary direction | 11.73659 | 11.73659 | 7.7e-13 |
+
+Over the two steps the other directions agree to 2.6e-12 or better
+(spectrum 8.3e-13, `BETAMAX` 7.2e-13, `SDSC2` 2.1e-12, `NLPROP` 2.6e-12,
+`BJGAM` 3.3e-15, `ICEF` 3.3e-14), with the same products for the roomy and
+the tight plan of the memory. The GPU peaks are 60.9 GB for `adj-prop`,
+54.2 GB for the roomy plan and 36.4 GB for the tight plan.
+
+**The tight plan of the memory.** When the copies of a step do not fit,
+`StepAdj` keeps only the spectra at the start of the step and one more
+buffer besides the model's and the cotangent: four copies of the spectra.
+The spectra after the geographic step are recomputed once, and those
+before each call of `W3KTP3` from them, with the CubeCL kernels of the
+value run. The cotangent of the source terms is computed in place (each
+node's block reads its cotangent before writing it), and the fourth
+buffer holds the value passes of the source adjoint. Its tape and scratch
+take the free memory of the device less 4 GiB.
+
+**One whole step of IRIGLOB-7M** (`adj-step`, job 5631321), with the tight
+plan, from the restart of the coupled run at 1 January 2019 06 h, with the
+wind and currents:
+
+| Direction | `<adj(y), x>` | `<y, tl(x)>` | Relative difference |
+|---|---|---|---|
+| spectrum | 1,049.671 | 1,049.671 | 5.6e-12 |
+| `BETAMAX` | −3.853276 | −3.853276 | 2.8e-12 |
+| `SDSC2` | −72.53463 | −72.53463 | 1.2e-12 |
+| `NLPROP` | −50.33685 | −50.33685 | 9.5e-13 |
+| `BJGAM` | 71.83564 | 71.83564 | 7.7e-15 |
+
+`ICEF` was zero on both sides: IRIGLOB-7M takes no ice forcing in
+`ww3_multi.nml`, so the check now leaves that direction out when no node
+has ice. The tangent takes 35.0 s per direction. The adjoint takes 131.5 s
+with its value runs:
+
+| Part | Time |
+|---|---|
+| value run | 25.5 s |
+| segments run again | 23.9 s, of which checkpoints 2.0 s |
+| adjoint of the source terms | 34.9 s (value passes 8.0 s, adjoint kernel 26.7 s, 33 batches) |
+| adjoint of the propagation and the forcing | 30.7 s |
+| steps recomputed from their checkpoints | 15.4 s |
+
+The GPU peak was 80,225 MiB, because the tape and the scratch of the
+source adjoint took the free memory less 1 GiB. That reserve is now
+4 GiB.
+
+**The coupled grids** (`hww3-prop adj-multi`, module `model::adjc`). The
+adjoint takes each sync interval of `ww3_multi` back:
+- the outputs of IRIGLOB-7M at the end of the interval, on its state after
+  the feedback;
+- the transpose of the feedback;
+- the adjoints of the steps of the polar grids, with the cotangents of
+  their boundary data;
+- the transpose of the boundary data, with the cotangent of `BBPI0`
+  carried to the interval before;
+- the adjoint of the step of IRIGLOB-7M, with the cotangents of the polar
+  grids parked meanwhile in their models' spectra.
+
+It keeps checkpoints in host memory on two levels: every `k1` intervals,
+then each step of the interval run again. The transposes of the exchanges
+are gathers over transposed tables (`src/cuda/w3cpl_adj.cu`).
+
+Job 5633855 ran 1 h (two sync intervals) in double precision. The tangents
+along the spectra and `BETAMAX` ran in 142.4 s and 143.1 s. Then the
+adjoint ran out of memory. Once the tangents were released, the device
+held 64.3 GB, against about 28 GB of buffers for the three models, and the
+next step allocates three more copies of the IRIGLOB-7M spectra
+(37 GB).
+
+The cause is CubeCL's pools. They size their pages to the largest
+allocation they serve, plus 1 MB. With the spectra among their
+allocations, every page held 12.3 GB, and the small buffers that outlive
+a run kept five such pages. IRIGLOB-7M alone held 39.6 GB after its
+tangents, three such pages (job 5631321).
+
+Buffers of 256 MiB or more of the model (the spectra and their tangents)
+now get device allocations of their own (`model::upload`, CubeCL's
+dedicated allocations), freed to the driver with their handle. The pages
+then follow the next largest buffers, the 0.47 GB work buffers of the UQ
+scheme. This is not run yet.
+
+**The value kernel of the source terms in CUDA C** (`hww3-prop
+--srce-cuda`, part `occsrc`, job 5631321). Nsight Compute is refused on
+hpc, which gives no access to the performance counters. Nsight Systems,
+with the CUDA trace only, gives the launches, times, registers and shared
+memory of each kernel, and the occupancy follows from the limits of the
+A100. The harnesses were repeated 10 times, in double precision. Times are
+per launch.
+
+| Kernel | Registers | Shared memory per node | Nodes per SM (occupancy) | Grid v5 K=4 (18,690 nodes) | IRI settings (18,640 nodes) |
+|---|---|---|---|---|---|
+| CubeCL value `srce_f` | 253–255 | 76,384 B | 2 (12 %) | 73.6 ms | 119.4 ms |
+| CUDA C value `srce_fwd` | 168 | 49,248 B | 3 (19 %) | 69.2 ms | 104.6 ms |
+| CubeCL tangent `srce_tl` | 168 | 53,936 B | 3 (19 %) | 124.2 ms | 198.5 ms |
+| CUDA C adjoint `srce_adj` | 168 | 50,296 B | 3 (19 %) | 224.9 ms | 377.0 ms |
+
+The CUDA API gives 72–80 B of local memory per thread for `srce_fwd` and
+600–608 B for `srce_adj`. The spectra of the two value kernels agree to
+4.2e-15 and 5.4e-15 of each node's largest value. The CUDA C kernel is 6 %
+faster on grid v5 and 12 % faster on the IRI settings. Its speed on the
+coupled IRI run is not measured yet.
+
+The GPU time from 23 November 07:27 is 64.83 GPU-hours for all the `hww3`
+jobs, of which 8.56 for the adjoint jobs of this chapter. The jobs of this
+section (5450927, 5490902, 5631321, 5633855, 5635892) took 1.65.
+
 ## Coastal diagnostics of the buoy scores
 
 At the start of the calibration the buoy $H_s$ is too low (bias −4.85 cm on

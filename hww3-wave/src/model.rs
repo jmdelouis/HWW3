@@ -49,6 +49,28 @@ use rayon::prelude::*;
 use std::marker::PhantomData;
 use std::path::PathBuf;
 
+/// Size in bytes from which a buffer of the model gets a device allocation
+/// of its own (see [`upload`]).
+pub(crate) const DEDICATED_MIN: usize = 256 << 20;
+
+/// `bytes` in a new buffer of the device. A buffer of [`DEDICATED_MIN`]
+/// bytes or more (the spectra and their tangents: 12.3 GB on IRIGLOB-7M in
+/// double precision) gets a device allocation of its own, outside CubeCL's
+/// pools, freed to the driver with its handle: the pages of those pools
+/// take the size of the largest allocation they serve, so with the spectra
+/// among them every page held 12.3 GB, and the small buffers that outlive a
+/// run kept whole pages (the device held 24 GB more than the buffers of the
+/// model after the tangents of `adj-step` on IRIGLOB-7M, job 5631321, and
+/// 35 GB more after those of `adj-multi`, job 5633855, which then ran out of
+/// memory). The values are the same either way.
+pub(crate) fn upload(client: &Client, bytes: &[u8]) -> Handle {
+    if bytes.len() < DEDICATED_MIN {
+        return client.create_from_slice(bytes);
+    }
+    let c = client.clone();
+    client.memory_dedicated_allocation(bytes, move |b| c.create_from_slice(b))
+}
+
 /// Milestone M4: the CUDA C adjoint on the buffers of the model.
 #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
 mod adjm;
@@ -707,17 +729,17 @@ impl<F: Real> Model<F> {
         let fb = std::mem::size_of::<F>();
         let upf = |v: &[f32]| {
             let w: Vec<F> = v.iter().map(|&x| sca::<F>(x)).collect();
-            client.create_from_slice(F::as_bytes(&w))
+            upload(&client, F::as_bytes(&w))
         };
         let upd = |v: &[f64]| {
             let w: Vec<F> = v.iter().map(|&x| <F as crate::backend::Scalar>::of_f64(x)).collect();
-            client.create_from_slice(F::as_bytes(&w))
+            upload(&client, F::as_bytes(&w))
         };
         let upu = |v: &[u32]| client.create_from_slice(u32::as_bytes(v));
         // the spectra of the restart, times `init_factor` in double precision
         let upva = |v: &[f32]| {
             let w: Vec<F> = v.iter().map(|&x| <F as crate::backend::Scalar>::of_f64(x as f64 * cfg.init_factor)).collect();
-            client.create_from_slice(F::as_bytes(&w))
+            upload(&client, F::as_bytes(&w))
         };
         let clats: Vec<f32> = lat.iter().map(|&y| (DERA * y).cos()).collect();
         let clatis: Vec<f32> = clats.iter().map(|c| 1.0 / c).collect();
@@ -1056,7 +1078,7 @@ impl<F: Real> Model<F> {
 
     fn upd(&self, v: &[f64]) -> Handle {
         let w: Vec<F> = v.iter().map(|&x| <F as crate::backend::Scalar>::of_f64(x)).collect();
-        self.client.create_from_slice(F::as_bytes(&w))
+        upload(&self.client, F::as_bytes(&w))
     }
 
     /// Copy a device array of `F` to the host in double precision.
@@ -1067,7 +1089,7 @@ impl<F: Real> Model<F> {
 
     fn upf(&self, v: &[f32]) -> Handle {
         let w: Vec<F> = v.iter().map(|&x| sca::<F>(x)).collect();
-        self.client.create_from_slice(F::as_bytes(&w))
+        upload(&self.client, F::as_bytes(&w))
     }
 
     /// Copy a float buffer to the host, as `f32`.
