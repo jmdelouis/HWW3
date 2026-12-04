@@ -1425,10 +1425,17 @@ The data, on hpc:
   constrained mostly by the altimeters.
 - **Altimeters.** The reprocessed L3 product
   (`WAVE_GLO_PHY_SWH_L3_MY_014_005`) is not mirrored on Datarmor, and the
-  NRT mirror starts in October 2019. The choice is between a download
-  through a Copernicus Marine login and the ESA Sea State CCI v4 L2P files
-  of the CERSAT cache (Jason-3, Sentinel-3A and 3B, SARAL; 4.7 GB for
-  January and February).
+  NRT mirror starts in October 2019. Jean-Marc downloads it with his
+  Copernicus Marine login (`scripts/get_l3_my_2019.sh`).
+  - Its current dataset, `cci_obs-wave_glo_phy-swh_my_l3_PT1S-i_202607`,
+    is the ESA Sea State CCI L3 of every mission, one file a day: 59 files
+    and 1.04 GB for January and February 2019.
+  - Those months have Jason-3, Jason-2, CryoSat-2, SARAL and Sentinel-3A
+    and 3B. CFOSAT was only in the datasets of one mission each, retired in
+    August 2026.
+  - The files hold the CCI variables (`swh`, `swh_adjusted`,
+    `swh_denoised`) and every mission together, so `cal_obs_iri.py` will
+    read them per mission.
 - **Forcing.** 12 December 2018 to 1 March 2019, prepared from the IRI run
   of WW3.
 
