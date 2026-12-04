@@ -3051,6 +3051,22 @@ coupled run itself stays identical to the bit. A CUDA C version of the
 source kernel, behind the option \texttt{--srce-cuda}, uses 168 registers
 instead of 253, fits three nodes per multiprocessor instead of two, and is
 12\,\% faster on the IRI harness, with spectra within $5.4\times10^{-15}$.
+On the full IRI grids, where the CubeCL kernel needs \SI{85}{kB} of shared
+memory per node and fits one node per multiprocessor, the coupled run in
+double precision falls from \SI{1676}{s} to \SI{1068}{s} per model day with
+it, and to \SI{958}{s} with \texttt{--dia-unit-dn --uq-weights}, with $H_s$
+within \SI{3e-9}{m} of the default.
+\item The gradient of a cost on the three coupled grids with respect to the
+source parameters comes from \texttt{adj-grad-multi} (commit
+\texttt{771acdf}). Over one hour, its value run gives the same fields to
+the bit as the coupled run, its derivative along BETAMAX agrees with the
+tangent to $4\times10^{-14}$, and keeping the first level of checkpoints on
+disk (\SI{43}{GB} for two states) gives the same gradient to the bit, so a
+window of 36\,h fits in about \SI{180}{GB} of host memory. The tools of a
+calibration over January 2019 on the coupled grids are ready: the
+observation operator, which sends each observation to the grid that owns
+its place, and one job per window for the value, a tangent or the adjoint
+gradient. A gradient costs about 3.2 A100-hours per model day.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
