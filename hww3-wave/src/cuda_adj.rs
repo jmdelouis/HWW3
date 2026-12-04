@@ -112,6 +112,9 @@ pub struct SrceCuda {
     pub smem_adj: u32,
     /// Registers per thread of the adjoint kernel.
     pub regs_adj: i32,
+    /// The scratch of the value kernel of [`SrceCuda::forward_into`], kept
+    /// from call to call.
+    fwd_scr: std::sync::Mutex<Option<CudaSlice<f64>>>,
 }
 
 /// The per-node inputs of the source terms on the host (layouts of
@@ -320,6 +323,7 @@ impl SrceCuda {
             dtauhf: st.clone_htod(&vec![0.0; t.tauhf.len().max(1)])?,
             tb,
             last_nsub: std::sync::Mutex::new(vec![]),
+            fwd_scr: std::sync::Mutex::new(None),
             ctx,
             st,
             f_fwd,
@@ -404,13 +408,27 @@ impl SrceCuda {
         let st = &self.st;
         let d_ust = st.alloc_zeros::<f64>(np)?;
         let d_dtdyn = st.alloc_zeros::<f64>(np)?;
+        self.forward_into(d, va, raw(&d_ust, st), raw(&d_dtdyn, st), dtg, np)
+    }
+
+    /// [`SrceCuda::forward_dev`] writing u* and the mean dynamic step of
+    /// each node to `ust` and `dtdyn` (`np` values each): the source terms
+    /// of the value runs of the model in double precision with
+    /// [`crate::model::Config::srce_cuda`]. Synchronous.
+    pub fn forward_into(&self, d: &SrceDev, va: u64, ust: u64, dtdyn: u64, dtg: f64, np: usize) -> Result<()> {
+        let st = &self.st;
         // the scratch of the value kernel: 3 nspec values per node of a launch
         let nb = np.clamp(1, 1 << 16);
-        let d_scr = st.alloc_zeros::<f64>(3 * self.nk * self.nth * nb)?;
+        let need = 3 * self.nk * self.nth * nb;
+        let mut scr = self.fwd_scr.lock().map_err(|_| anyhow!("the scratch of the value kernel"))?;
+        if scr.as_ref().is_none_or(|s| s.len() < need) {
+            *scr = Some(st.alloc_zeros::<f64>(need)?);
+        }
+        let ps = raw(scr.as_ref().expect("scratch"), st);
         let mut b0 = 0usize;
         while b0 < np {
             let n = nb.min(np - b0);
-            self.launch_fwd(d, va, raw(&d_ust, st), raw(&d_dtdyn, st), dtg, np, b0, n, [0; 3], 0, raw(&d_scr, st))?;
+            self.launch_fwd(d, va, ust, dtdyn, dtg, np, b0, n, [0; 3], 0, ps)?;
             b0 += n;
         }
         st.synchronize()?;

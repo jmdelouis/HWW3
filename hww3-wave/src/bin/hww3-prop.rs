@@ -1038,6 +1038,9 @@ fn perturbations(a: &Args, cfg: &mut Config) -> Result<()> {
     // --uq-weights: the weights of the averaging of the UQ scheme once per
     // frequency and step (uq_weights, uq_average_w)
     cfg.uq_weights |= a.flags.contains("--uq-weights");
+    // --srce-cuda: the source terms of the value runs in double precision by
+    // the CUDA C value kernel of the adjoint (feature cuda-c)
+    cfg.srce_cuda |= a.flags.contains("--srce-cuda");
     // --dia-unit-dn: the diagonal of the DIA kept by each unit of the value
     // source kernel (SourceKernel::unit_dn)
     cfg.dia_unit_dn |= a.flags.contains("--dia-unit-dn");

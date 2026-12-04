@@ -168,6 +168,11 @@ pub struct Config {
     /// ([`crate::srce::SourceKernel::unit_dn`], option `--dia-unit-dn`):
     /// round-off differences, off by default.
     pub dia_unit_dn: bool,
+    /// In double precision with the feature `cuda-c`, the source terms of
+    /// the value runs by the CUDA C value kernel of the adjoint
+    /// ([`crate::cuda_adj::SrceCuda::forward_into`]) instead of the CubeCL
+    /// kernel (option `--srce-cuda`): round-off differences, off by default.
+    pub srce_cuda: bool,
     /// `WCOR1`, `WCOR2` of `&MISC` with the `WCOR` switch (the bias
     /// correction of the wind speed above `WCOR1`, `W3UWND`); `None`: off
     /// (the HWW3 runs). [`Model::new_uq`] sets it from the namelists of the
@@ -204,6 +209,7 @@ impl Default for Config {
             restart_struct: false,
             uq_weights: false,
             dia_unit_dn: false,
+            srce_cuda: false,
             wcor: None,
         }
     }
@@ -436,6 +442,10 @@ pub struct Model<F: Real> {
     src: Option<SourceKernel<F>>,
     /// The ice and reflection step after the sources, when asked for.
     iceref: Option<crate::srce_ice::IceRefState<F>>,
+    /// The CUDA C value kernel of the source terms with
+    /// [`Config::srce_cuda`] (built at the first step that needs it).
+    #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
+    srce_cu: Option<crate::cuda_adj::SrceCuda>,
     /// Length of the tail-stress table of the source kernel.
     src_ntab: usize,
     /// The tables of the source kernel on the host (for the diagnostic
@@ -884,6 +894,8 @@ impl<F: Real> Model<F> {
             ice_c: rs.ice.clone(),
             src,
             iceref,
+            #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
+            srce_cu: None,
             src_ntab,
             src_tables,
             nest,
@@ -1526,6 +1538,11 @@ impl<F: Real> Model<F> {
 
     /// `W3SRCE` at every node with `MAPSTA = 1` (call after the propagation).
     pub fn sources(&mut self) {
+        #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
+        if self.cfg.srce_cuda && self.tl.is_none() && self.src.is_some() && std::mem::size_of::<F>() == 8 {
+            self.sources_cuda();
+            return;
+        }
         let Some(k) = self.src.as_ref() else { return };
         let mut t = std::time::Instant::now();
         let args = SrceArgs {

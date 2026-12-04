@@ -1457,6 +1457,42 @@ impl<F: Real> Model<F> {
         Ok(())
     }
 
+    /// The source terms of one step of a value run by the CUDA C value
+    /// kernel ([`Config::srce_cuda`]), then the ice step and the reflection
+    /// when they run, as [`Model::sources`] does with the CubeCL kernel.
+    pub(crate) fn sources_cuda(&mut self) {
+        let mut t = std::time::Instant::now();
+        if self.srce_cu.is_none() {
+            let tables = self.src_tables.as_ref().expect("the tables of the source terms");
+            self.srce_cu = Some(crate::cuda_adj::SrceCuda::new(tables, self.nk, self.nth).expect("the CUDA C kernels of the source terms"));
+        }
+        let d = crate::cuda_adj::SrceDev {
+            wn: self.dptr(&self.d_wn),
+            cg: self.dptr(&self.d_cg),
+            dw: self.dptr(&self.d_dw),
+            u10: self.dptr(&self.d_u10),
+            u10d: self.dptr(&self.d_u10d),
+            ice: self.dptr(&self.d_ice),
+            d50: self.dptr(&self.d_d50),
+            psic: self.dptr(&self.d_psic),
+            nflag: self.dptr(&self.d_nflag),
+        };
+        let (pva, pust, pdt) = (self.dptr(&self.d_va), self.dptr(&self.d_ust), self.dptr(&self.d_dtdyn));
+        self.sync();
+        let k = self.srce_cu.as_ref().expect("CUDA C source terms");
+        k.forward_into(&d, pva, pust, pdt, self.cfg.dtg as f64, self.np).expect("the CUDA C source terms");
+        if self.profile {
+            self.tick(5, &mut t);
+            self.substep_stats();
+            t = std::time::Instant::now();
+        }
+        if let Some(ir) = self.iceref.as_ref() {
+            ir.launch(&self.client, &self.d_va, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, self.np, self.nk, self.nth, self.cfg.dtg)
+                .expect("ice and reflection step");
+        }
+        self.tick(if self.profile { 6 } else { 5 }, &mut t);
+    }
+
     /// A bound of the dynamic sub-steps of the source terms of each node in
     /// the step just run, the size of the tape of their adjoint (empty
     /// without the source terms): `DTDYN` is the mean of the steps of the
