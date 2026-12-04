@@ -127,21 +127,46 @@
 //!     scripts/cal_obs.py seed), with two levels of checkpoints in host
 //!     memory (every K steps, default the square root of the steps): dJ/dln p
 //!     of BETAMAX, SDSC2, NLPROP, BJGAM and dJ/dc_k of BETAMAX(U).
-//! hww3-prop adj-step <grid dir> --restart FILE [forcing and --ice-ref as for run] [--steps N] [--k1 K]   (feature cuda-c)
+//! hww3-prop adj-step <grid dir> --restart FILE [forcing and --ice-ref as for run] [--steps N] [--k1 K] [--boundary] [--tight|--roomy]   (feature cuda-c)
 //!     Milestone M4: the dot-product tests of the adjoint of N whole steps
 //!     (default 6) against their tangent, for the spectra at the start and
 //!     BETAMAX, SDSC2, NLPROP and BJGAM, through the driver with two levels
 //!     of checkpoints (every K steps, default 3), with the times and the size
 //!     of the checkpoints; on a grid directory of the UQ scheme, with the
-//!     adjoint of W3XYP3 (hww3_wave::cuda_uq).
-//! hww3-prop adj-prop <grid dir> --restart FILE [forcing as for run] [--only theta,k,geo,propagate]   (feature cuda-c)
+//!     adjoint of W3XYP3 (hww3_wave::cuda_uq), and with --boundary, boundary
+//!     data that depend on the state at its points of MAPSTA = 2 as in a
+//!     coupled grid, their tangents one more direction. --tight keeps only
+//!     the spectra at the start of each step on the device and recomputes
+//!     the others (four buffers of spectra, as IRIGLOB-7M needs in double
+//!     precision), --roomy keeps those before the parts of the step; by
+//!     default the tight plan is taken when the other does not fit.
+//! hww3-prop adj-multi CONFIG.json [options of multi] [--hours H] [--k1 K] [--only spectrum,BETAMAX,SDSC2,NLPROP,BJGAM]   (feature cuda-c)
+//!     Milestone M4: the dot-product tests of the adjoint of the grids of
+//!     multi coupled on one GPU over H hours (default 1) in double
+//!     precision, against the tangent of the same run: x a random change of
+//!     the spectra of every grid at the start, or a relative change of each
+//!     parameter in every grid, y random cotangents of the spectra of every
+//!     grid at the end and of H_s and T_m02 of every grid at each full hour;
+//!     the adjoint takes each sync interval back (the outputs of the regular
+//!     grid, the feedback, the steps of the polar grids with their boundary
+//!     data, the boundary data, the step of the regular grid) with
+//!     checkpoints every K intervals (default 2).
+//! hww3-prop adj-grad-multi CONFIG.json [options of multi] --hours H --seeds DIR [--k1 K]   (feature cuda-c)
+//!     Milestone M4: the gradient of a cost of the hourly H_s and T_m02 of
+//!     the coupled grids over H hours by the adjoint, from the derivatives of
+//!     the cost with respect to those fields of each grid (hsb_,
+//!     t02b_YYYYMMDDHH.f64 in DIR/NAME, NAME the name of the grid in the
+//!     configuration): dJ/dln p of BETAMAX, SDSC2, NLPROP, BJGAM summed over
+//!     the grids (and per grid), dJ/dc_k of BETAMAX(U); checkpoints every K
+//!     intervals (default the square root of their number).
+//! hww3-prop adj-prop <grid dir> --restart FILE [forcing as for run] [--only theta,k,geo,propagate] [--boundary]   (feature cuda-c)
 //!     Milestone M4: after the first step's forcing, the dot-product tests
 //!     of the CUDA C adjoint of the propagation (hww3_wave::cuda_prop)
 //!     against the tangent kernels in double precision: the refraction, the
 //!     frequency shift, the geographic propagation of three frequencies and
 //!     the whole propagation of the step, with the times; on a grid directory
-//!     of the UQ scheme, the geographic step of W3XYP3 (hww3_wave::cuda_uq).
-//!     --only keeps some of the parts.
+//!     of the UQ scheme, the geographic step of W3XYP3 (hww3_wave::cuda_uq),
+//!     with --boundary as for adj-step. --only keeps some of the parts.
 //! hww3-prop check-ktp3 <grid dir> --restart FILE [forcing as for run]
 //!     One step's forcing, then one W3KTP3 call on the GPU compared with
 //!     the CPU transcription of W3KTP3 (hww3_wave::cpu) on a sample of nodes.
@@ -612,7 +637,8 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
 /// The model in double precision of the M4 checks: on the triangles of
 /// `geo`, or with the UQ scheme of the grid directory when `geo` is `None`
 /// (the global steps of `ww3_shel`, built as a tangent run so that the
-/// scheme has its tangent buffers).
+/// scheme has its tangent buffers, with the options of `run` such as
+/// `--restart-struct`).
 #[cfg(feature = "cuda-c")]
 fn adj_model(client: cubecl::client::Client, grid: &Grid, geo: Option<&Geometry>, a: &Args, inp: &Inputs) -> Result<Model<f64>> {
     match geo {
@@ -622,10 +648,23 @@ fn adj_model(client: cubecl::client::Client, grid: &Grid, geo: Option<&Geometry>
             let setup = hww3_wave::uqgrid::UqSetup::read(&a.grid)?;
             println!("{}: UQ scheme of a structured grid, {} sea points", a.grid.display(), grid.lon.len());
             let mut cfg = Config::default();
+            perturbations(a, &mut cfg)?;
             cfg.tangent = Some("INIT".into());
             Model::<f64>::new_uq(client, grid, &setup, inp, cfg)
         }
     }
+}
+
+/// `--boundary` of `adj-prop` and `adj-step`: boundary data that depend on
+/// the state at the boundary points of the structured grid, with their
+/// tangents, as in a coupled grid ([`Model::uq_boundary_test_data`]).
+#[cfg(feature = "cuda-c")]
+fn adj_boundary(m: &mut Model<f64>, a: &Args) -> Result<()> {
+    if a.flags.contains("--boundary") {
+        let nb = m.uq_boundary_test_data()?;
+        println!("boundary data that depend on the state at {nb} boundary points, with their tangents");
+    }
+    Ok(())
 }
 
 /// `check-uq`: the GPU geographic step of the UQ scheme against the CPU
@@ -1583,6 +1622,34 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
     Ok(())
 }
 
+/// `adj-multi CONFIG.json` and `adj-grad-multi CONFIG.json`: the adjoint of
+/// the grids of `multi` coupled on one GPU, in double precision, with the
+/// configuration of the models as `multi` sets it.
+#[cfg(feature = "cuda-c")]
+fn adj_multi(a: &Args) -> Result<()> {
+    let start = a.opts.get("--start").map(|s| Time::parse(s)).transpose()?;
+    let mut cfg = Config::default();
+    perturbations(a, &mut cfg)?;
+    if let Some(u) = a.opts.get("--units") {
+        cfg.units = u.parse()?;
+    }
+    cfg.flcth = !a.flags.contains("--no-cth");
+    cfg.flck = !a.flags.contains("--no-ck");
+    let hours: f64 = a.opts.get("--hours").map(|s| s.parse()).transpose()?.unwrap_or(1.0);
+    let k1: Option<usize> = a.opts.get("--k1").map(|s| s.parse()).transpose()?;
+    let device = Device::cuda(0);
+    let client = hww3_wave::burn_ext::client(&device)?;
+    let rep = if a.cmd == "adj-multi" {
+        let dirs: Vec<String> = a.opts.get("--only").map(|s| s.split(',').map(String::from).collect()).unwrap_or_else(|| ["spectrum", "BETAMAX", "SDSC2", "NLPROP", "BJGAM"].map(String::from).to_vec());
+        Model::<f64>::coupled_adj_check(client, &a.grid, start, cfg, hours, k1.unwrap_or(2), &dirs)?
+    } else {
+        let seeds = PathBuf::from(a.opts.get("--seeds").ok_or_else(|| anyhow::anyhow!("adj-grad-multi needs --seeds DIR"))?);
+        Model::<f64>::coupled_adj_grad(client, &a.grid, start, cfg, hours, k1, &seeds)?
+    };
+    println!("{}", serde_json::to_string(&rep)?);
+    Ok(())
+}
+
 /// `multi --check-exchange`: both exchanges of the GPU against their CPU
 /// transcriptions ([`hww3_wave::couple::stage_boundary`],
 /// [`hww3_wave::couple::feedback`]) on the spectra of the start.
@@ -1629,6 +1696,10 @@ fn main() -> Result<()> {
     if a.cmd == "multi" {
         // the second argument is the configuration, not a grid
         return if a.flags.contains("--f64") { multi::<f64>(&a) } else { multi::<f32>(&a) };
+    }
+    #[cfg(feature = "cuda-c")]
+    if a.cmd == "adj-multi" || a.cmd == "adj-grad-multi" {
+        return adj_multi(&a);
     }
     if a.cmd == "restart-copy" {
         // the second argument is the restart, not a grid
@@ -1824,8 +1895,19 @@ fn main() -> Result<()> {
             let steps: usize = a.opts.get("--steps").map(|s| s.parse()).transpose()?.unwrap_or(6);
             let k1: usize = a.opts.get("--k1").map(|s| s.parse()).transpose()?.unwrap_or(3);
             let mut m = adj_model(client, &grid, geo.as_ref(), &a, &inp)?;
+            adj_boundary(&mut m, &a)?;
             let d = m.dtauhf_unit(&inp)?;
-            let rep = m.adj_step_check(&inp, steps, k1, &d)?;
+            // --tight: the tight plan of the memory in every step (as on
+            // IRIGLOB-7M), --roomy: never; by default when the roomy plan
+            // does not fit
+            let tight = if a.flags.contains("--tight") {
+                Some(true)
+            } else if a.flags.contains("--roomy") {
+                Some(false)
+            } else {
+                None
+            };
+            let rep = m.adj_step_check(&inp, steps, k1, &d, tight)?;
             println!("{}", serde_json::to_string(&rep)?);
             Ok(())
         }
@@ -1847,6 +1929,7 @@ fn main() -> Result<()> {
                 ice_ref: None,
             };
             let mut m = adj_model(client, &grid, geo.as_ref(), &a, &inp)?;
+            adj_boundary(&mut m, &a)?;
             let only: Option<Vec<String>> = a.opts.get("--only").map(|s| s.split(',').map(String::from).collect());
             let rep = m.adj_prop_check(only.as_deref())?;
             println!("{}", serde_json::to_string(&rep)?);

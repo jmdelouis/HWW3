@@ -411,14 +411,37 @@ extern "C" __global__ void uq_boundary_f(double *q, const uint *bsea, const uint
     q[(size_t)th * ng + k] = (rd1 * bb0[o] + rd2 * bbn[o]) * cl[i];
 }
 
-// adjoint of the boundary spectra: zero cotangent at the boundary points
-extern "C" __global__ void uq_boundary_adj(double *qb, const uint *bsea, const uint *ksea, const double *ptab, uint ik, uint ng, uint nbnd, uint sub)
+// adjoint of the boundary spectra: the cotangent at the boundary points goes
+// to those of BBPI0 / CG and BBPIN / CG (bb0b, bbnb: added to; null: the
+// boundary data do not depend on the state), then is zero (the boundary
+// overwrites the points)
+extern "C" __global__ void uq_boundary_adj(double *qb, const uint *bsea, const uint *ksea, double *bb0b, double *bbnb, const double *cl,
+                                           const double *ptab, uint ik, uint ng, uint nbnd, uint sub, float dt0f, float dtnf, float dtgf)
 {
     size_t g = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (g >= (size_t)NTH * nbnd) return;
     uint th = g / nbnd, b = g - (size_t)th * nbnd;
-    if (!((double)sub < ptab[(ik * NTH + th) * 8u])) return;
-    qb[(size_t)th * ng + ksea[bsea[b]]] = 0.0;
+    uint isp = ik * NTH + th;
+    double nt = ptab[isp * 8u];
+    if (!((double)sub < nt)) return;
+    uint i = bsea[b];
+    size_t k = (size_t)th * ng + ksea[i];
+    if (bb0b != nullptr) {
+        double dtn = (double)dtnf;
+        double rd1 = (double)dt0f - (double)dtgf * (nt - (double)(sub + 1u)) / nt;
+        double rd2 = 1.0;
+        if (dtn > fl(0.001f)) {
+            rd2 = fmin(1.0, fmax(0.0, rd1 / dtn));
+            rd1 = 1.0 - rd2;
+        } else {
+            rd1 = 0.0;
+        }
+        size_t o = (size_t)b * NK * NTH + isp;
+        double v = qb[k] * cl[i];
+        bb0b[o] += rd1 * v;
+        bbnb[o] += rd2 * v;
+    }
+    qb[k] = 0.0;
 }
 
 // VA = max(0, CG / CLATS Q) at MAPSTA > 0, Q at MAPSTA < 0 (values)

@@ -83,7 +83,10 @@ impl<F: Real> Model<F> {
 
     /// The arrays of the UQ scheme of the step for
     /// [`crate::cuda_uq::UqAdjCuda`], if the model runs it.
-    pub(crate) fn uq_ptrs(&self) -> Option<crate::cuda_uq::UqPtrs> {
+    /// The arrays of the UQ scheme for [`crate::cuda_uq::UqAdjCuda`], with
+    /// `bb` the cotangents of the boundary data (none: they do not depend on
+    /// the state).
+    pub(crate) fn uq_ptrs(&self, bb: Option<(u64, u64)>) -> Option<crate::cuda_uq::UqPtrs> {
         let u = self.uq.as_ref()?;
         let (dt0, dtn) = self.boundary_rd();
         let pp = &u.pg.params;
@@ -101,6 +104,8 @@ impl<F: Real> Model<F> {
             bsea: self.dptr(&self.d_bnode),
             bb0: self.dptr(&self.d_bb0),
             bbn: self.dptr(&self.d_bbn),
+            bb0b: bb.map_or(0, |b| b.0),
+            bbnb: bb.map_or(0, |b| b.1),
             np: self.np as u32,
             nx: u.tables.nx as u32,
             ny: u.tables.ny as u32,
@@ -118,9 +123,11 @@ impl<F: Real> Model<F> {
     /// The adjoint of the geographic step of frequency `ik`: `va` the spectra
     /// before it, `ab` the cotangent after it, replaced by that before it;
     /// the UQ scheme with `ku` when the model runs it, otherwise the N scheme
-    /// on the triangles.
-    pub(crate) fn geographic_adj(&self, pc: &PropCuda, ku: Option<&crate::cuda_uq::UqAdjCuda>, ik: usize, va: u64, ab: u64) -> Result<()> {
-        match (ku, self.uq.as_ref(), self.uq_ptrs()) {
+    /// on the triangles. With the UQ scheme and boundary data that depend on
+    /// the state (coupled grids), `bb` gets the cotangents of `BBPI0 / CG`
+    /// and `BBPIN / CG` added.
+    pub(crate) fn geographic_adj(&self, pc: &PropCuda, ku: Option<&crate::cuda_uq::UqAdjCuda>, ik: usize, va: u64, ab: u64, bb: Option<(u64, u64)>) -> Result<()> {
+        match (ku, self.uq.as_ref(), self.uq_ptrs(bb)) {
             (Some(ku), Some(u), Some(p)) => {
                 let secs = (self.time.secs() - Time(self.time.0, 0).secs()) as f64;
                 let yf0 = crate::uqgrid::yfirst(secs, self.cfg.dtg as f64);
@@ -175,6 +182,50 @@ impl<F: Real> Model<F> {
         Ok(())
     }
 
+    /// For the checks of the adjoint of boundary data that depend on the
+    /// state, as in the coupled grids (`hww3-prop adj-prop --boundary`,
+    /// `adj-step --boundary`): the boundary points of a structured grid
+    /// (`MAPSTA = 2`) get `BBPI0 / CG` at the time of the model and
+    /// `BBPIN / CG` two hours later, the spectra of the model at those points
+    /// over their group velocity times random factors in [0.5, 1.5], and
+    /// random tangents relative to them. Returns the number of boundary
+    /// points.
+    pub fn uq_boundary_test_data(&mut self) -> Result<usize> {
+        if self.uq.is_none() {
+            bail!("boundary data that depend on the state need the UQ scheme of a structured grid");
+        }
+        let nb = self.uq_boundary_init();
+        if nb == 0 {
+            bail!("the grid has no boundary points (MAPSTA = 2)");
+        }
+        let (np, nk, nth) = (self.np, self.nk, self.nth);
+        let nspec = nk * nth;
+        let va = self.download_f64(&self.d_va);
+        let cg = self.download_f64(&self.d_cg);
+        let mut rng = Lcg(2028);
+        let bnode = self.bnode.clone();
+        let data = |rng: &mut Lcg| -> (Vec<f64>, Vec<f64>) {
+            let r = rng.vec(nb * nspec, 0.5, 1.5);
+            let v: Vec<f64> = (0..nb * nspec)
+                .map(|o| {
+                    let (b, isp) = (o / nspec, o % nspec);
+                    let (ik, th) = (isp / nth, isp % nth);
+                    let i = bnode[b] as usize;
+                    va[(ik * np + i) * nth + th] / cg[(ik + 1) * np + i] * r[o]
+                })
+                .collect();
+            let d = rng.vec(nb * nspec, -1.0, 1.0).iter().zip(&v).map(|(a, b)| a * b).collect();
+            (v, d)
+        };
+        let t = self.time;
+        for tt in [t, Time::from_secs(t.secs() + 7200)] {
+            let (v, d) = data(&mut rng);
+            let (hv, hd) = (self.upd(&v), self.upd(&d));
+            self.uq_push_boundary(hv, Some(hd), tt);
+        }
+        Ok(nb)
+    }
+
     /// Milestone M4 (`hww3-prop adj-prop`): the dot-product tests of the CUDA
     /// C adjoint of the propagation against the tangent kernels of
     /// [`crate::prop_tl`] on the state after [`Model::prepare`], for the
@@ -184,7 +235,11 @@ impl<F: Real> Model<F> {
     /// for random `x` (relative to the spectra) and `y`, with the times of
     /// the tangent and of the adjoint.
     ///
-    /// `only` keeps the parts named (`theta`, `k`, `geo`, `propagate`).
+    /// `only` keeps the parts named (`theta`, `k`, `geo`, `propagate`). On a
+    /// structured grid with boundary data that depend on the state
+    /// ([`Model::uq_boundary_test_data`]), `x` also changes `BBPI0 / CG` and
+    /// `BBPIN / CG` along their tangents, and `<adjoint(y), x>` adds the
+    /// products of their cotangents.
     pub fn adj_prop_check(&mut self, only: Option<&[String]>) -> Result<serde_json::Value> {
         if std::mem::size_of::<F>() != 8 {
             bail!("adj-prop needs the model in double precision (--f64)");
@@ -221,6 +276,12 @@ impl<F: Real> Model<F> {
                 d_den: e(np),
             });
         }
+        // the tangents of the boundary data, with their cotangents
+        let nbs = self.nbnd * nk * nth;
+        let dbb = match (&self.uq, &self.tl_bb) {
+            (Some(_), Some((d0, dn))) if self.nbnd > 0 => Some((self.download_f64(d0), self.download_f64(dn))),
+            _ => None,
+        };
         let mut rows = vec![];
         let geo_ik = [0usize, nk / 2, nk - 1];
         let mut parts: Vec<(String, Option<usize>)> = vec![("theta".into(), None), ("k".into(), None)];
@@ -261,6 +322,11 @@ impl<F: Real> Model<F> {
             let d_va0 = self.upd(&va0);
             let d_ab = self.upd(&ybar);
             let d_w = if gik.is_some() { self.client.empty(8) } else { self.upd(&va0) };
+            let bbb = match dbb {
+                Some(_) => Some((pc.st.alloc_zeros::<f64>(nbs)?, pc.st.alloc_zeros::<f64>(nbs)?)),
+                None => None,
+            };
+            let pbb = bbb.as_ref().map(|(a, b)| (raw_ptr(a, &pc.st), raw_ptr(b, &pc.st)));
             self.sync();
             let t1 = std::time::Instant::now();
             let kp = self.ktp3_ptrs();
@@ -274,7 +340,7 @@ impl<F: Real> Model<F> {
                     pc.st.synchronize()?;
                 }
                 (_, Some(ik)) => {
-                    self.geographic_adj(&pc, ku.as_ref(), ik, self.dptr(&d_va0), self.dptr(&d_ab))?;
+                    self.geographic_adj(&pc, ku.as_ref(), ik, self.dptr(&d_va0), self.dptr(&d_ab), pbb)?;
                 }
                 _ => {
                     // the values of the step from va0 (the model without its
@@ -304,7 +370,7 @@ impl<F: Real> Model<F> {
                     }
                     if self.cfg.flcx {
                         for ik in (0..nk).rev() {
-                            self.geographic_adj(&pc, ku.as_ref(), ik, self.dptr(&d_g), self.dptr(&d_ab))?;
+                            self.geographic_adj(&pc, ku.as_ref(), ik, self.dptr(&d_g), self.dptr(&d_ab), pbb)?;
                         }
                     }
                     for c in (0..itloch).rev() {
@@ -314,7 +380,10 @@ impl<F: Real> Model<F> {
             }
             let t_adj = t1.elapsed().as_secs_f64();
             let abar = self.download_f64(&d_ab);
-            let lhs = dot(&abar, &dva);
+            let mut lhs = dot(&abar, &dva);
+            if let (Some((b0, bn)), Some((d0, dn))) = (bbb.as_ref(), dbb.as_ref()) {
+                lhs += dot(&pc.st.clone_dtoh(b0)?, d0) + dot(&pc.st.clone_dtoh(bn)?, dn);
+            }
             let rel = (lhs - rhs).abs() / rhs.abs().max(1e-300);
             println!("{name:<22} {lhs:>14.6e} {rhs:>14.6e} {rel:>10.2e} {t_tl:>10.4} {t_adj:>10.4}");
             rows.push(serde_json::json!({"part": name, "adj": lhs, "tl": rhs, "rel": rel, "t_tl": t_tl, "t_adj": t_adj}));
@@ -323,7 +392,7 @@ impl<F: Real> Model<F> {
             self.tl = None;
         }
         self.d_va = self.upd(&va0);
-        Ok(serde_json::json!({"time": self.time.to_string(), "ntloc": ntloc, "itloch": itloch, "uq": self.uq.is_some(), "rows": rows}))
+        Ok(serde_json::json!({"time": self.time.to_string(), "ntloc": ntloc, "itloch": itloch, "uq": self.uq.is_some(), "boundary": dbb.is_some(), "rows": rows}))
     }
 }
 
@@ -337,19 +406,22 @@ impl<F: Real> Model<F> {
 /// diameter `ICEF` of the ice step; the forcing readers are kept as the times
 /// of their records and reopened on restore.
 pub struct Snap {
-    time: Time,
+    pub(crate) time: Time,
     itstep: u64,
-    va: Vec<f64>,
+    pub(crate) va: Vec<f64>,
     /// A bound of the dynamic sub-steps of the source terms of each node in
     /// the step (known once the step has run; empty otherwise).
-    nsub: Vec<u32>,
+    pub(crate) nsub: Vec<u32>,
     /// The end of the step (known once the step has run).
-    t_end: Option<Time>,
+    pub(crate) t_end: Option<Time>,
     /// The global steps of the UQ scheme (`W3Steps` carries the call under
     /// way from step to step).
     uq_steps: Option<crate::uqgrid::W3Steps>,
+    /// `BBPI0 / CG` and `BBPIN / CG` of a structured grid fed by another one
+    /// (in double precision; their times in `tbpi0`, `tbpin`).
+    uq_bb: Option<(Vec<f64>, Vec<f64>)>,
     wn: Vec<f64>,
-    cg: Vec<f64>,
+    pub(crate) cg: Vec<f64>,
     icef: Vec<f64>,
     dw: Vec<f32>,
     wlv: Vec<f32>,
@@ -380,6 +452,7 @@ impl Snap {
         8 * (self.va.len() + self.wn.len() + self.cg.len() + self.icef.len())
             + 4 * (self.dw.len() + self.wlv.len() + self.mapsta.len() + self.mapst2.len() + self.ice_c.len())
             + 4 * (self.c0.0.len() * 4 + self.w0.0.len() * 4 + self.bbpi0.len() + self.bbpin.len())
+            + self.uq_bb.as_ref().map_or(0, |(a, b)| 8 * (a.len() + b.len()))
     }
 
     /// Model time at the start of the step.
@@ -408,8 +481,36 @@ fn reopen(p: &PathBuf, until: Option<Time>, eof: bool) -> Result<Fields> {
     Ok(f)
 }
 
+/// The cotangents of the boundary data of a grid fed by another one
+/// (`BBPI0 / CG`, `BBPIN / CG`, `[b nspec + isp]`), added to by the adjoint
+/// of the UQ scheme.
+pub struct BoundaryBar {
+    /// The cotangent of `BBPI0 / CG`.
+    pub b0: cudarc::driver::CudaSlice<f64>,
+    /// The cotangent of `BBPIN / CG`.
+    pub bn: cudarc::driver::CudaSlice<f64>,
+}
+
+impl std::fmt::Debug for BoundaryBar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BoundaryBar({} values)", self.b0.len())
+    }
+}
+
+impl BoundaryBar {
+    /// Zero cotangents of `n` values on the stream `st`.
+    pub fn zeros(st: &std::sync::Arc<cudarc::driver::CudaStream>, n: usize) -> Result<BoundaryBar> {
+        Ok(BoundaryBar { b0: st.alloc_zeros::<f64>(n)?, bn: st.alloc_zeros::<f64>(n)? })
+    }
+
+    /// The raw pointers of the two cotangents.
+    pub fn ptrs(&self, st: &cudarc::driver::CudaStream) -> (u64, u64) {
+        (raw_ptr(&self.b0, st), raw_ptr(&self.bn, st))
+    }
+}
+
 /// The cotangents gathered over the steps by the adjoint.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct StepBar {
     /// Cotangents of `BETAMAX`, `SDSC2`, `NLPROP`, `BJGAM` and of the
     /// coefficients of `BETAMAX(U)` ([`crate::cuda_adj::NPB`] values, summed
@@ -435,6 +536,13 @@ pub struct StepBar {
     /// (a node with more sub-steps than its tape held) and the steps whose
     /// sub-steps were counted by a value pass of their own.
     pub srce: [f64; 5],
+    /// The cotangents of the boundary data of a grid fed by another one (the
+    /// UQ scheme with boundary data that depend on the state); `None`: they
+    /// do not depend on the state.
+    pub bb: Option<BoundaryBar>,
+    /// The steps taken back with the tight plan of the memory
+    /// ([`StepAdj::tight`]).
+    pub tight: usize,
 }
 
 /// The names of the parts of [`StepBar::parts`]: the restore of the
@@ -447,14 +555,17 @@ pub const STEP_PARTS: [&str; 8] = ["restore", "forcing", "propagation", "sources
 impl StepBar {
     /// No cotangent and no time yet.
     pub fn new() -> StepBar {
-        StepBar { par: vec![0.0; crate::cuda_adj::NPB], secs: [0.0; 3], secs_runs: [0.0; 3], icef: vec![], parts: [0.0; 8], wait: 0.0, srce: [0.0; 5] }
+        StepBar { par: vec![0.0; crate::cuda_adj::NPB], secs: [0.0; 3], secs_runs: [0.0; 3], icef: vec![], parts: [0.0; 8], wait: 0.0, srce: [0.0; 5], bb: None, tight: 0 }
     }
 
     /// The parts of the adjoint steps as text.
     pub fn parts_text(&self) -> String {
         let p = STEP_PARTS.iter().zip(&self.parts).map(|(n, t)| format!("{n} {t:.1}")).collect::<Vec<_>>().join(", ");
         let s = &self.srce;
-        format!("{p} s (source adjoint: value passes {:.1} s, adjoint kernel {:.1} s, {} batches, {} run again, {} steps counted)", s[0], s[1], s[2], s[3], s[4])
+        format!(
+            "{p} s (source adjoint: value passes {:.1} s, adjoint kernel {:.1} s, {} batches, {} run again, {} steps counted); {} steps in the tight plan of the memory",
+            s[0], s[1], s[2], s[3], s[4], self.tight
+        )
     }
 }
 
@@ -472,19 +583,30 @@ impl Default for StepBar {
 pub struct SnapCopier {
     ctx: std::sync::Arc<cudarc::driver::CudaContext>,
     st: std::sync::Arc<cudarc::driver::CudaStream>,
-    stage: cudarc::driver::CudaSlice<f64>,
+    n: usize,
+    stage: Option<cudarc::driver::CudaSlice<f64>>,
     pool: Vec<Vec<f64>>,
     pending: Option<std::thread::JoinHandle<Result<Vec<f64>>>>,
     wait: f64,
 }
 
 impl SnapCopier {
-    /// A copier of spectra of `n` values.
+    /// A copier of spectra of `n` values (its staging buffer on the device
+    /// allocated at the first copy, freed by [`SnapCopier::release`]).
     pub fn new(n: usize) -> Result<SnapCopier> {
         let ctx = cudarc::driver::CudaContext::new(0)?;
         let st = ctx.new_stream()?;
-        let stage = st.alloc_zeros::<f64>(n)?;
-        Ok(SnapCopier { ctx, st, stage, pool: vec![], pending: None, wait: 0.0 })
+        Ok(SnapCopier { ctx, st, n, stage: None, pool: vec![], pending: None, wait: 0.0 })
+    }
+
+    /// The copy under way finished, the staging buffer freed (for the
+    /// memory of the adjoint steps).
+    pub fn release(&mut self) -> Result<()> {
+        if self.pending.is_some() {
+            bail!("the copy of a checkpoint is not joined");
+        }
+        self.stage = None;
+        Ok(())
     }
 
     /// The spectra of the checkpoint whose copy is under way, once copied.
@@ -527,6 +649,11 @@ pub struct StepAdj {
     pub uq: Option<crate::cuda_uq::UqAdjCuda>,
     /// Size of the tape of the source terms per batch of nodes (bytes).
     pub tape_max: usize,
+    /// The plan of the memory of the steps: tight (`Some(true)`: only the
+    /// spectra at the start of the step kept, as for IRIGLOB-7M in double
+    /// precision), roomy (`Some(false)`), or tight only when the roomy plan
+    /// does not fit (`None`).
+    pub tight: Option<bool>,
 }
 
 impl<F: Real> Model<F> {
@@ -602,8 +729,14 @@ impl<F: Real> Model<F> {
             bail!("the copy of the checkpoint before is not joined");
         }
         let n = self.nk * self.np * self.nth;
+        if cp.n != n {
+            bail!("a copier of {} values for spectra of {n}", cp.n);
+        }
+        if cp.stage.is_none() {
+            cp.stage = Some(cp.st.alloc_zeros::<f64>(n)?);
+        }
         self.sync();
-        let pst = raw_ptr(&cp.stage, &cp.st);
+        let pst = raw_ptr(cp.stage.as_ref().expect("staging buffer"), &cp.st);
         unsafe { cudarc::driver::result::memcpy_dtod_async(pst, self.dptr(&self.d_va), n * 8, cp.st.cu_stream())? };
         cp.st.synchronize()?;
         let mut buf = cp.pool.pop().unwrap_or_default();
@@ -636,6 +769,12 @@ impl<F: Real> Model<F> {
             nsub: vec![],
             t_end: None,
             uq_steps: self.uq.as_ref().map(|u| u.steps.clone()),
+            uq_bb: if self.uq.is_some() && self.nbnd > 0 && self.tbpin.is_some() {
+                let nb = self.nbnd * self.nk * self.nth;
+                Some((self.to_host_direct(&self.d_bb0, nb), self.to_host_direct(&self.d_bbn, nb)))
+            } else {
+                None
+            },
             wn: self.to_host_direct(&self.d_wn, nw),
             cg: self.to_host_direct(&self.d_cg, nw),
             icef: self.iceref.as_ref().and_then(|ir| ir.icef.as_ref()).map(|h| self.to_host_direct(h, self.np)).unwrap_or_default(),
@@ -674,6 +813,12 @@ impl<F: Real> Model<F> {
         self.itstep = s.itstep;
         if let (Some(u), Some(w)) = (self.uq.as_mut(), s.uq_steps.as_ref()) {
             u.steps = w.clone();
+        }
+        if let Some((b0, bn)) = s.uq_bb.as_ref() {
+            self.d_bb0 = self.upd(b0);
+            self.d_bbn = self.upd(bn);
+            self.tbpi0 = s.tbpi0;
+            self.tbpin = s.tbpin;
         }
         self.to_device(0, &s.va);
         self.to_device(1, &s.wn);
@@ -795,7 +940,7 @@ impl<F: Real> Model<F> {
             None => None,
         };
         let uq = if self.uq.is_some() { Some(crate::cuda_uq::UqAdjCuda::new(self.nk, self.nth)?) } else { None };
-        Ok(StepAdj { prop: PropCuda::new(self.nk, self.nth)?, srce, ice, uq, tape_max })
+        Ok(StepAdj { prop: PropCuda::new(self.nk, self.nth)?, srce, ice, uq, tape_max, tight: None })
     }
 
     /// A device copy (`cudarc`) of the `n` values of a buffer of the model.
@@ -882,183 +1027,411 @@ impl<F: Real> Model<F> {
         }
         self.sync();
         part(bar, 1);
-        // the propagation: the spectra kept before one W3KTP3 call in `s_k`
-        // of each chain (the calls before the geographic part, those after
-        // it; the others are recomputed in the adjoint) and before the
-        // geographic part; then the source terms
+        // the plan of the memory: the spectra kept before one W3KTP3 call in
+        // `s_k` of each chain and before the geographic part (roomy), or
+        // only those at the start of the step, the others recomputed (tight:
+        // four buffers of spectra, the model's, the cotangent and two more),
+        // when the roomy plan does not fit in the free memory of the device
         let s_k = ((ntloc as f64).sqrt().ceil() as usize).max(1);
-        let mut before: Vec<Option<cudarc::driver::CudaSlice<f64>>> = vec![];
-        for c in 0..itloch {
-            before.push(if c % s_k == 0 { Some(self.copy_va(&st)?) } else { None });
-            self.ktp3(facth, fack);
-        }
-        let d_g = self.copy_va(&st)?;
-        if self.cfg.flcx {
-            for ik in 0..nk {
-                self.geographic(ik);
+        let ice_on = k.ice.is_some() && self.src.is_some();
+        let tight = match k.tight {
+            Some(t) => t,
+            None => {
+                let nbuf = itloch.div_ceil(s_k) + (ntloc - itloch).div_ceil(s_k) + 2 + seed.is_some() as usize + ice_on as usize + (s_k > 1) as usize;
+                let (free, _) = cudarc::driver::result::mem_get_info()?;
+                free < nbuf * n * 8 + k.tape_max + (1 << 30)
             }
-        }
-        for c in itloch..ntloc {
-            before.push(if (c - itloch) % s_k == 0 { Some(self.copy_va(&st)?) } else { None });
-            self.ktp3(facth, fack);
-        }
-        // the spectra before the source terms: those of the model, unless the
-        // outputs below change them (a copy then)
-        let d_src = if seed.is_some() { Some(self.copy_va(&st)?) } else { None };
-        self.sync();
-        let p_src = match d_src.as_ref() {
-            Some(c) => raw_ptr(c, &st),
-            None => self.dptr(&self.d_va),
         };
-        part(bar, 2);
-        let d = SrceDev {
-            wn: self.dptr(&self.d_wn),
-            cg: self.dptr(&self.d_cg),
-            dw: self.dptr(&self.d_dw),
-            u10: self.dptr(&self.d_u10),
-            u10d: self.dptr(&self.d_u10d),
-            ice: self.dptr(&self.d_ice),
-            d50: self.dptr(&self.d_d50),
-            psic: self.dptr(&self.d_psic),
-            nflag: self.dptr(&self.d_nflag),
-        };
-        // with the ice step and the reflection: ICEF at the start of the step
-        // and the spectra after the source terms (the value pass of their
-        // adjoint), before that step
-        let mut ice_in = None;
-        if k.ice.is_some() && self.src.is_some() {
-            let icef0 = match self.iceref.as_ref().and_then(|ir| ir.icef.as_ref()) {
-                Some(h) => Some(self.copy_dev(h, np, &st)?),
-                None => None,
-            };
-            let d_ir = self.copy_va(&st)?;
-            k.srce.forward_dev(&d, raw_ptr(&d_ir, &st), self.cfg.dtg as f64, np)?;
-            ice_in = Some((d_ir, icef0));
-        }
-        if let Some((hsb, t02b)) = seed {
-            // the spectra at the end of the step, for the outputs
-            match (ice_in.as_ref(), self.iceref.as_ref()) {
-                (Some((d_ir, _)), Some(ir)) => {
-                    self.sync();
-                    unsafe { cudarc::driver::result::memcpy_dtod_async(self.dptr(&self.d_va), raw_ptr(d_ir, &st), n * 8, st.cu_stream())? };
-                    st.synchronize()?;
-                    ir.launch(&self.client, &self.d_va, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, np, nk, nth, self.cfg.dtg)?
+        bar.tight += tight as usize;
+        let t2 = if !tight {
+            // the propagation: the spectra kept before one W3KTP3 call in `s_k`
+            // of each chain (the calls before the geographic part, those after
+            // it; the others are recomputed in the adjoint) and before the
+            // geographic part; then the source terms
+            let mut before: Vec<Option<cudarc::driver::CudaSlice<f64>>> = vec![];
+            for c in 0..itloch {
+                before.push(if c % s_k == 0 { Some(self.copy_va(&st)?) } else { None });
+                self.ktp3(facth, fack);
+            }
+            let d_g = self.copy_va(&st)?;
+            if self.cfg.flcx {
+                for ik in 0..nk {
+                    self.geographic(ik);
                 }
-                _ => self.sources(),
             }
+            for c in itloch..ntloc {
+                before.push(if (c - itloch) % s_k == 0 { Some(self.copy_va(&st)?) } else { None });
+                self.ktp3(facth, fack);
+            }
+            // the spectra before the source terms: those of the model, unless the
+            // outputs below change them (a copy then)
+            let d_src = if seed.is_some() { Some(self.copy_va(&st)?) } else { None };
             self.sync();
-            let (d_h, d_t) = (st.clone_htod(hsb)?, st.clone_htod(t02b)?);
-            pc.outputs_adj(
-                self.dptr(&self.d_va),
-                self.dptr(&self.d_cg),
-                self.dptr(&self.d_sig),
-                self.dptr(&self.d_dden),
-                self.dptr(&self.d_nflag),
-                raw_ptr(&d_h, &st),
-                raw_ptr(&d_t, &st),
-                raw_ptr(ab, &st),
-                self.sp.fte as f64,
-                self.sp.dth as f64,
-                np as u32,
-            )?;
-            st.synchronize()?;
-        }
-        part(bar, 3);
-        let t1 = std::time::Instant::now();
-        bar.secs[2] += (t1 - t0).as_secs_f64();
-        // the ice step and the reflection
-        if let (Some(ka), Some((d_ir, icef0)), Some(ir)) = (k.ice.as_ref(), ice_in.as_ref(), self.iceref.as_ref()) {
-            use crate::cuda_ice::IcePtrs;
-            if ka.ice && bar.icef.len() != np {
-                bar.icef = vec![0.0; np];
-            }
-            let d_ifb = if ka.ice { Some(st.clone_htod(&bar.icef)?) } else { None };
-            let r = ir.refl.as_ref();
-            let rp = |j: usize| r.map_or(0, |a| self.dptr(&a[j]));
-            let p = IcePtrs {
-                va: raw_ptr(d_ir, &st),
-                vb: raw_ptr(ab, &st),
+            let p_src = match d_src.as_ref() {
+                Some(c) => raw_ptr(c, &st),
+                None => self.dptr(&self.d_va),
+            };
+            part(bar, 2);
+            let d = SrceDev {
                 wn: self.dptr(&self.d_wn),
                 cg: self.dptr(&self.d_cg),
-                nflag: self.dptr(&self.d_nflag),
+                dw: self.dptr(&self.d_dw),
+                u10: self.dptr(&self.d_u10),
+                u10d: self.dptr(&self.d_u10d),
                 ice: self.dptr(&self.d_ice),
-                icef: icef0.as_ref().map_or(0, |c| raw_ptr(c, &st)),
-                icefb: d_ifb.as_ref().map_or(0, |c| raw_ptr(c, &st)),
-                reflc: rp(0),
-                refld: rp(1),
-                delx: rp(2),
-                dely: rp(3),
-                trnx: rp(4),
-                trny: rp(5),
-                berg: rp(6),
+                d50: self.dptr(&self.d_d50),
+                psic: self.dptr(&self.d_psic),
+                nflag: self.dptr(&self.d_nflag),
             };
-            self.sync();
-            ka.adjoint(&p, np, self.cfg.dtg as f64)?;
-            st.synchronize()?;
-            if let Some(d) = d_ifb {
-                bar.icef = st.clone_dtoh(&d)?;
+            // with the ice step and the reflection: ICEF at the start of the step
+            // and the spectra after the source terms (the value pass of their
+            // adjoint), before that step
+            let mut ice_in = None;
+            if k.ice.is_some() && self.src.is_some() {
+                let icef0 = match self.iceref.as_ref().and_then(|ir| ir.icef.as_ref()) {
+                    Some(h) => Some(self.copy_dev(h, np, &st)?),
+                    None => None,
+                };
+                let d_ir = self.copy_va(&st)?;
+                k.srce.forward_dev(&d, raw_ptr(&d_ir, &st), self.cfg.dtg as f64, np)?;
+                ice_in = Some((d_ir, icef0));
             }
-        }
-        drop(ice_in);
-        part(bar, 4);
-        // the source terms
-        let ab2 = st.alloc_zeros::<f64>(n)?;
-        let d_ub = st.alloc_zeros::<f64>(np)?;
-        let d_udb = st.alloc_zeros::<f64>(np)?;
-        let d_pb = st.alloc_zeros::<f64>(np * NPB)?;
-        if self.src.is_some() {
-            self.sync();
-            let info = k.srce.adjoint_dev(
-                &d,
-                p_src,
-                raw_ptr(ab, &st),
-                raw_ptr(&ab2, &st),
-                raw_ptr(&d_ub, &st),
-                raw_ptr(&d_udb, &st),
-                raw_ptr(&d_pb, &st),
-                None,
-                self.cfg.dtg as f64,
-                np,
-                k.tape_max,
-                if s.nsub.is_empty() { None } else { Some(&s.nsub) },
-            )?;
-            bar.srce[0] += info.secs_fwd;
-            bar.srce[1] += info.secs_adj;
-            bar.srce[2] += info.batches as f64;
-            bar.srce[3] += info.reruns as f64;
-            bar.srce[4] += info.counted as u32 as f64;
-            let pb = st.clone_dtoh(&d_pb)?;
-            for i in 0..np {
-                for j in 0..NPB {
-                    bar.par[j] += pb[i * NPB + j];
+            if let Some((hsb, t02b)) = seed {
+                // the spectra at the end of the step, for the outputs
+                match (ice_in.as_ref(), self.iceref.as_ref()) {
+                    (Some((d_ir, _)), Some(ir)) => {
+                        self.sync();
+                        unsafe { cudarc::driver::result::memcpy_dtod_async(self.dptr(&self.d_va), raw_ptr(d_ir, &st), n * 8, st.cu_stream())? };
+                        st.synchronize()?;
+                        ir.launch(&self.client, &self.d_va, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, np, nk, nth, self.cfg.dtg)?
+                    }
+                    _ => self.sources(),
+                }
+                self.sync();
+                let (d_h, d_t) = (st.clone_htod(hsb)?, st.clone_htod(t02b)?);
+                pc.outputs_adj(
+                    self.dptr(&self.d_va),
+                    self.dptr(&self.d_cg),
+                    self.dptr(&self.d_sig),
+                    self.dptr(&self.d_dden),
+                    self.dptr(&self.d_nflag),
+                    raw_ptr(&d_h, &st),
+                    raw_ptr(&d_t, &st),
+                    raw_ptr(ab, &st),
+                    self.sp.fte as f64,
+                    self.sp.dth as f64,
+                    np as u32,
+                )?;
+                st.synchronize()?;
+            }
+            part(bar, 3);
+            let t1 = std::time::Instant::now();
+            bar.secs[2] += (t1 - t0).as_secs_f64();
+            // the ice step and the reflection
+            if let (Some(ka), Some((d_ir, icef0)), Some(ir)) = (k.ice.as_ref(), ice_in.as_ref(), self.iceref.as_ref()) {
+                use crate::cuda_ice::IcePtrs;
+                if ka.ice && bar.icef.len() != np {
+                    bar.icef = vec![0.0; np];
+                }
+                let d_ifb = if ka.ice { Some(st.clone_htod(&bar.icef)?) } else { None };
+                let r = ir.refl.as_ref();
+                let rp = |j: usize| r.map_or(0, |a| self.dptr(&a[j]));
+                let p = IcePtrs {
+                    va: raw_ptr(d_ir, &st),
+                    vb: raw_ptr(ab, &st),
+                    wn: self.dptr(&self.d_wn),
+                    cg: self.dptr(&self.d_cg),
+                    nflag: self.dptr(&self.d_nflag),
+                    ice: self.dptr(&self.d_ice),
+                    icef: icef0.as_ref().map_or(0, |c| raw_ptr(c, &st)),
+                    icefb: d_ifb.as_ref().map_or(0, |c| raw_ptr(c, &st)),
+                    reflc: rp(0),
+                    refld: rp(1),
+                    delx: rp(2),
+                    dely: rp(3),
+                    trnx: rp(4),
+                    trny: rp(5),
+                    berg: rp(6),
+                };
+                self.sync();
+                ka.adjoint(&p, np, self.cfg.dtg as f64)?;
+                st.synchronize()?;
+                if let Some(d) = d_ifb {
+                    bar.icef = st.clone_dtoh(&d)?;
                 }
             }
-            unsafe { cudarc::driver::result::memcpy_dtod_async(raw_ptr(ab, &st), raw_ptr(&ab2, &st), n * 8, st.cu_stream())? };
-        }
-        st.synchronize()?;
-        part(bar, 5);
-        let t2 = std::time::Instant::now();
-        bar.secs[0] += (t2 - t1).as_secs_f64();
-        // the propagation (the scratch of W3KTP3 in ab2, free now)
-        drop(d_src);
-        let w = ab2;
-        let mut work = None;
-        let pab = raw_ptr(ab, &st);
-        for c in (itloch..ntloc).rev() {
-            let pb = self.ktp3_before(pc, &before, c, itloch, s_k, &mut work, facth, fack)?;
-            self.ktp3_adj_raw(pc, pb, raw_ptr(&w, &st), pab, facth, fack)?;
-        }
-        if self.cfg.flcx {
-            for ik in (0..nk).rev() {
-                self.geographic_adj(pc, k.uq.as_ref(), ik, raw_ptr(&d_g, &st), pab)?;
+            drop(ice_in);
+            part(bar, 4);
+            // the source terms
+            let ab2 = st.alloc_zeros::<f64>(n)?;
+            let d_ub = st.alloc_zeros::<f64>(np)?;
+            let d_udb = st.alloc_zeros::<f64>(np)?;
+            let d_pb = st.alloc_zeros::<f64>(np * NPB)?;
+            if self.src.is_some() {
+                self.sync();
+                let info = k.srce.adjoint_dev(
+                    &d,
+                    p_src,
+                    raw_ptr(ab, &st),
+                    raw_ptr(&ab2, &st),
+                    raw_ptr(&d_ub, &st),
+                    raw_ptr(&d_udb, &st),
+                    raw_ptr(&d_pb, &st),
+                    None,
+                    self.cfg.dtg as f64,
+                    np,
+                    k.tape_max,
+                    if s.nsub.is_empty() { None } else { Some(&s.nsub) },
+                )?;
+                bar.srce[0] += info.secs_fwd;
+                bar.srce[1] += info.secs_adj;
+                bar.srce[2] += info.batches as f64;
+                bar.srce[3] += info.reruns as f64;
+                bar.srce[4] += info.counted as u32 as f64;
+                let pb = st.clone_dtoh(&d_pb)?;
+                for i in 0..np {
+                    for j in 0..NPB {
+                        bar.par[j] += pb[i * NPB + j];
+                    }
+                }
+                unsafe { cudarc::driver::result::memcpy_dtod_async(raw_ptr(ab, &st), raw_ptr(&ab2, &st), n * 8, st.cu_stream())? };
             }
-        }
-        for c in (0..itloch).rev() {
-            let pb = self.ktp3_before(pc, &before, c, 0, s_k, &mut work, facth, fack)?;
-            self.ktp3_adj_raw(pc, pb, raw_ptr(&w, &st), pab, facth, fack)?;
-        }
-        st.synchronize()?;
-        part(bar, 6);
+            st.synchronize()?;
+            part(bar, 5);
+            let t2 = std::time::Instant::now();
+            bar.secs[0] += (t2 - t1).as_secs_f64();
+            // the propagation (the scratch of W3KTP3 in ab2, free now), with the
+            // cotangents of the boundary data of a coupled grid
+            drop(d_src);
+            let pbb = bar.bb.as_ref().map(|b| b.ptrs(&st));
+            let w = ab2;
+            let mut work = None;
+            let pab = raw_ptr(ab, &st);
+            for c in (itloch..ntloc).rev() {
+                let pb = self.ktp3_before(pc, &before, c, itloch, s_k, &mut work, facth, fack)?;
+                self.ktp3_adj_raw(pc, pb, raw_ptr(&w, &st), pab, facth, fack)?;
+            }
+            if self.cfg.flcx {
+                for ik in (0..nk).rev() {
+                    self.geographic_adj(pc, k.uq.as_ref(), ik, raw_ptr(&d_g, &st), pab, pbb)?;
+                }
+            }
+            for c in (0..itloch).rev() {
+                let pb = self.ktp3_before(pc, &before, c, 0, s_k, &mut work, facth, fack)?;
+                self.ktp3_adj_raw(pc, pb, raw_ptr(&w, &st), pab, facth, fack)?;
+            }
+            st.synchronize()?;
+            part(bar, 6);
+            t2
+        } else {
+            // tight: the spectra at the start of the step (a0) and one buffer
+            // of spectra more (x); the spectra of the other parts are
+            // recomputed in the model's buffer from a0
+            let n8 = n * 8;
+            let pva = self.dptr(&self.d_va);
+            let dtod = |dst: u64, src: u64| -> Result<()> {
+                unsafe { cudarc::driver::result::memcpy_dtod_async(dst, src, n8, st.cu_stream())? };
+                st.synchronize()?;
+                Ok(())
+            };
+            let a0 = self.copy_va(&st)?;
+            let pa0 = raw_ptr(&a0, &st);
+            self.propagate(ntloc, itloch, facth, fack);
+            self.sync();
+            part(bar, 2);
+            let d = SrceDev {
+                wn: self.dptr(&self.d_wn),
+                cg: self.dptr(&self.d_cg),
+                dw: self.dptr(&self.d_dw),
+                u10: self.dptr(&self.d_u10),
+                u10d: self.dptr(&self.d_u10d),
+                ice: self.dptr(&self.d_ice),
+                d50: self.dptr(&self.d_d50),
+                psic: self.dptr(&self.d_psic),
+                nflag: self.dptr(&self.d_nflag),
+            };
+            let mut x = st.alloc_zeros::<f64>(n)?;
+            // with the ice step and the reflection: ICEF at the start of the
+            // step, and in x the spectra after the source terms (the value
+            // pass of their adjoint), before that step
+            let mut icef0 = None;
+            if ice_on {
+                icef0 = match self.iceref.as_ref().and_then(|ir| ir.icef.as_ref()) {
+                    Some(h) => Some(self.copy_dev(h, np, &st)?),
+                    None => None,
+                };
+                dtod(raw_ptr(&x, &st), pva)?;
+                k.srce.forward_dev(&d, raw_ptr(&x, &st), self.cfg.dtg as f64, np)?;
+            }
+            // the outputs at the end of the step: the spectra there in the
+            // model's buffer (those before the source terms kept in x, or
+            // recomputed below after the ice step)
+            let mut src_lost = false;
+            if let Some((hsb, t02b)) = seed {
+                match (ice_on, self.iceref.as_ref()) {
+                    (true, Some(ir)) => {
+                        dtod(pva, raw_ptr(&x, &st))?;
+                        ir.launch(&self.client, &self.d_va, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, np, nk, nth, self.cfg.dtg)?;
+                        src_lost = true;
+                    }
+                    _ => {
+                        dtod(raw_ptr(&x, &st), pva)?;
+                        self.sources();
+                    }
+                }
+                self.sync();
+                let (d_h, d_t) = (st.clone_htod(hsb)?, st.clone_htod(t02b)?);
+                pc.outputs_adj(
+                    pva,
+                    self.dptr(&self.d_cg),
+                    self.dptr(&self.d_sig),
+                    self.dptr(&self.d_dden),
+                    self.dptr(&self.d_nflag),
+                    raw_ptr(&d_h, &st),
+                    raw_ptr(&d_t, &st),
+                    raw_ptr(ab, &st),
+                    self.sp.fte as f64,
+                    self.sp.dth as f64,
+                    np as u32,
+                )?;
+                st.synchronize()?;
+                if !src_lost {
+                    dtod(pva, raw_ptr(&x, &st))?;
+                }
+            }
+            part(bar, 3);
+            let t1 = std::time::Instant::now();
+            bar.secs[2] += (t1 - t0).as_secs_f64();
+            // the ice step and the reflection (x the spectra before it)
+            if let (Some(ka), true, Some(ir)) = (k.ice.as_ref(), ice_on, self.iceref.as_ref()) {
+                use crate::cuda_ice::IcePtrs;
+                if ka.ice && bar.icef.len() != np {
+                    bar.icef = vec![0.0; np];
+                }
+                let d_ifb = if ka.ice { Some(st.clone_htod(&bar.icef)?) } else { None };
+                let r = ir.refl.as_ref();
+                let rp = |j: usize| r.map_or(0, |a| self.dptr(&a[j]));
+                let p = IcePtrs {
+                    va: raw_ptr(&x, &st),
+                    vb: raw_ptr(ab, &st),
+                    wn: self.dptr(&self.d_wn),
+                    cg: self.dptr(&self.d_cg),
+                    nflag: self.dptr(&self.d_nflag),
+                    ice: self.dptr(&self.d_ice),
+                    icef: icef0.as_ref().map_or(0, |c| raw_ptr(c, &st)),
+                    icefb: d_ifb.as_ref().map_or(0, |c| raw_ptr(c, &st)),
+                    reflc: rp(0),
+                    refld: rp(1),
+                    delx: rp(2),
+                    dely: rp(3),
+                    trnx: rp(4),
+                    trny: rp(5),
+                    berg: rp(6),
+                };
+                self.sync();
+                ka.adjoint(&p, np, self.cfg.dtg as f64)?;
+                st.synchronize()?;
+                if let Some(d) = d_ifb {
+                    bar.icef = st.clone_dtoh(&d)?;
+                }
+            }
+            drop(icef0);
+            part(bar, 4);
+            // the spectra before the source terms again, if the outputs took
+            // the model's buffer
+            if src_lost {
+                self.sync();
+                dtod(pva, pa0)?;
+                self.propagate(ntloc, itloch, facth, fack);
+                self.sync();
+            }
+            // the source terms: the cotangent before them into x, which then
+            // becomes ab
+            let d_ub = st.alloc_zeros::<f64>(np)?;
+            let d_udb = st.alloc_zeros::<f64>(np)?;
+            let d_pb = st.alloc_zeros::<f64>(np * NPB)?;
+            if self.src.is_some() {
+                self.sync();
+                let info = k.srce.adjoint_dev(
+                    &d,
+                    pva,
+                    raw_ptr(ab, &st),
+                    raw_ptr(&x, &st),
+                    raw_ptr(&d_ub, &st),
+                    raw_ptr(&d_udb, &st),
+                    raw_ptr(&d_pb, &st),
+                    None,
+                    self.cfg.dtg as f64,
+                    np,
+                    k.tape_max,
+                    if s.nsub.is_empty() { None } else { Some(&s.nsub) },
+                )?;
+                bar.srce[0] += info.secs_fwd;
+                bar.srce[1] += info.secs_adj;
+                bar.srce[2] += info.batches as f64;
+                bar.srce[3] += info.reruns as f64;
+                bar.srce[4] += info.counted as u32 as f64;
+                let pb = st.clone_dtoh(&d_pb)?;
+                for i in 0..np {
+                    for j in 0..NPB {
+                        bar.par[j] += pb[i * NPB + j];
+                    }
+                }
+                st.synchronize()?;
+                std::mem::swap(ab, &mut x);
+            }
+            drop((d_ub, d_udb, d_pb));
+            st.synchronize()?;
+            part(bar, 5);
+            let t2 = std::time::Instant::now();
+            bar.secs[0] += (t2 - t1).as_secs_f64();
+            // the propagation: x the spectra after the geographic part, the
+            // start of the W3KTP3 calls after it
+            let pab = raw_ptr(ab, &st);
+            let pbb = bar.bb.as_ref().map(|b| b.ptrs(&st));
+            self.sync();
+            dtod(pva, pa0)?;
+            for _ in 0..itloch {
+                self.ktp3(facth, fack);
+            }
+            if self.cfg.flcx {
+                for ik in 0..nk {
+                    self.geographic(ik);
+                }
+            }
+            self.sync();
+            dtod(raw_ptr(&x, &st), pva)?;
+            // a scratch buffer for the transposes of W3KTP3 if it fits
+            let (free, _) = cudarc::driver::result::mem_get_info()?;
+            let w = if free > n8 + (3 << 30) { Some(st.alloc_zeros::<f64>(n)?) } else { None };
+            for c in (itloch..ntloc).rev() {
+                self.ktp3_adj_recomputed(pc, raw_ptr(&x, &st), c - itloch, w.as_ref().map(|w| raw_ptr(w, &st)), pab, facth, fack)?;
+            }
+            drop(w);
+            // the geographic part, from the spectra before it (x freed for
+            // the sub-steps of the UQ scheme)
+            drop(x);
+            self.sync();
+            dtod(pva, pa0)?;
+            for _ in 0..itloch {
+                self.ktp3(facth, fack);
+            }
+            self.sync();
+            if self.cfg.flcx {
+                for ik in (0..nk).rev() {
+                    self.geographic_adj(pc, k.uq.as_ref(), ik, pva, pab, pbb)?;
+                }
+            }
+            // the W3KTP3 calls before it, with x as their scratch
+            let x = st.alloc_zeros::<f64>(n)?;
+            for c in (0..itloch).rev() {
+                self.ktp3_adj_recomputed(pc, pa0, c, Some(raw_ptr(&x, &st)), pab, facth, fack)?;
+            }
+            st.synchronize()?;
+            part(bar, 6);
+            t2
+        };
+        let pab = raw_ptr(ab, &st);
         // the forcing: level remap, drying and wetting, ice, open boundary
         if level_done {
             let d_wno = st.clone_htod(&s.wn)?;
@@ -1082,6 +1455,21 @@ impl<F: Real> Model<F> {
         part(bar, 7);
         bar.secs[1] += t2.elapsed().as_secs_f64();
         Ok(())
+    }
+
+    /// A bound of the dynamic sub-steps of the source terms of each node in
+    /// the step just run, the size of the tape of their adjoint (empty
+    /// without the source terms): `DTDYN` is the mean of the steps of the
+    /// limiter, and each sub-step but the last is at least that step /
+    /// 2.0001 (the remainder split in `1 + INT(0.99 REM / DT)` parts) and the
+    /// last at least 0.99 times it, so that the sub-steps are at most
+    /// `2.0001 DTG / DTDYN`.
+    pub(crate) fn nsub_bound(&self) -> Vec<u32> {
+        if self.src.is_none() {
+            return vec![];
+        }
+        let g = self.cfg.dtg as f64;
+        self.download_f64(&self.d_dtdyn).iter().map(|&x| if x > 0.0 { (2.0001 * g / x).floor() as u32 + 1 } else { 0 }).collect()
     }
 
     /// One call of `W3KTP3` ([`Model::ktp3`]) in CUDA C on the spectra at
@@ -1141,6 +1529,61 @@ impl<F: Real> Model<F> {
         Ok(pw)
     }
 
+    /// The transpose of the `W3KTP3` call whose spectra before it are those
+    /// after `m` calls from `anchor`, recomputed in the model's buffer: with
+    /// the scratch `work` as [`Model::ktp3_adj`]; without it, the first part
+    /// of the call is run in place for the transpose of the second, then the
+    /// spectra before the call are recomputed for the transpose of the
+    /// first.
+    #[allow(clippy::too_many_arguments)]
+    fn ktp3_adj_recomputed(&mut self, pc: &PropCuda, anchor: u64, m: usize, work: Option<u64>, pab: u64, facth: f32, fack: f32) -> Result<()> {
+        let n8 = self.nk * self.np * self.nth * 8;
+        let pva = self.dptr(&self.d_va);
+        let fill = |this: &mut Self| -> Result<()> {
+            this.sync();
+            unsafe { cudarc::driver::result::memcpy_dtod_async(pva, anchor, n8, pc.st.cu_stream())? };
+            pc.st.synchronize()?;
+            for _ in 0..m {
+                this.ktp3(facth, fack);
+            }
+            this.sync();
+            Ok(())
+        };
+        fill(self)?;
+        if let Some(pw) = work {
+            return self.ktp3_adj_raw(pc, pva, pw, pab, facth, fack);
+        }
+        let kp = self.ktp3_ptrs();
+        let (th, kk) = (self.cfg.flcth, self.cfg.flck);
+        if self.itstep % 2 == 0 {
+            if kk {
+                pc.kshift(pva, None, &kp, fack as f64)?;
+            }
+            if th {
+                pc.theta(pva, Some(pab), &kp, facth as f64)?;
+            }
+            if kk {
+                pc.st.synchronize()?;
+                fill(self)?;
+                pc.kshift(pva, Some(pab), &kp, fack as f64)?;
+            }
+        } else {
+            if th {
+                pc.theta(pva, None, &kp, facth as f64)?;
+            }
+            if kk {
+                pc.kshift(pva, Some(pab), &kp, fack as f64)?;
+            }
+            if th {
+                pc.st.synchronize()?;
+                fill(self)?;
+                pc.theta(pva, Some(pab), &kp, facth as f64)?;
+            }
+        }
+        pc.st.synchronize()?;
+        Ok(())
+    }
+
     /// [`Model::ktp3_adj`] on raw pointers (`va` the spectra before the call,
     /// `work` scratch, `ab` the cotangent).
     fn ktp3_adj_raw(&self, pc: &PropCuda, pva: u64, pw: u64, pab: u64, facth: f32, fack: f32) -> Result<()> {
@@ -1196,6 +1639,9 @@ impl<F: Real> Model<F> {
     ) -> Result<(StepBar, usize)> {
         let k1 = k1.max(1);
         let mut bar = StepBar::new();
+        if self.uq.is_some() && self.nbnd > 0 && self.tbpin.is_some() {
+            bar.bb = Some(BoundaryBar::zeros(&k.prop.st, self.nbnd * self.nk * self.nth)?);
+        }
         let mut cp = SnapCopier::new(self.nk * self.np * self.nth)?;
         // the spectra of the last checkpoint of `l`, once copied
         let fill = |cp: &mut SnapCopier, l: &mut Vec<Snap>| -> Result<()> {
@@ -1238,20 +1684,15 @@ impl<F: Real> Model<F> {
                 self.step()?;
                 l2.last_mut().ok_or_else(|| anyhow!("no checkpoint"))?.t_end = Some(self.time);
                 // a bound of the sub-steps of the source terms in the step,
-                // the size of the tape: DTDYN is the mean of the steps of the
-                // limiter, and each sub-step but the last is at least that
-                // step / 2.0001 (the remainder split in 1 + INT(0.99 REM /
-                // DT) parts) and the last at least 0.99 times it, so that
-                // the sub-steps are at most 2.0001 DTG / DTDYN
+                // the size of the tape
                 if self.src.is_some() {
-                    let g = self.cfg.dtg as f64;
-                    let ns = self.download_f64(&self.d_dtdyn).iter().map(|&x| if x > 0.0 { (2.0001 * g / x).floor() as u32 + 1 } else { 0 }).collect();
-                    l2.last_mut().ok_or_else(|| anyhow!("no checkpoint"))?.nsub = ns;
+                    l2.last_mut().ok_or_else(|| anyhow!("no checkpoint"))?.nsub = self.nsub_bound();
                 }
             }
             self.sync();
             let ts = std::time::Instant::now();
             fill(&mut cp, &mut l2)?;
+            cp.release()?;
             bar.secs_runs[2] += ts.elapsed().as_secs_f64();
             bar.secs_runs[1] += t1.elapsed().as_secs_f64();
             while let Some(sn) = l2.pop() {
@@ -1273,17 +1714,25 @@ impl<F: Real> Model<F> {
     /// `NLPROP` and `BJGAM` each and, with the ice step, a random change of
     /// `ICEF` at the ice nodes, and `y` a random cotangent of the spectra
     /// at the end. `dtauhf` is the derivative of the tail-stress table in
-    /// `BETAMAX` (for the tangent of `BETAMAX`, laid out as the table).
-    pub fn adj_step_check(&mut self, inp: &Inputs, nsteps: usize, k1: usize, dtauhf: &[f64]) -> Result<serde_json::Value> {
+    /// `BETAMAX` (for the tangent of `BETAMAX`, laid out as the table). On a
+    /// structured grid with boundary data that depend on the state
+    /// ([`Model::uq_boundary_test_data`]), the boundary data along their
+    /// tangents are one more direction.
+    pub fn adj_step_check(&mut self, inp: &Inputs, nsteps: usize, k1: usize, dtauhf: &[f64], tight: Option<bool>) -> Result<serde_json::Value> {
         use crate::sources::{NPAR, P_BBETA, P_BT_N, P_SDBC2, P_SDSC2, P_SNLC1};
         let (np, ne, nk, nth) = (self.np, self.ne, self.nk, self.nth);
         let n = nk * np * nth;
-        let k = self.step_adj_kernels(dtauhf, 8 << 30)?;
+        let mut k = self.step_adj_kernels(dtauhf, 8 << 30)?;
+        k.tight = tight;
         let st = k.prop.st.clone();
         // the check sets its own tangents: the one the model may have been
         // built with (UQ scheme) is dropped, with its memory
         self.tl = None;
         let s0 = self.snapshot();
+        let dbb = match (&self.uq, &self.tl_bb) {
+            (Some(_), Some((d0, dn))) if self.nbnd > 0 => Some((self.download_f64(d0), self.download_f64(dn))),
+            _ => None,
+        };
         let mut rng = Lcg(2027);
         let dva: Vec<f64> = rng.vec(n, -1.0, 1.0).iter().zip(&s0.va).map(|(r, x)| r * x).collect();
         let ybar = rng.vec(n, -1.0, 1.0);
@@ -1300,6 +1749,9 @@ impl<F: Real> Model<F> {
         let mut classes = vec!["spectrum", "BETAMAX", "SDSC2", "NLPROP", "BJGAM"];
         if !dicef.is_empty() {
             classes.push("ICEF");
+        }
+        if dbb.is_some() {
+            classes.push("boundary");
         }
         let mut rhs = vec![];
         let mut t_tl = 0.0;
@@ -1335,6 +1787,11 @@ impl<F: Real> Model<F> {
                 d_den: e(np),
             };
             let saved = self.tl.replace(tl);
+            if let Some((d0, dn)) = dbb.as_ref() {
+                let z = vec![0.0; d0.len()];
+                let on = name == "boundary";
+                self.tl_bb = Some((self.upd(if on { d0 } else { &z }), self.upd(if on { dn } else { &z })));
+            }
             if !dicef.is_empty() {
                 let h = if name == "ICEF" { self.upd(&dicef) } else { self.upd(&vec![0.0; np]) };
                 if let Some(ir) = self.iceref.as_mut() {
@@ -1352,8 +1809,10 @@ impl<F: Real> Model<F> {
             self.tl = saved;
             rhs.push((name, dot(&ybar, &out), dpar));
         }
-        // the adjoint through the driver with two levels of checkpoints
+        // the adjoint through the driver with two levels of checkpoints (the
+        // memory of the tangents released for it)
         let saved = self.tl.take();
+        let _ = self.client.memory_cleanup();
         self.restore(&s0, inp)?;
         let mut ab = st.clone_htod(&ybar)?;
         let t = std::time::Instant::now();
@@ -1383,13 +1842,17 @@ impl<F: Real> Model<F> {
                 "SDSC2" => bar.par[1] * dpar[P_SDSC2],
                 "NLPROP" => bar.par[2] * dpar[P_SNLC1],
                 "BJGAM" => bar.par[3] * dpar[P_SDBC2],
+                "boundary" => match (bar.bb.as_ref(), dbb.as_ref()) {
+                    (Some(b), Some((d0, dn))) => dot(&st.clone_dtoh(&b.b0)?, d0) + dot(&st.clone_dtoh(&b.bn)?, dn),
+                    _ => bail!("no cotangents of the boundary data"),
+                },
                 _ => dot(&bar.icef, &dicef),
             };
             let rel = (l - r).abs() / r.abs().max(1e-300);
             println!("{name:<10} {l:>14.6e} {r:>14.6e} {rel:>10.2e}");
             rows.push(serde_json::json!({"direction": name, "adj": l, "tl": r, "rel": rel}));
         }
-        Ok(serde_json::json!({"start": s0.time.to_string(), "steps": nsteps, "k1": k1, "held": held, "t_tl": t_fwd, "t_adj": t_adj, "secs": bar.secs, "secs_runs": bar.secs_runs, "parts": bar.parts, "wait": bar.wait, "srce": bar.srce, "snap_gb": s0.bytes() as f64 / 1e9, "rows": rows}))
+        Ok(serde_json::json!({"start": s0.time.to_string(), "steps": nsteps, "k1": k1, "held": held, "t_tl": t_fwd, "t_adj": t_adj, "secs": bar.secs, "secs_runs": bar.secs_runs, "parts": bar.parts, "wait": bar.wait, "srce": bar.srce, "tight": bar.tight, "snap_gb": s0.bytes() as f64 / 1e9, "rows": rows}))
     }
 }
 
@@ -1419,7 +1882,7 @@ fn par_copy(dst: &mut [f64], src: &[f64]) {
 }
 
 /// The raw pointer of a `cudarc` buffer.
-fn raw_ptr<T>(s: &cudarc::driver::CudaSlice<T>, st: &cudarc::driver::CudaStream) -> u64 {
+pub(crate) fn raw_ptr<T>(s: &cudarc::driver::CudaSlice<T>, st: &cudarc::driver::CudaStream) -> u64 {
     use cudarc::driver::DevicePtr;
     let (p, _g) = s.device_ptr(st);
     p

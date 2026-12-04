@@ -52,6 +52,11 @@ pub struct UqPtrs {
     pub bb0: u64,
     /// See [`UqPtrs::bb0`].
     pub bbn: u64,
+    /// The cotangents of `bb0` and `bbn`, added to by the adjoint (0: the
+    /// boundary data do not depend on the state, as for a nest file).
+    pub bb0b: u64,
+    /// See [`UqPtrs::bb0b`].
+    pub bbnb: u64,
     /// Sea points.
     pub np: u32,
     /// The grid.
@@ -166,7 +171,8 @@ impl UqAdjCuda {
         let ng = p.nx * p.ny;
         let mut b = self.st.launch_builder(self.func(if adj { "uq_boundary_adj" } else { "uq_boundary_f" }));
         if adj {
-            b.arg(&q).arg(&p.bsea).arg(&p.ksea).arg(&p.ptab).arg(&ik).arg(&ng).arg(&p.nbnd).arg(&sub);
+            b.arg(&q).arg(&p.bsea).arg(&p.ksea).arg(&p.bb0b).arg(&p.bbnb).arg(&p.met[0]).arg(&p.ptab).arg(&ik).arg(&ng).arg(&p.nbnd).arg(&sub);
+            b.arg(&p.dt0).arg(&p.dtn).arg(&p.dtg);
         } else {
             b.arg(&q).arg(&p.bsea).arg(&p.ksea).arg(&p.bb0).arg(&p.bbn).arg(&p.met[0]).arg(&p.ptab).arg(&ik).arg(&ng).arg(&p.nbnd).arg(&sub);
             b.arg(&p.dt0).arg(&p.dtn).arg(&p.dtg);
