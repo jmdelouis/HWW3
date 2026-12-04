@@ -19,14 +19,18 @@
 #         takes cur_<year>.nc; to be confirmed by Mickael), ice 'ice_era5'
 #         (ERA5 ice_2019.nc) for ARC-15KM and ANTARC-15KM, in $D/forcing/;
 #         about 2 h and 110 GB on the full grids;
-#   pick  the same fields at the sea points of the UQ grids (hww3-pre
-#         field-struct with HWW3PRE, the grid directories in GRIDS: their
-#         raw/sea_ij.u32), about 70 GB in $D/forcing_sea/, the files that
-#         scripts/iri_long_gpu_hpc.slurm reads (FORCING);
+#   pick  the same fields at the sea points of the UQ grids
+#         (scripts/field_struct_pick.py, byte for byte hww3-pre field-struct,
+#         with $D/grids/sea_ij_<grid>.u32 the raw/sea_ij.u32 of each UQ grid
+#         directory), about 70 GB in $D/forcing_sea/, the files that
+#         scripts/iri_long_gpu_hpc.slurm and cal_iri_window_hpc.slurm read
+#         (FORCING);
 #   hs    the H_s of the FIELD_NC files of WW3 (with MAPSTA, longitude,
 #         latitude), one file per grid and month in $D/ref/<grid>/, for
 #         scripts/iri_long_compare.py.
 #   qsub -v STAGES="prnc hs" scripts/iri_long_prep.pbs
+#   qsub -v T1=20190301 scripts/iri_long_prep.pbs  (all three stages, to 1 March)
+# T0, T1 (YYYYMMDD, default 20181212 and 20190501) set the time window.
 set -e
 M=/home/datawork-WW3/MODEL/prod_forecast_Ifremer3_20260309_MTAG2
 P=/home/datawork-WW3/PROJECT/IRI/IRI_15KM_L4SAT_11/111901
@@ -37,15 +41,19 @@ FC=/home/datawork-WW3/FORCING/L4_GLO_PHY_REP/NC4
 DM=/home1/scratch/jmdeloui/HWW3/iri_multi
 D=/home1/scratch/jmdeloui/HWW3/iri_long
 GRIDS="IRIGLOB-7M ARC-15KM ANTARC-15KM"
-TSTART=${TSTART:-'20181212 000000'}
-TSTOP=${TSTOP:-'20190501 000000'}
+T0=${T0:-20181212}
+T1=${T1:-20190501}
+TSTART="$T0 000000"
+TSTOP="$T1 000000"
+PY=${PY:-/home1/scratch/jmdeloui/HWW3/venv/bin/python}
+PICK=${PICK:-$D/scripts/field_struct_pick.py}
 source /usr/share/Modules/3.2.10/init/bash
 module purge
 module load intel-comp/18 impi/2018.1.163
 NC=/home/datawork-wave/NETCDF2019/INTEL/lib
 export LD_LIBRARY_PATH=$NC:$LD_LIBRARY_PATH
 mkdir -p $D/logs $D/prnc $D/forcing $D/forcing_sea $D/ref
-for s in ${STAGES:-prnc hs}; do
+for s in ${STAGES:-prnc pick hs}; do
   case $s in
     prnc)
       for G in $GRIDS; do
@@ -76,22 +84,26 @@ for s in ${STAGES:-prnc hs}; do
         done
       done ;;
     pick)
-      : ${HWW3PRE:?set HWW3PRE to a hww3-pre binary and GRIDS_UQ to the directory of the <grid>_uq grid directories}
-      : ${GRIDS_UQ:?set GRIDS_UQ}
       for G in $GRIDS; do
         for f in wind current ice; do
           [ -f $D/forcing/$f.$G ] || continue
-          $HWW3PRE field-struct $GRIDS_UQ/${G}_uq $D/forcing/$f.$G $D/forcing_sea/${f}_$G.ww3
+          SECONDS=0
+          $PY $PICK $D/grids/sea_ij_$G.u32 $D/forcing/$f.$G $D/forcing_sea/${f}_$G.ww3
+          echo "  pick $f $G: $SECONDS s"
         done
       done
-      ls -la $D/forcing_sea ;;
+      ls -la $D/forcing_sea
+      (cd $D/forcing_sea && md5sum *.ww3 > md5.txt && cat md5.txt) ;;
     hs)
       module load nco
       for G in $GRIDS; do
         mkdir -p $D/ref/$G
         for f in $P/$G/$RUN/FIELD_NC/WW3-${G}_*.nc; do
           [ -f $f ] || continue
-          o=$D/ref/$G/hs_$(basename $f | sed 's/.*_\([0-9]*\)\.nc/\1/').nc
+          # only the months of the window
+          m=$(basename $f .nc); m=${m##*_}
+          [ $m -ge ${T0:0:6} ] && [ $m -lt ${T1:0:6} ] || continue
+          o=$D/ref/$G/hs_$m.nc
           [ -f $o ] && continue
           ncks -O -4 -L 1 -v hs,MAPSTA $f $o
           ls -la $o
