@@ -1371,10 +1371,11 @@ differences ([GPU model results](wave_results.md)).
     adj-multi`) ran out of memory in job 5633855. CubeCL's pools sized
     their pages to the spectra, and the pages the small buffers held kept
     35 GB more than the buffers of the models. The spectra now get device
-    allocations of their own. The check has not run again yet.
-- **Not covered.** The dot-product test of the coupled grids, above. The
-  structured grids also run on their triangulated mesh, where the adjoint
-  is complete.
+    allocations of their own. It now passes (job 5652710): 1.5e-12 along
+    the spectra and 2.2e-12 along `BETAMAX` over 1 h, with a GPU peak of
+    75 GB.
+  - The structured grids also run on their triangulated mesh, where the
+    adjoint was already complete.
 
 ### 9.11 The calibration on the coupled IRI grids (planned, 4 December 2026)
 
@@ -1424,8 +1425,11 @@ The tools are ready on CPU:
   against the adjoint.
 - `hww3-prop adj-grad-multi` takes `--icef-in`, `--ckpt-dir` (the first
   level of checkpoints on disk: a window of 36 h then holds about 180 GB
-  of host memory instead of 370) and `--value-out`. Its GPU check is part
-  `cplgrad` of `m4_proto_hpc.slurm`.
+  of host memory instead of 370) and `--value-out`. Its GPU check (part
+  `cplgrad` of `m4_proto_hpc.slurm`, job 5656609) passes: the value run
+  equals that of `multi` to the bit, dJ/dln `BETAMAX` agrees with the
+  tangent to 4.0e-14, and the checkpoints on disk give the same gradient
+  to the bit.
 
 On synthetic grids, the derivative of the cost along a tangent equals the
 product of the seeds with that tangent to the last digit, and the

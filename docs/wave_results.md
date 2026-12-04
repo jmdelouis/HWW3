@@ -2740,7 +2740,52 @@ Buffers of 256 MiB or more of the model (the spectra and their tangents)
 now get device allocations of their own (`model::upload`, CubeCL's
 dedicated allocations), freed to the driver with their handle. The pages
 then follow the next largest buffers, the 0.47 GB work buffers of the UQ
-scheme. This is not run yet.
+scheme, and the tape and the scratch of the source adjoint leave 4 GiB of
+the device free.
+
+With these changes (jobs 5652710, 5654207 and 5654653):
+
+| Test | Result |
+|---|---|
+| coupled grids over 1 h (`adj-multi`), spectrum | 1.5e-12 |
+| coupled grids over 1 h (`adj-multi`), `BETAMAX` | 2.2e-12 |
+| GPU peak of the coupled adjoint | 75.1 GB (52.4 GB free once the tangents are released, against 21.6 GB before) |
+| one step of IRIGLOB-7M alone (`adj-step`) | the same products as before; GPU peak 66.7 GB instead of 80.2 GB |
+| default run of the coupled grids (`iri_dev_check_gpu_hpc.slurm`) | identical to the bit in single and double precision |
+
+The adjoint of the coupled grids takes 484 s per model hour with its value
+runs:
+
+| Part | Time per model hour |
+|---|---|
+| value run | 83.5 s |
+| segments run again | 99.1 s |
+| adjoint steps of IRIGLOB-7M | 162.9 s (adjoint of the source terms 68.6 s, of the propagation 61.8 s) |
+| adjoint steps of ARC-15KM | 53.8 s |
+| adjoint steps of ANTARC-15KM | 76.6 s |
+| exchanges | 2.7 s |
+
+That is 3.2 GPU-hours per model day.
+
+**The gradient of the coupled grids** (`hww3-prop adj-grad-multi`, part
+`cplgrad`, job 5656609). Over 1 h from the 06h restarts, in double
+precision, three checks pass:
+- **Value run.** The value run of the adjoint (`--value-out`) writes hourly
+  H_s and T_m02 identical to the bit to those of `multi --f64` (4 of 4
+  files on each grid).
+- **Gradient against the tangent.** The seeds are random derivatives of a
+  cost of those fields, written at the sea points of each grid in the order
+  of `raw/sea_ij.u32`. The adjoint gives dJ/dln `BETAMAX` = −207.9164173674.
+  The tangent of `multi --tangent BETAMAX` applied to the same seeds gives
+  −207.9164173673, a relative difference of 4.0e-14. The split by grid
+  differs between the two: the adjoint divides the derivative by the grid
+  whose parameter changes, the tangent by the grid whose fields enter the
+  cost.
+- **Checkpoints on disk.** With the first level of checkpoints on disk
+  (`--ckpt-dir`: two states, 43.1 GB, written and read in 33 s) the four
+  derivatives are identical to the bit to those held in host memory.
+
+The GPU peak is 75.8 GB and the host memory 96 GB.
 
 **The value kernel of the source terms in CUDA C** (`hww3-prop
 --srce-cuda`, part `occsrc`, job 5631321). Nsight Compute is refused on
@@ -2796,9 +2841,11 @@ the source step:
 
 The time saved is that of the faster source kernel.
 
-The GPU time from 23 November 07:27 is 64.83 GPU-hours for all the `hww3`
-jobs, of which 8.56 for the adjoint jobs of this chapter. The jobs of this
-section (5450927, 5490902, 5631321, 5633855, 5635892) took 1.65.
+The GPU time from 23 November 07:27 is 66.35 GPU-hours for all the `hww3`
+jobs, of which 9.53 for the adjoint jobs of this chapter. The adjoint jobs
+of this section (5450927, 5490902, 5631321, 5633855, 5635892, 5652710,
+5654207, 5656609) took 2.62, the bit check 5654653 and the speed run
+5655743 0.55.
 
 ## Coastal diagnostics of the buoy scores
 
