@@ -69,6 +69,7 @@
 //!     --steps multi those of ww3_multi (DTMAX, then the rest of the hour).
 //! hww3-prop multi CONFIG.json [--f64] [--hours H|--stop T] --out DIR [--start T] [--restart-out DIR]
 //!     [--tangent INIT] [--init-factor F] [--out64] [--no-cth] [--no-ck] [--check-exchange] [--profile]
+//!     [--out-from T] [--out-every H] [--icef-in DIR]
 //!     The grids of ww3_multi coupled on one GPU (the IRI configuration):
 //!     CONFIG lists the grids, the regular one first then the polar ones in
 //!     rank order, each a grid directory of the UQ scheme with its restart
@@ -89,6 +90,11 @@
 //!     WW3's layout with --restart-out, the tangent through the exchanges
 //!     with --tangent; DIR/<name>/boundary.u32, corners_<polar>.u32 and
 //!     receivers_<polar>.u32 list the sea points of the exchange zones.
+//!     --out-from T writes no outputs before T and --out-every H only
+//!     every H hours (from 00h; default every hour). --restart-out also
+//!     writes icef_<name>.f64, the floe diameter of IS2 of each grid with
+//!     ice (not in WW3's restarts), which --icef-in DIR reads at the start,
+//!     so that a run cut into parts keeps it as one run does.
 //!     --check-exchange compares both exchanges with their
 //!     CPU transcriptions on the state of the start and stops. --profile
 //!     times each part of the steps of every grid after a device
@@ -151,7 +157,7 @@
 //!     the depth and currents of those steps (dw_, cx_, cy_YYYYMMDDHHMM.f32).
 //! ```
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use burn::tensor::Device;
 use hww3_wave::device::Real;
 use hww3_wave::geom::Geometry;
@@ -181,7 +187,7 @@ fn parse() -> Result<Args> {
         "--restart", "--current", "--level", "--ice", "--nest", "--hours", "--out", "--block", "--itstep0", "--start", "--ref", "--nodes",
         "--dump", "--wind", "--sources", "--units", "--scale-par", "--wind-factor", "--tangent", "--init-factor", "--betamax",
         "--stop", "--restart-out", "--ice-ref", "--betau", "--betau-grid", "--probe", "--probe-check", "--tl-nlcut", "--ik", "--reps", "--only", "--steps", "--k1", "--seeds",
-        "--h", "--wcor",
+        "--h", "--wcor", "--icef-in", "--out-from", "--out-every",
     ];
     let mut i = 2;
     while i < a.len() {
@@ -1454,7 +1460,24 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
         }
     }
     let tag = |t: Time| if t.1 % 10000 == 0 { format!("{:08}{:02}", t.0, t.1 / 10000) } else { format!("{:08}{:04}", t.0, t.1 / 100) };
-    if t_start.secs() % 3600 == 0 {
+    // outputs: from --out-from, every --out-every hours (default: every hour)
+    let out_from = a.opts.get("--out-from").map(|s| Time::parse(s)).transpose()?;
+    let out_every: i64 = a.opts.get("--out-every").map(|s| s.parse()).transpose()?.unwrap_or(1);
+    anyhow::ensure!(out_every >= 1, "--out-every wants a number of hours, at least 1");
+    let out_due = |t: Time| t.secs() % (3600 * out_every) == 0 && out_from.map_or(true, |f| t >= f);
+    // the floe diameters of IS2 written by --restart-out of an earlier part
+    if let Some(dir) = a.opts.get("--icef-in") {
+        for (m, (g, _)) in ms.iter_mut().zip(&grids) {
+            let p = Path::new(dir).join(format!("icef_{}.f64", g.name));
+            if p.exists() {
+                let b = std::fs::read(&p).with_context(|| p.display().to_string())?;
+                let v: Vec<f64> = b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect();
+                m.set_icef(&v).with_context(|| p.display().to_string())?;
+                println!("{}: ICEF from {}", g.name, p.display());
+            }
+        }
+    }
+    if out_due(t_start) {
         for (m, d) in ms.iter_mut().zip(&dirs) {
             write_hourly(m, d, &tag(t_start), out64)?;
         }
@@ -1498,7 +1521,7 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
         sync(&ms[0]);
         t_ex += t.elapsed().as_secs_f64();
         intervals += 1;
-        if t1.secs() % 3600 == 0 || t1 == stop {
+        if out_due(t1) || (t1 == stop && out_from.map_or(true, |f| t1 >= f)) {
             let t = Instant::now();
             for (j, (m, d)) in ms.iter_mut().zip(&dirs).enumerate() {
                 let (hs, _) = write_hourly(m, d, &tag(t1), out64)?;
@@ -1543,6 +1566,10 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
             let p = Path::new(dr).join(format!("restart_{}.ww3", g.name));
             m.restart_state().write(&p)?;
             println!("restart {} at {}", p.display(), m.time);
+            if let Some(v) = m.icef_state() {
+                let p = Path::new(dr).join(format!("icef_{}.f64", g.name));
+                std::fs::write(&p, v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?;
+            }
         }
     }
     let summary = json!({

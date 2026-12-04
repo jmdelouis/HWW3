@@ -378,6 +378,58 @@ statistics with and without `--uq-weights` (jobs 5353447 and 5353448).
 The default path without `--dia-unit-dn` (the shared-memory diagonal) has
 not yet been timed with the other two changes.
 
+### The long comparison with WW3 (prepared, not run)
+
+The IRI run of WW3 (`IRI_15KM_L4SAT_11/111901` on Datarmor, by Mickael
+Accensi) ran `ww3_multi` from calm on 12 December 2018 00h to 1 May
+2019 00h: 20 days of spin-up, then hourly fields of H_s, wind, ice and
+currents in monthly `FIELD_NC` files for January to April 2019. The GPU
+run is made to repeat it:
+
+1. **Forcing, on Datarmor.** `scripts/iri_long_prep.pbs`:
+   - stage `prnc` runs `ww3_prnc` over the whole run with the run's own
+     namelists and the mod_defs of the `ww3_multi` reference, and checks
+     that each field reads the same file, variables and input grid as the
+     run's `ww3_prnc` logs;
+   - stage `pick` keeps the sea points of the UQ grids (`hww3-pre
+     field-struct`);
+   - stage `hs` extracts H_s from `FIELD_NC`.
+2. **GPU run, on hpc.** `scripts/iri_long_gpu_hpc.slurm` runs one part of
+   five days on one A100, from calm or from the restarts and the IS2 floe
+   diameters (`--icef-in`, not in WW3's restarts) of the previous part.
+   H_s and T_m02 are written every three hours from 1 January
+   (`--out-from`, `--out-every`). `scripts/iri_long_chain.sh` prints the
+   28 chained `sbatch` commands.
+3. **Comparison.** `scripts/iri_long_compare.py` gives, per grid and
+   month: bias, RMS difference, scatter index and correlation of H_s,
+   maps of the mean and RMS difference over the period, and the daily
+   mean H_s of both runs.
+
+Estimates:
+
+| item | size or cost |
+|---|---|
+| GPU time, single precision (about 800 s per model day) | 140 model days, about 31 A100-hours |
+| forcing on the full grids (Datarmor scratch) | about 110 GB, 2 h of `ww3_prnc` |
+| forcing at the sea points (to copy to hpc) | about 70 GB |
+| GPU outputs, every 3 h from 1 January | about 26 GB |
+| WW3 H_s extracts (to copy to hpc) | about 10 GB |
+
+The current file is assumed, not yet confirmed, to be
+`FORCING/L4_GLO_PHY_REP/NC4/cur_2019.nc`:
+
+- the run's `wavesetup.env` sets `cur = 'cur_l4_rep'`;
+- the toolbox's `process_forcing.sh` takes `cur_<year>.nc` from the
+  directory of that key;
+- that file holds daily `ugos`, `vgos` on 2880 x 1440 points from 1
+  December 2018, as the run's `ww3_prnc` log reads (`cur.nc`, from 12
+  December 2018).
+
+ERA5 `wind_2019.nc` and `ice_2019.nc` also start on 1 December 2018.
+
+The GPU run keeps the differences with WW3 described in this page (the
+physics left out, the exchanges of `ww3_multi`).
+
 ### The tangent through the coupling
 
 `scripts/multi_tl_gpu_hpc.slurm` checks the tangent of one coupled sync

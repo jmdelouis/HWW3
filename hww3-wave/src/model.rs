@@ -1060,6 +1060,25 @@ impl<F: Real> Model<F> {
         F::from_bytes(&b).iter().map(|&x| <F as crate::backend::Scalar>::as_f64(x) as f32).collect()
     }
 
+    /// The floe diameter `ICEF` of IS2 at every node (not in the restart
+    /// files, as in WW3), if the ice and reflection step is on.
+    pub fn icef_state(&self) -> Option<Vec<f64>> {
+        self.iceref.as_ref().and_then(|ir| ir.icef.as_ref()).map(|h| self.download_f64(h))
+    }
+
+    /// Set `ICEF` of every node (from [`Model::icef_state`] of an earlier
+    /// run): a run continued from a restart then keeps the floe diameters
+    /// instead of starting again from 1000 m. Fails without the ice and
+    /// reflection step or with another number of nodes.
+    pub fn set_icef(&mut self, v: &[f64]) -> Result<()> {
+        anyhow::ensure!(v.len() == self.np, "ICEF of {} nodes for {} nodes", v.len(), self.np);
+        let h = self.upd(v);
+        let ir = self.iceref.as_mut().ok_or_else(|| anyhow!("no ice and reflection step: no ICEF to set"))?;
+        anyhow::ensure!(ir.icef.is_some(), "no IS2 step: no ICEF to set");
+        ir.icef = Some(h);
+        Ok(())
+    }
+
     /// The state at [`Model::time`] as a `FULL` WW3 restart: the spectra (in
     /// single precision), the water levels, ice and masks with the times of
     /// their fields, u* of the last source call, and the header and `TRHO`,
