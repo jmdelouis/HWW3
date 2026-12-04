@@ -3035,6 +3035,22 @@ three and recompute the others. A whole step of the regular global grid
 still does not fit on one A100 in double precision (about ten copies of
 12.3\,GB spectra), and the boundary spectra of the coupled grids are left
 for later.
+\item The adjoint of the three coupled IRI grids followed (commit
+\texttt{578a895}). The UQ adjoint carries the cotangents of the boundary
+spectra that the other grids provide, which closes the coupling. A tight
+memory plan keeps only the spectra at the start of each step and recomputes
+the rest on the GPU, and the spectra get CubeCL allocations of their own
+outside its memory pools, whose 12.3\,GB pages had pinned the memory. The
+boundary data of the Arctic grid agree with their tangent to
+$7.7\times10^{-13}$. The step adjoint of the regular global grid now fits
+on one A100 (\SI{67}{GB}) and agrees to $5.6\times10^{-12}$. Over one
+hour of the three coupled grids (two exchange intervals) the coupled
+adjoint agrees with the tangent to $1.5\times10^{-12}$ along the spectra
+and $2.2\times10^{-12}$ along BETAMAX, with a peak of \SI{75}{GB}. The
+coupled run itself stays identical to the bit. A CUDA C version of the
+source kernel, behind the option \texttt{--srce-cuda}, uses 168 registers
+instead of 253, fits three nodes per multiprocessor instead of two, and is
+12\,\% faster on the IRI harness, with spectra within $5.4\times10^{-15}$.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
