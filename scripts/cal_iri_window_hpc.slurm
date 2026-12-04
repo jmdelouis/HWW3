@@ -46,7 +46,7 @@ N=$S/struct/iri/work/namelists_IRIGLOB-7M.nml
 FORCING=${FORCING:-$A/forcing_long}
 CHAIN=${CHAIN:-$A/runs/irilong}
 L3=${L3:-$S/obs/l3_2019}
-BUOYS=${BUOYS:-$S/obs/insitu_2019}
+BUOYS=${BUOYS:-$S/obs/insitu_2019/janfeb}
 LEAD=${LEAD:-12}
 COST=${COST:-24}
 : ${TAG:?set TAG} ${W0:?set W0 (YYYYMMDD)} ${MODE:?set MODE (value, tangent or adjoint)}

@@ -1411,9 +1411,26 @@ Two ways compare:
   number of parameters (the knots of `BETAMAX`$(U)$, M5).
 
 With four windows the first costs about 85 GPU-hours in all, the second
-about 200. Before either runs, the forcing of December 2018 to February
-2019 and the altimeter and buoy data of January and February 2019 have to
-be copied to hpc, which needs Jean-Marc's approval.
+about 200. Jean-Marc chose the first, with four windows and no knots of
+`BETAMAX`$(U)$ (4 December).
+
+The data, on hpc:
+- **Buoys.** The Datarmor mirror of the in-situ TAC has monthly files only
+  from 2021, so 2019 comes from its multi-year history files. The 541
+  platforms with `VHM0` covering January and February 2019 (2.4 GB) are
+  cut to those months by `insitu_subset.py` (430 files, 9.3 MB).
+  January holds 385 buoys with at least 24 good hours (260,027 hours of
+  H_s, 183,747 of T_m02), February 391 buoys (239,565 and 171,228).
+  Only 7 are north of 60°N and none south of 60°S, so the polar grids are
+  constrained mostly by the altimeters.
+- **Altimeters.** The reprocessed L3 product
+  (`WAVE_GLO_PHY_SWH_L3_MY_014_005`) is not mirrored on Datarmor, and the
+  NRT mirror starts in October 2019. The choice is between a download
+  through a Copernicus Marine login and the ESA Sea State CCI v4 L2P files
+  of the CERSAT cache (Jason-3, Sentinel-3A and 3B, SARAL; 4.7 GB for
+  January and February).
+- **Forcing.** 12 December 2018 to 1 March 2019, prepared from the IRI run
+  of WW3.
 
 The tools are ready on CPU:
 - `cal_obs_iri.py` applies the operators of `cal_obs.py` on the three
