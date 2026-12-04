@@ -3233,6 +3233,27 @@ sub-step on all three grids; a node takes four source sub-steps per step
 on average. The next speed-ups are the source kernel, the averaging
 against the garden-sprinkler effect of the UQ step, and preparing the
 forcing of the next step while the GPU runs.
+\item Three speed-ups followed (commit \texttt{1c2b3a7}). The host takes
+the extremes of the currents once per step instead of once per spectral
+component, with the same numbers of sub-steps. The option
+\texttt{--uq-weights} precomputes the nine weights of the UQ averaging once
+per frequency and step. The option \texttt{--dia-unit-dn} keeps the
+diagonal of the DIA in each unit instead of shared memory, which halves the
+shared memory per cube in double precision and lets two cubes share a
+multiprocessor. Over the same two hours with the per-unit diagonal, the
+coupled run takes \SI{735}{s} per model day in single precision and
+\SI{632}{s} with \texttt{--uq-weights}, against 985\,s for WW3, and
+\SI{1155}{s} and \SI{1046}{s} in double precision, against 1831\,s before.
+Every option gives the same fields to the bit as the run without it, and
+the coupled tangent with \texttt{--uq-weights} is the same as without it
+and 8\,\% faster. The per-unit diagonal changes the compiler's rounding of
+the source kernel: on grid v5 $K=4$ (32 frequencies) it differs from the
+shared-memory version by up to $1.7\times10^{-15}$ in double precision and
+\SI{5.9e-4}{m} of $H_s$ in single precision, while the IRI grids are
+identical to the bit in double precision. It is therefore an option, off by
+default, and the default path stays that of the shared-memory diagonal; the
+timing of that default and the GPU check of the option as committed wait
+for the end of the GPU freeze.
 \end{itemize}
 
 
