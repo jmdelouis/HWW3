@@ -3307,3 +3307,22 @@ On this window, with `BETAMAX` alone:
   spikes;
 - with D = 10 it is ×0.870 (predicted J −10.3 %);
 - with D = 5 it is ×0.855.
+
+### The four windows at $p_0$ (5 December)
+
+The value runs of the four windows (jobs 5711944, 5713006, 5713137,
+5713587; 889 to 928 s for 36 h each) and their operators, built on the
+login node with the cost chosen:
+
+| Window | Altimeter blocks | Buoys (left out by the list) | J | altimeters / buoy H_s / buoy T_m02 | altimeter bias | buoy H_s bias / RMSE | buoy T_m02 bias |
+|---|---|---|---|---|---|---|---|
+| 1 January | 31,196 | 292 (16) | 68,167.8 | 49,107.5 / 11,735.4 / 7,325.0 | +0.140 m | −0.049 / 0.498 m | −0.92 s |
+| 9 January | 39,227 | 290 (10) | 81,384.2 | 66,135.1 / 9,032.6 / 6,216.5 | +0.181 m | −0.007 / 0.386 m | −0.81 s |
+| 17 January | 39,242 | 294 (11) | 76,399.2 | 60,257.1 / 9,561.2 / 6,581.0 | +0.157 m | −0.009 / 0.399 m | −0.85 s |
+| 25 January | 39,393 | 264 (5) | 83,417.1 | 69,179.5 / 7,206.7 / 7,030.9 | +0.190 m | +0.071 / 0.352 m | −0.82 s |
+| all | 149,058 | | 309,368.3 | 244,679.2 / 37,535.9 / 27,153.4 | | | |
+
+Jason-2 is in the files from 9 January, so the last three windows have six
+missions. In every window the model is 0.14 to 0.19 m above the
+altimeters and within 0.07 m of the buoys, and the altimeters make 72 to
+83 % of J.
