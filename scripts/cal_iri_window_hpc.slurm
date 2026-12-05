@@ -18,11 +18,14 @@
 #     --value-out, the run the adjoint takes back), the operators of the
 #     window if none yet ($S/cal/iri/op_W0.npz, built once from the first
 #     value run and kept, as cal_obs.py), and the cost (eval.json);
+#     without L3 files in L3 yet, the run only: the operators and the cost
+#     are then made on CPU from $O/val (the lines printed by the job);
 #   MODE=tangent: the tangent run along TANGENT (multi --f64 --tangent,
 #     outputs of the cost window only), then the derivatives of the cost
 #     along every tangent of the window run so far (eval.json, eval.npz for
 #     scripts/cal_iri.py merge and scripts/cal_gn.py), the value run of
-#     MODE=value of the same TAG being there;
+#     MODE=value of the same TAG being there (the derivatives only once the
+#     operators of the window exist);
 #   MODE=adjoint: the seeds from that value run (cal_obs_iri.py seed), then
 #     adj-grad-multi with the first level of checkpoints on disk ($O/ckpt,
 #     removed at the end) every K1 intervals (default 6): dJ/dln p of
@@ -33,6 +36,8 @@
 # day against 1,676 for the value run in double precision, job 5655743;
 # --srce-cuda acts on the value runs and the value runs of the adjoint, whose
 # source adjoint replays that same CUDA C value kernel).
+# EXCLUDE (CSV of buoys left out) and HUBER (threshold of the Huber loss in
+# observation errors): options of cal_obs_iri.py build for the operators.
 # Memory: value and tangent runs within 96 GB of host memory; the adjoint
 # of a window of 36 h about 180 GB of host memory with K1 = 6 and 260 GB of
 # disk (sbatch --mem=200G).
@@ -81,10 +86,16 @@ for g in IRIGLOB-7M ARC-15KM ANTARC-15KM; do
   sep=","
 done
 echo "], \"restart_struct\": true, \"scrip\": [\"$A/scrip/002_001\", \"$A/scrip/003_001\"]}" >> $O/conf.json
-OBSOPT="--l3 $L3 --buoys $BUOYS"
+OBSOPT="--l3 $L3 --buoys $BUOYS ${EXCLUDE:+--exclude $EXCLUDE} ${HUBER:+--huber $HUBER}"
 case $MODE in
   value)
     $B/hww3-prop adj-grad-multi $O/conf.json --hours $H --value-out $O/val --icef-in $RST $PAR $X 2>&1 | grep -E "value run|ICEF|rror"
+    if [ ! -f $OP ] && [ -z "$(find $L3 -name '*.nc' -print -quit 2>/dev/null)" ]; then
+      echo "no L3 files in $L3 yet: operators and cost later, on CPU:"
+      echo "  $PY scripts/cal_obs_iri.py build $OP $O/conf.json $O/val $T0 $T1 $OBSOPT"
+      echo "  $PY scripts/cal_obs_iri.py eval $OP $O/conf.json $O/val --json $O/eval_value.json"
+      exit 0
+    fi
     [ -f $OP ] || $PY scripts/cal_obs_iri.py build $OP $O/conf.json $O/val $T0 $T1 $OBSOPT || exit 1
     $PY scripts/cal_obs_iri.py eval $OP $O/conf.json $O/val --json $O/eval_value.json | head -40
     ;;
@@ -95,6 +106,8 @@ case $MODE in
       --out $O/tl_$TANGENT $PAR $X 2>&1 | grep -E "sync intervals|ICEF|rror"
     TL=""
     for d in $O/tl_*; do TL="$TL ${d##*/tl_}:$d"; done
+    [ -f $OP ] || { echo "no operators $OP yet: the derivatives later, on CPU:"
+                    echo "  $PY scripts/cal_obs_iri.py eval $OP $O/conf.json $O/val$TL --json $O/eval.json --npz $O/eval.npz"; exit 0; }
     $PY scripts/cal_obs_iri.py eval $OP $O/conf.json $O/val $TL --json $O/eval.json --npz $O/eval.npz | tail -8
     ;;
   adjoint)
