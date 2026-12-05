@@ -1428,15 +1428,18 @@ The data, on hpc:
   (`WAVE_GLO_PHY_SWH_L3_MY_014_005`) is not mirrored on Datarmor, and the
   NRT mirror starts in October 2019. Jean-Marc downloads it with his
   Copernicus Marine login (`scripts/get_l3_my_2019.sh`).
-  - Its current dataset, `cci_obs-wave_glo_phy-swh_my_l3_PT1S-i_202607`,
-    is the ESA Sea State CCI L3 of every mission, one file a day: 59 files
-    and 1.04 GB for January and February 2019.
+  - Its current dataset, `cci_obs-wave_glo_phy-swh_my_l3_PT1S-i` (version
+    202607), is the ESA Sea State CCI L3 of every mission, one file a day:
+    59 files and 1.04 GB for January and February 2019, downloaded on
+    5 December.
   - Those months have Jason-3, Jason-2, CryoSat-2, SARAL and Sentinel-3A
     and 3B. CFOSAT was only in the datasets of one mission each, retired in
     August 2026.
   - The files hold the CCI variables (`swh`, `swh_adjusted`,
-    `swh_denoised`) and every mission together, so `cal_obs_iri.py` will
-    read them per mission.
+    `swh_denoised`) and every mission together. `cal_obs_iri.py` reads
+    them per mission, `swh_denoised` by default. In the cost window of
+    1 January there are 31,196 blocks of 7 samples from five missions
+    ([GPU model results](wave_results.md)).
 - **Forcing.** 12 December 2018 to 1 March 2019, prepared from the IRI run
   of WW3.
 - **Chain.** Done on 5 December: 20 parts of four days (jobs 5675601 to
@@ -1454,7 +1457,9 @@ The data, on hpc:
   - Monterey Bay and the Strait of Georgia;
   - one buoy whose file gives longitude 180°.
 
-  The list and the cost are Jean-Marc's choice.
+  The list and the cost are Jean-Marc's choice. The operators of each
+  window are then built once on the login node, with that cost, from the
+  window's first value run. The window job never builds them.
 
 The tools are ready on CPU:
 - `cal_obs_iri.py` applies the operators of `cal_obs.py` on the three

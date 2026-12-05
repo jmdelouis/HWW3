@@ -3210,3 +3210,53 @@ buoys, 402 names.
 
 The GPU time from 23 November 07:27 is 74.45 GPU-hours for all the `hww3`
 jobs, of which 8.10 for the chain.
+
+### The first window and the altimeters (5 December)
+
+**Value run against the chain.** The double precision value run of the
+window of 1 January (job 5711944, `--srce-cuda --dia-unit-dn
+--uq-weights`) took 889 s for 36 h, 593 s per model day. From the same
+f32 restarts, it agrees with the f32 chain at every 3-hourly time:
+- at 00h to 1.5e-7 m;
+- then by an RMS difference that grows to 1e-5–1e-4 m of H_s and
+  1e-4–3e-4 s of T_m02, at most 3 cm and 0.17 s at single nodes;
+- with the same nodes defined;
+- with the same buoy scores of the cost window to five digits (345 buoys,
+  bias −0.01262 m, RMSE 0.56990 m in both).
+
+**Altimeters.** The reprocessed product now holds the daily multi-mission
+files of the ESA Sea State CCI (`ESACCI-SEASTATE-L3-SWH-MULTI_1D`). Their
+samples are stored mission after mission, at 1 Hz, with the time in
+seconds since 1981 and a `satellite` flag. `cal_obs_iri.py` reads them
+per mission:
+- the wave height read is `swh_denoised`, the bias corrected and denoised
+  one, as VAVH was the filtered and calibrated one;
+- `swh_adjusted`, the same without the denoising, differs from it by an
+  RMS of 0.14 m sample by sample.
+
+On the synthetic grids, the same samples as one CCI file (missions mixed,
+shuffled, times since 1981) or as two CMEMS files of one mission each
+give the same blocks and the same cost to the last digit.
+
+**Cost of the first window.** The operators built on the login node from
+that value run, into a test file:
+- 31,196 altimeter blocks: IRIGLOB-7M 14,814, ARC-15KM 5,337,
+  ANTARC-15KM 11,045; CryoSat-2 5,408, Jason-3 7,476, SARAL 5,939,
+  Sentinel-3A 6,289, Sentinel-3B 6,084;
+- 308 buoys, 7,392 hours of H_s and 5,427 of T_m02.
+
+| | first cost | 19 buoys left out (16 in this window), Huber 1.5 |
+|---|---|---|
+| J | 97,741 | 68,168 (sum of squares 88,844) |
+| altimeters / buoy H_s / buoy T_m02 | 61,288 / 27,890 / 8,563 | 49,108 / 11,735 / 7,325 |
+| altimeter bias / RMSE | +0.140 / 0.350 m | +0.140 / 0.350 m |
+| buoy H_s bias / RMSE | −0.014 / 0.583 m | −0.049 / 0.498 m |
+| buoy T_m02 bias / RMSE | −0.88 / 1.52 s | −0.92 / 1.53 s |
+
+The model is 0.14 m above the altimeters but level with the buoys. As on
+grid v5, the two kinds of observation will pull the parameters apart.
+
+The window job no longer builds the operators: they are built once, on
+the login node, with the cost chosen. Built inside the job, an operator
+made before the L3 reader knew the CCI files, or with the default cost,
+would have been kept for every later run.

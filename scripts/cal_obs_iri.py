@@ -17,6 +17,16 @@ land, dry and ice nodes, so the ice of the window is left out), altimeter
 blocks of 7 samples and buoy hours as cal_obs.py; buoys within 10 km of an
 owned wet node.
 
+Altimeters: the L3 files of CMEMS (one mission per file, VAVH) or the
+daily multi-mission files of the ESA Sea State CCI that the reprocessed
+product WAVE_GLO_PHY_SWH_L3_MY_014_005 now distributes
+(ESACCI-SEASTATE-L3-SWH-MULTI_1D-YYYYMMDD-fv01.nc): their samples are
+split by the satellite flag, each mission's in time order, before the
+blocks of 7 samples are formed, and the wave height read is --l3-var
+(default swh_denoised, the bias corrected and denoised H_s, as VAVH is
+the filtered and calibrated one; swh_adjusted is the same without the
+denoising). The times are read with the units of the files.
+
 The third cost of grid v5 (docs/differentiable.md) in part: --exclude
 leaves out the buoys of a list (configs/buoy_exclude.csv, column name: sites
 the grid cannot represent, or a wrong position in the file), and --huber
@@ -37,7 +47,7 @@ December 2018 00h (CAL_COLD_START, the calm start of the IRI run of WW3).
 
 usage:
     python scripts/cal_obs_iri.py build OP.npz CONF RUN_DIR START END --l3 DIR [--buoys DIR] [--min-hours N]
-        [--exclude LIST.csv] [--huber DELTA]
+        [--exclude LIST.csv] [--huber DELTA] [--l3-var VAR]
     python scripts/cal_obs_iri.py eval OP.npz CONF RUN_DIR [NAME:DIR ...] [--json OUT] [--npz OUT] [--sigma SA+SB+ST]
     python scripts/cal_obs_iri.py seed OP.npz CONF RUN_DIR OUT_DIR [--sigma SA+SB+ST]
 CONF is the configuration of multi (the names and directories of the grids,
@@ -145,22 +155,42 @@ co.run_end = run_end_iri
 co.COLD_START = datetime.datetime.strptime(os.environ["CAL_COLD_START"], "%Y%m%d%H")
 
 _STAMP = re.compile(r"(\d{8}T\d{6})")
+_DAY = re.compile(r"[-_](\d{8})-fv\d+\.nc$")
 _MISSION = re.compile(r"swh_(?:nrt|my)_([a-z0-9]+)-l3", re.I)
+L3_VAR = "swh_denoised"
+
+
+def seconds2000(v):
+    """The times of the netCDF variable V in seconds since 2000, from its units."""
+    t = np.ma.filled(np.ma.asarray(v[:], dtype=float), np.nan)
+    units = getattr(v, "units", "seconds since 2000-01-01")
+    cal = getattr(v, "calendar", "standard")
+    if units.split()[0] == "seconds":
+        return t - float(netCDF4.date2num(co.EPOCH, units, calendar=cal))
+    ok = np.isfinite(t)
+    out = np.full(t.shape, np.nan)
+    d = netCDF4.num2date(t[ok], units, calendar=cal, only_use_cftime_datetimes=False)
+    out[ok] = netCDF4.date2num(d, "seconds since 2000-01-01", calendar=cal)
+    return out
 
 
 def l3_files(t0, t1, root):
     """L3 files under ROOT whose time interval overlaps [t0, t1] (seconds
-    since 2000): from the first two times in the name, else from the time
-    variable."""
+    since 2000): from the first two times in the name, or the day of a daily
+    file, else from the time variable."""
     out = []
     for f in sorted(glob.glob(os.path.join(root, "**", "*.nc"), recursive=True)):
         st = _STAMP.findall(os.path.basename(f))
+        day = _DAY.search(os.path.basename(f))
         if len(st) >= 2:
             a = (datetime.datetime.strptime(st[0], "%Y%m%dT%H%M%S") - co.EPOCH).total_seconds()
             b = (datetime.datetime.strptime(st[1], "%Y%m%dT%H%M%S") - co.EPOCH).total_seconds()
+        elif day:
+            a = (datetime.datetime.strptime(day.group(1), "%Y%m%d") - co.EPOCH).total_seconds()
+            b = a + 86400.0
         else:
             with netCDF4.Dataset(f) as d:
-                t = np.ma.filled(d["time"][:].astype(float), np.nan)
+                t = seconds2000(d["time"])
             a, b = np.nanmin(t), np.nanmax(t)
         if b >= t0 and a <= t1:
             out.append(f)
@@ -170,6 +200,38 @@ def l3_files(t0, t1, root):
 def mission_of(f):
     m = _MISSION.search(f)
     return m.group(1) if m else os.path.basename(os.path.dirname(f))
+
+
+def l3_tracks(f, var=L3_VAR):
+    """The samples of an L3 file per mission: [(mission, t, lat, lon, H_s)],
+    each in time order, t in seconds since 2000 and lon in -180..180."""
+    with netCDF4.Dataset(f) as a:
+        vs = a.variables
+        if "VAVH" in vs:
+            name = "VAVH"
+        elif var in vs:
+            name = var
+        else:
+            raise ValueError("%s: neither VAVH nor %s" % (f, var))
+        latn = "latitude" if "latitude" in vs else "lat"
+        lonn = "longitude" if "longitude" in vs else "lon"
+        t = seconds2000(vs["time"])
+        la = np.ma.filled(np.ma.asarray(vs[latn][:], dtype=float), np.nan)
+        lo = np.ma.filled(np.ma.asarray(vs[lonn][:], dtype=float), np.nan)
+        h = np.ma.filled(np.ma.asarray(vs[name][:], dtype=float), np.nan)
+        lo = np.where(lo > 180, lo - 360, lo)
+        if name == "VAVH" or "satellite" not in vs:
+            return [(mission_of(f), t, la, lo, h)]
+        sv = vs["satellite"]
+        sat = np.asarray(sv[:])
+        names = str(sv.flag_meanings).split()
+        values = [int(x) for x in np.atleast_1d(sv.flag_values)]
+    out = []
+    for k in np.unique(sat):
+        m = np.flatnonzero(sat == k)
+        m = m[np.argsort(t[m], kind="stable")]
+        out.append((names[values.index(int(k))] if int(k) in values else "satellite_%d" % k, t[m], la[m], lo[m], h[m]))
+    return out
 
 
 def nodes_of(grids):
@@ -193,7 +255,7 @@ def nodes_of(grids):
     return lon, lat, gid, spacing, owned, int(covered.sum())
 
 
-def build(op, conf, rdir, start, end, l3, bdir, min_hours=24, exclude=None, huber=0.0):
+def build(op, conf, rdir, start, end, l3, bdir, min_hours=24, exclude=None, huber=0.0, l3_var=L3_VAR):
     grids = load_grids(conf)
     times = co.hours_of(start, end)
     tags = [t.strftime("%Y%m%d%H") for t in times]
@@ -216,15 +278,11 @@ def build(op, conf, rdir, start, end, l3, bdir, min_hours=24, exclude=None, hube
     t0, t1 = tm[0], tm[-1]
     files = l3_files(t0, t1, l3)
     print(len(files), "L3 files", flush=True)
+    if not files:
+        raise SystemExit("no L3 file under %s overlaps the window: no operator written" % l3)
     blocks = {"obs": [], "sd": [], "k": [], "n": [], "w": [], "mission": [], "level": [], "lon": [], "lat": [], "t": []}
-    for f in files:
-        mission = mission_of(f)
-        with netCDF4.Dataset(f) as a:
-            t = np.ma.filled(a["time"][:].astype(float), np.nan)
-            la = np.ma.filled(a["latitude"][:].astype(float), np.nan)
-            lo = np.ma.filled(a["longitude"][:].astype(float), np.nan)
-            h = np.ma.filled(a["VAVH"][:].astype(float), np.nan)
-        lo = np.where(lo > 180, lo - 360, lo)
+    tracks = [x for f in files for x in l3_tracks(f, l3_var)]
+    for mission, t, la, lo, h in tracks:
         s = (t >= t0) & (t <= t1) & np.isfinite(h) & np.isfinite(la) & np.isfinite(lo)
         if s.sum() < co.BLOCK:
             continue
@@ -256,8 +314,12 @@ def build(op, conf, rdir, start, end, l3, bdir, min_hours=24, exclude=None, hube
         blocks["t"].append(r(t).mean(1)[good])
     alt = {k: (np.concatenate(v) if v else np.zeros((0, co.BLOCK) if k in ("k", "n", "w") else 0))
            if k != "mission" else np.array(v) for k, v in blocks.items()}
-    print("altimeters: %d blocks (%s)" % (len(alt["obs"]), ", ".join("%s %d" % (g.name, int((alt["level"] == i).sum()))
-                                                                       for i, g in enumerate(grids))), flush=True)
+    print("altimeters: %d blocks (%s); %s" % (len(alt["obs"]), ", ".join("%s %d" % (g.name, int((alt["level"] == i).sum()))
+                                                                           for i, g in enumerate(grids)),
+                                             ", ".join("%s %d" % (m, int((alt["mission"] == m).sum())) for m in sorted(set(alt["mission"].tolist())))),
+          flush=True)
+    if len(alt["obs"]) == 0:
+        raise SystemExit("no altimeter block in the window: no operator written")
     # buoys (validate_buoys.py), the whole globe
     vb.MIN_HOURS = min_hours
     hrs = tm / 3600.0
@@ -302,7 +364,7 @@ def build(op, conf, rdir, start, end, l3, bdir, min_hours=24, exclude=None, hube
     bt["cost"] = rmse[bt["b"]] <= co.TM02_RMSE_MAX if len(names) else np.zeros(0, bool)
     print("buoys: %d, %d hours of H_s, %d of T_m02 (%d buoys above %.0f s of T_m02 RMSE left out of the cost)"
           % (len(names), len(bh["obs"]), len(bt["obs"]), int((rmse > co.TM02_RMSE_MAX).sum()), co.TM02_RMSE_MAX), flush=True)
-    extra = {"bx_excluded": np.array(sorted(excl))}
+    extra = {"bx_excluded": np.array(sorted(excl)), "l3_var": np.array(l3_var)}
     if huber > 0:
         extra["huber_delta"] = np.array(huber)
         print("Huber loss beyond %.2f observation errors" % huber, flush=True)
@@ -339,7 +401,7 @@ def seed(op, conf, rdir, outdir, sigma):
 def main():
     a = sys.argv[1:]
     opts = {}
-    for key in ("--json", "--npz", "--sigma", "--l3", "--buoys", "--min-hours", "--exclude", "--huber"):
+    for key in ("--json", "--npz", "--sigma", "--l3", "--buoys", "--min-hours", "--exclude", "--huber", "--l3-var"):
         if key in a:
             i = a.index(key)
             opts[key] = a[i + 1]
@@ -350,7 +412,7 @@ def main():
         if "--l3" not in opts:
             sys.exit("build needs --l3 DIR")
         build(a[1], a[2], a[3], a[4], a[5], opts["--l3"], opts.get("--buoys"), int(opts.get("--min-hours", 24)),
-              opts.get("--exclude"), float(opts.get("--huber", 0.0)))
+              opts.get("--exclude"), float(opts.get("--huber", 0.0)), opts.get("--l3-var", L3_VAR))
         return
     sigma = tuple(float(x) for x in opts["--sigma"].split("+")) if "--sigma" in opts else co.SIGMA
     load_grids(a[2])

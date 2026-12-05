@@ -15,11 +15,12 @@
 # FNLPROP, FBJGAM, BETAU as scripts/cal_run_hpc.slurm, in
 # $S/cal/iri/TAG/W0:
 #   MODE=value: the value run of the adjoint (hww3-prop adj-grad-multi
-#     --value-out, the run the adjoint takes back), the operators of the
-#     window if none yet ($S/cal/iri/op_W0.npz, built once from the first
-#     value run and kept, as cal_obs.py), and the cost (eval.json);
-#     without L3 files in L3 yet, the run only: the operators and the cost
-#     are then made on CPU from $O/val (the lines printed by the job);
+#     --value-out, the run the adjoint takes back), then the cost
+#     (eval_value.json) if the operators of the window exist
+#     ($S/cal/iri/op_W0.npz). The job never builds them: they are built
+#     once, on the login node, from the first value run of the window with
+#     the cost chosen (the build line the job prints, with EXCLUDE and
+#     HUBER), and kept for every later run, as cal_obs.py;
 #   MODE=tangent: the tangent run along TANGENT (multi --f64 --tangent,
 #     outputs of the cost window only), then the derivatives of the cost
 #     along every tangent of the window run so far (eval.json, eval.npz for
@@ -90,13 +91,12 @@ OBSOPT="--l3 $L3 --buoys $BUOYS ${EXCLUDE:+--exclude $EXCLUDE} ${HUBER:+--huber 
 case $MODE in
   value)
     $B/hww3-prop adj-grad-multi $O/conf.json --hours $H --value-out $O/val --icef-in $RST $PAR $X 2>&1 | grep -E "value run|ICEF|rror"
-    if [ ! -f $OP ] && [ -z "$(find $L3 -name '*.nc' -print -quit 2>/dev/null)" ]; then
-      echo "no L3 files in $L3 yet: operators and cost later, on CPU:"
+    if [ ! -f $OP ]; then
+      echo "no operators $OP yet: build them on the login node, then the cost:"
       echo "  $PY scripts/cal_obs_iri.py build $OP $O/conf.json $O/val $T0 $T1 $OBSOPT"
       echo "  $PY scripts/cal_obs_iri.py eval $OP $O/conf.json $O/val --json $O/eval_value.json"
       exit 0
     fi
-    [ -f $OP ] || $PY scripts/cal_obs_iri.py build $OP $O/conf.json $O/val $T0 $T1 $OBSOPT || exit 1
     $PY scripts/cal_obs_iri.py eval $OP $O/conf.json $O/val --json $O/eval_value.json | head -40
     ;;
   tangent)
