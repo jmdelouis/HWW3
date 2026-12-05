@@ -17,6 +17,14 @@ land, dry and ice nodes, so the ice of the window is left out), altimeter
 blocks of 7 samples and buoy hours as cal_obs.py; buoys within 10 km of an
 owned wet node.
 
+The third cost of grid v5 (docs/differentiable.md) in part: --exclude
+leaves out the buoys of a list (configs/buoy_exclude.csv, column name: sites
+the grid cannot represent, or a wrong position in the file), and --huber
+stores the threshold of the Huber loss (in observation errors), which
+cal_obs.py eval and cal_gn.py then use. The buoy names are those of
+validate_buoys (the file name without its last field), so the history files
+of the in-situ TAC go through scripts/insitu_subset.py first.
+
 The runs are directories of hww3-prop multi (--out, with --out64) or of
 hww3-prop adj-grad-multi --value-out: RUN_DIR/NAME/hs_, t02_YYYYMMDDHH.f64
 (or .f32) on the whole grid of each grid NAME of the configuration; the
@@ -29,6 +37,7 @@ December 2018 00h (CAL_COLD_START, the calm start of the IRI run of WW3).
 
 usage:
     python scripts/cal_obs_iri.py build OP.npz CONF RUN_DIR START END --l3 DIR [--buoys DIR] [--min-hours N]
+        [--exclude LIST.csv] [--huber DELTA]
     python scripts/cal_obs_iri.py eval OP.npz CONF RUN_DIR [NAME:DIR ...] [--json OUT] [--npz OUT] [--sigma SA+SB+ST]
     python scripts/cal_obs_iri.py seed OP.npz CONF RUN_DIR OUT_DIR [--sigma SA+SB+ST]
 CONF is the configuration of multi (the names and directories of the grids,
@@ -37,6 +46,7 @@ hours of the cost window. The L3 files are found under the --l3 directory
 by the times in their names (or in their time variable), whatever the
 product (NRT or MY) and the layout of the directories.
 """
+import csv
 import datetime
 import functools
 import glob
@@ -183,7 +193,7 @@ def nodes_of(grids):
     return lon, lat, gid, spacing, owned, int(covered.sum())
 
 
-def build(op, conf, rdir, start, end, l3, bdir, min_hours=24):
+def build(op, conf, rdir, start, end, l3, bdir, min_hours=24, exclude=None, huber=0.0):
     grids = load_grids(conf)
     times = co.hours_of(start, end)
     tags = [t.strftime("%Y%m%d%H") for t in times]
@@ -252,6 +262,16 @@ def build(op, conf, rdir, start, end, l3, bdir, min_hours=24):
     vb.MIN_HOURS = min_hours
     hrs = tm / 3600.0
     buoys = vb.read_buoys(bdir, hrs, (-180.0, 180.0, -90.0, 90.0)) if bdir else []
+    excl = set()
+    if exclude:
+        excl = {r["name"] for r in csv.DictReader(open(exclude))}
+        out = sorted(b["name"] for b in buoys if b["name"] in excl)
+        buoys = [b for b in buoys if b["name"] not in excl]
+        print("buoys: %d of the list %s left out (%s)" % (len(out), exclude, ", ".join(out)), flush=True)
+    dup = len(buoys) - len({b["name"] for b in buoys})
+    if dup:
+        print("WARNING: %d buoys share a name (history files not cut by insitu_subset.py?): the list of buoys left out "
+              "cannot tell them apart" % dup, flush=True)
     wet = owned & (defined.mean(0) > 0.5)
     wi = np.flatnonzero(wet)
     tr = cKDTree(co.xyz(lon[wi], lat[wi]))
@@ -282,13 +302,18 @@ def build(op, conf, rdir, start, end, l3, bdir, min_hours=24):
     bt["cost"] = rmse[bt["b"]] <= co.TM02_RMSE_MAX if len(names) else np.zeros(0, bool)
     print("buoys: %d, %d hours of H_s, %d of T_m02 (%d buoys above %.0f s of T_m02 RMSE left out of the cost)"
           % (len(names), len(bh["obs"]), len(bt["obs"]), int((rmse > co.TM02_RMSE_MAX).sum()), co.TM02_RMSE_MAX), flush=True)
+    extra = {"bx_excluded": np.array(sorted(excl))}
+    if huber > 0:
+        extra["huber_delta"] = np.array(huber)
+        print("Huber loss beyond %.2f observation errors" % huber, flush=True)
     np.savez(op, tags=np.array(tags), alt_obs=alt["obs"], alt_k=alt["k"], alt_n=alt["n"], alt_w=alt["w"],
              alt_mission=alt["mission"], alt_level=alt["level"], alt_lon=alt["lon"], alt_lat=alt["lat"], alt_t=alt["t"],
              alt_sd=alt["sd"],
              bh_k=bh["k"], bh_n=bh["n"], bh_obs=bh["obs"], bh_b=bh["b"],
              bt_k=bt["k"], bt_n=bt["n"], bt_obs=bt["obs"], bt_b=bt["b"], bt_cost=bt["cost"],
              buoys=np.array(names), tm02_rmse0=rmse,
-             grids=np.array([g.name for g in grids]), offsets=np.array([g.offset for g in grids]), sizes=np.array([g.n for g in grids]))
+             grids=np.array([g.name for g in grids]), offsets=np.array([g.offset for g in grids]), sizes=np.array([g.n for g in grids]),
+             **extra)
 
 
 def seed(op, conf, rdir, outdir, sigma):
@@ -314,7 +339,7 @@ def seed(op, conf, rdir, outdir, sigma):
 def main():
     a = sys.argv[1:]
     opts = {}
-    for key in ("--json", "--npz", "--sigma", "--l3", "--buoys", "--min-hours"):
+    for key in ("--json", "--npz", "--sigma", "--l3", "--buoys", "--min-hours", "--exclude", "--huber"):
         if key in a:
             i = a.index(key)
             opts[key] = a[i + 1]
@@ -324,7 +349,8 @@ def main():
     if a[0] == "build":
         if "--l3" not in opts:
             sys.exit("build needs --l3 DIR")
-        build(a[1], a[2], a[3], a[4], a[5], opts["--l3"], opts.get("--buoys"), int(opts.get("--min-hours", 24)))
+        build(a[1], a[2], a[3], a[4], a[5], opts["--l3"], opts.get("--buoys"), int(opts.get("--min-hours", 24)),
+              opts.get("--exclude"), float(opts.get("--huber", 0.0)))
         return
     sigma = tuple(float(x) for x in opts["--sigma"].split("+")) if "--sigma" in opts else co.SIGMA
     load_grids(a[2])
@@ -342,6 +368,8 @@ def main():
     if "--npz" in opts:
         names = [t[0] for t in tans]
         extra = {"s_bhs": o["bh_sigma"], "s_btm": o["bt_sigma"][cost]} if "bh_sigma" in o else {}
+        if "huber_delta" in o:
+            extra["huber"] = float(o["huber_delta"])
         np.savez(opts["--npz"], names=np.array(names), sigma=np.array(sigma), r_alt=r["alt"], r_bhs=r["bhs"], r_btm=r["btm"][cost], **extra,
                  **{"d_%s_%s" % (key, nm): v for nm in names for key, v in zip(("alt", "bhs", "btm"),
                                                                                  (jac[nm][0], jac[nm][1], jac[nm][2][cost]))})

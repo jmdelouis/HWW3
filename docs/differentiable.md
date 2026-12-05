@@ -1418,7 +1418,8 @@ The data, on hpc:
 - **Buoys.** The Datarmor mirror of the in-situ TAC has monthly files only
   from 2021, so 2019 comes from its multi-year history files. The 541
   platforms with `VHM0` covering January and February 2019 (2.4 GB) are
-  cut to those months by `insitu_subset.py` (430 files, 9.3 MB).
+  cut to those months by `insitu_subset.py` (430 files, 9.3 MB), each
+  named by its platform.
   January holds 385 buoys with at least 24 good hours (260,027 hours of
   H_s, 183,747 of T_m02), February 391 buoys (239,565 and 171,228).
   Only 7 are north of 60°N and none south of 60°S, so the polar grids are
@@ -1438,6 +1439,22 @@ The data, on hpc:
     read them per mission.
 - **Forcing.** 12 December 2018 to 1 March 2019, prepared from the IRI run
   of WW3.
+- **Chain.** Done on 5 December: 20 parts of four days (jobs 5675601 to
+  5706871) in 8.10 GPU-hours, with restarts every four days and 3-hourly
+  H_s and T_m02 from 1 January. Against 382 buoys in January, H_s has a
+  bias of +0.04 m and an RMSE of 0.44 m, and T_m02 −0.82 s and 1.32 s.
+  That T_m02 bias is about twice that of grid v5; the IRI spectra reach
+  0.95 Hz against 0.72 Hz
+  ([GPU model results](wave_results.md)).
+- **Cost.** `cal_obs_iri.py build` takes `--exclude` (the list of buoys
+  left out) and `--huber`: the third cost of grid v5 without the
+  representativeness errors per class, whose coastal descriptors are not
+  computed on the IRI grids. The chain gives 19 candidates for the list:
+  - the inner Wadden, the Dutch barriers, Zeebrugge, St Mary's Sound;
+  - Monterey Bay and the Strait of Georgia;
+  - one buoy whose file gives longitude 180°.
+
+  The list and the cost are Jean-Marc's choice.
 
 The tools are ready on CPU:
 - `cal_obs_iri.py` applies the operators of `cal_obs.py` on the three

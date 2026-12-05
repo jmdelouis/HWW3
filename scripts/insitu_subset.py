@@ -9,6 +9,12 @@ on the raw values of TIME (no date conversion of the whole series).
 read_buoys rounds each record to the nearest hour, so START is taken one
 hour before the first hour wanted (the records of 23:30 count for 00h).
 
+The file of platform P is written as DST/<network>_TS_MO_P_subset.nc:
+validate_buoys names a buoy by its file name without its last field (the
+month of the monthly files), so the history files, which have none, would
+all be named by their network alone (NO_TS_MO, GL_TS_MO, ...), and the
+list of buoys left out (configs/buoy_exclude.csv) would not find them.
+
 usage:
     python scripts/insitu_subset.py SRC DST START END     (ISO dates, e.g. 2018-12-31T23:00 2019-03-02)
 
@@ -66,7 +72,7 @@ def main():
     n_files, n_rec = 0, 0
     for f in sorted(glob.glob(os.path.join(src, "*.nc"))):
         try:
-            n = subset(f, os.path.join(dst, os.path.basename(f)), t0, t1)
+            n = subset(f, os.path.join(dst, os.path.basename(f)[:-3] + "_subset.nc"), t0, t1)
         except (OSError, KeyError, ValueError) as e:
             print("%s: skipped (%s)" % (os.path.basename(f), e))
             continue

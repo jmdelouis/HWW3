@@ -3140,3 +3140,73 @@ The robust losses move the same way along the `BETAMAX`–`SDSC2` valley
 step 3. A robust loss would limit the weight of the unrepresentative
 sites, but it would not remove the conflict between the sea states, which
 comes from the model and its forcing, not from outliers.
+
+## The calibration on the coupled IRI grids
+
+### The f32 chain from calm, December 2018 to February 2019 (5 December)
+
+The single precision chain that gives the restarts of the windows
+(section 9.11 of the [differentiable WW3 note](differentiable.md)):
+- 20 parts of four days, from calm on 12 December 2018 00h to 1 March 2019
+  00h (`--uq-weights`, binary `bin_cpl4`), jobs 5675601 to 5706871, all
+  completed with no error or warning in their logs;
+- 442 s per model day for the first part (seas growing from calm), then
+  348 to 365 s; 8.10 GPU-hours in all, 0.10 per model day, against about
+  12 estimated from the 536 s per model day of the coupled run of 2026;
+- restarts every four days, `rst_20181216` to `rst_20190301`, 10.8 GB
+  each, 215 GB in all with the 3-hourly H_s and T_m02 of 1 January to
+  1 March;
+- mean H_s of each grid at 00h, every four days from 1 January: IRIGLOB-7M
+  1.89 to 2.14 m, ARC-15KM 2.42 to 3.17 m, ANTARC-15KM 2.81 to 3.36 m,
+  with no drift.
+
+Against the buoys (`obs/insitu_2019/janfeb`), at the 3-hourly times of the
+chain, each buoy at the owned wet node nearest to it within 10 km, as
+`cal_obs_iri.py` matches them: 382 buoys, 48 on IRIGLOB-7M, 331 on
+ARC-15KM and 3 on ANTARC-15KM. Every buoy north of 30°N falls on ARC-15KM
+and every buoy of the tropics on IRIGLOB-7M.
+
+| | January | February |
+|---|---|---|
+| H_s: hours | 82,820 | 76,259 |
+| H_s: bias / RMSE / SI / r | +0.036 / 0.438 m / 0.26 / 0.94 | +0.051 / 0.377 m / 0.24 / 0.96 |
+| T_m02: hours | 59,242 | 54,942 |
+| T_m02: bias / RMSE / SI / r | −0.82 / 1.32 s / 0.18 / 0.88 | −0.79 / 1.34 s / 0.19 / 0.86 |
+
+In January, by grid: IRIGLOB-7M −0.08 / 0.30 m and −1.13 / 1.49 s,
+ARC-15KM +0.05 / 0.46 m and −0.76 / 1.29 s, ANTARC-15KM +0.04 / 0.41 m
+and −0.34 / 0.66 s. Over the 24 h of cost of the four windows (12h of
+1, 9, 17 and 25 January to 12h the next day), H_s has a bias of −0.01,
++0.02, +0.03 and +0.09 m and an RMSE of 0.57, 0.45, 0.46 and 0.39 m.
+
+The T_m02 bias is about twice that of grid v5 at $p_0$ (−0.40 to
+−0.47 s). The IRI spectra have 36 frequencies from 0.0339 Hz, up to
+0.95 Hz, against 32 from 0.0373 Hz, up to 0.72 Hz, on grid v5, so the
+model T_m02 holds more of the high-frequency tail; how much of the bias
+this explains is not measured.
+
+**Buoys left out.** The criterion of `buoy_exclude.py` on the chain
+(median over January and February of observed over model H_s, below 0.4
+or above 2.5) gives 16 buoys. Three more lie just above 0.4: two are
+already in the list of grid v5, the third is inside Monterey Bay. The
+sites are read from the positions; an asterisk marks the buoys already in
+`configs/buoy_exclude.csv`.
+
+| buoys | ratio | site |
+|---|---|---|
+| Amelander41, 42, 52, 61, 62, Uithuizerwad3, Wierumerwad2, SchiermonnikoogWaggen*, MeetboeiPBW1 | 0.05–0.24 | inner Wadden |
+| Roompotsluis*, Maeslantkering Zeezijde Zuid* and Noord*, KeetenBoei | 0.12–0.29 | storm-surge barriers, Oosterschelde |
+| Zeebrugge Zandopvangkade* | 0.43 | harbour |
+| St Marys Sound* | 0.48 | archipelago |
+| Cabrillo Point (46240), RMSE 1.32 m | 0.50 | inside Monterey Bay |
+| Halibut Bank (46146), Sentry Shoal (46131) | 3.26, 5.52 | Strait of Georgia |
+| Finngrundet WR (SMHI), RMSE 2.82 m | 0.39 | longitude 180.000 in its file (the platform is in the Bothnian Sea), so matched to a node of the Bering Sea |
+
+The history files of the in-situ TAC have no month in their names, so
+`validate_buoys` named every buoy by its network (`NO_TS_MO`,
+`GL_TS_MO`, ...); `insitu_subset.py` now writes `<platform>_subset.nc`
+and the 430 files of `obs/insitu_2019/janfeb` were renamed so: 402
+buoys, 402 names.
+
+The GPU time from 23 November 07:27 is 74.45 GPU-hours for all the `hww3`
+jobs, of which 8.10 for the chain.
