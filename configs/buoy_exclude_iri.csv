@@ -1,0 +1,20 @@
+name,platform_name,lon,lat,obs_over_model,site,reason
+NO_TS_MO_Amelander62,Amelander62,5.772,53.374,0.05,inner Wadden,in the Ameland tidal basin behind the Wadden islands; median observed H_s 0.04 m against 0.74 m at its node
+NO_TS_MO_Amelander41,Amelander41,5.642,53.422,0.07,inner Wadden,in the Ameland tidal basin behind the Wadden islands; median observed H_s 0.08 m against 1.03 m at its node
+NO_TS_MO_MeetboeiPBW1,MeetboeiPBW1,4.957,52.995,0.10,inner Wadden,in the western Wadden Sea east of Texel; median observed H_s 0.04 m against 0.67 m at its node
+NO_TS_MO_Amelander61,Amelander61,5.576,53.320,0.11,inner Wadden,in the Ameland tidal basin behind the Wadden islands; median observed H_s 0.05 m against 0.42 m at its node
+NO_TS_MO_Roompotsluis,Roompotsluis,3.682,51.620,0.12,barrier,inside the Roompot sluice of the Oosterschelde storm-surge barrier; median observed H_s 0.06 m against 0.49 m at its node
+NO_TS_MO_MaeslantkeringZeezijdeZuidMeetpaal,Maeslantkering Zeezijde Zuid,4.155,51.958,0.12,barrier,at the Maeslantkering storm-surge barrier in the Nieuwe Waterweg; median observed H_s 0.11 m against 0.91 m at its node
+NO_TS_MO_Uithuizerwad3,Uithuizerwad3,6.760,53.470,0.15,inner Wadden,on the Uithuizerwad tidal flats behind the Wadden islands; median observed H_s 0.06 m against 0.48 m at its node
+NO_TS_MO_Wierumerwad2,Wierumerwad2,6.064,53.410,0.15,inner Wadden,on the Wierumerwad tidal flats behind the Wadden islands; median observed H_s 0.05 m against 0.41 m at its node
+NO_TS_MO_Amelander52,Amelander52,5.697,53.395,0.16,inner Wadden,in the Ameland tidal basin behind the Wadden islands; median observed H_s 0.11 m against 0.69 m at its node
+NO_TS_MO_MaeslantkeringZeezijdeNoordMeetpaal,Maeslantkering Zeezijde Noord,4.159,51.961,0.16,barrier,at the Maeslantkering storm-surge barrier in the Nieuwe Waterweg; median observed H_s 0.15 m against 0.91 m at its node
+NO_TS_MO_Amelander42,Amelander42,5.636,53.425,0.22,inner Wadden,in the Ameland tidal basin behind the Wadden islands; median observed H_s 0.21 m against 0.93 m at its node
+NO_TS_MO_SchiermonnikoogWaggen,Schiermonnikoog Waggen,6.203,53.470,0.24,inner Wadden,in the Wadden Sea behind Schiermonnikoog; median observed H_s 0.10 m against 0.37 m at its node
+NO_TS_MO_KeetenBoei,KeetenBoei,3.966,51.608,0.29,barrier,in the Oosterschelde behind its storm-surge barrier; median observed H_s 0.07 m against 0.29 m at its node
+BO_TS_MO_FinngrundetWR,Finngrundet WR,180.000,60.901,0.39,position,its file gives longitude 180.000 (the platform is in the Bothnian Sea) so it matches a node of the Bering Sea; median observed H_s 1.12 m against 3.21 m there
+NO_TS_MO_ZeebruggeZandopvangkadeBuoy,Zeebrugge Zandopvangkade - Buoy,3.193,51.356,0.43,harbour,at the sand-catch quay inside the port of Zeebrugge; median observed H_s 0.09 m against 0.24 m at its node
+NO_TS_MO_6201053,St Marys Sound wave buoy,-6.312,49.892,0.48,archipelago,in St Mary's Sound inside the Isles of Scilly; median observed H_s 1.23 m against 2.58 m at its node
+GL_TS_MO_46240,Cabrillo Point,-121.907,36.626,0.50,bay,inside Monterey Bay at 17.8 m depth; median observed H_s 0.98 m against 2.15 m at its node
+GL_TS_MO_46146,Halibut Bank,-123.727,49.340,3.26,inland sea,in the Strait of Georgia between Vancouver Island and the mainland; median observed H_s 0.51 m against 0.14 m at its node
+GL_TS_MO_46131,Sentry Shoal,-124.985,49.906,5.52,inland sea,in the Strait of Georgia between Vancouver Island and the mainland; median observed H_s 0.60 m against 0.08 m at its node

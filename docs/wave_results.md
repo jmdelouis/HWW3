@@ -3256,6 +3256,10 @@ that value run, into a test file:
 The model is 0.14 m above the altimeters but level with the buoys. As on
 grid v5, the two kinds of observation will pull the parameters apart.
 
+Jean-Marc chose the second column (5 December): the list is
+`configs/buoy_exclude_iri.csv`, and `cal/iri/op_20190101.npz`, built
+with it, gives the same J of 68,167.8 on the value run.
+
 The window job no longer builds the operators: they are built once, on
 the login node, with the cost chosen. Built inside the job, an operator
 made before the L3 reader knew the CCI files, or with the default cost,

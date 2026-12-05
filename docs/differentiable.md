@@ -1457,9 +1457,12 @@ The data, on hpc:
   - Monterey Bay and the Strait of Georgia;
   - one buoy whose file gives longitude 180°.
 
-  The list and the cost are Jean-Marc's choice. The operators of each
-  window are then built once on the login node, with that cost, from the
-  window's first value run. The window job never builds them.
+  Jean-Marc chose this cost on 5 December: the 19 buoys of
+  `configs/buoy_exclude_iri.csv`, the Huber loss at 1.5 observation
+  errors, constant observation errors (0.25 m, 0.30 m, 1.0 s) and the
+  T_m02 term as on grid v5. The operators of each window are built once
+  on the login node, with that cost, from the window's first value run.
+  The window job never builds them.
 
 The tools are ready on CPU:
 - `cal_obs_iri.py` applies the operators of `cal_obs.py` on the three
