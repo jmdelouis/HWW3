@@ -3264,3 +3264,46 @@ The window job no longer builds the operators: they are built once, on
 the login node, with the cost chosen. Built inside the job, an operator
 made before the L3 reader knew the CCI files, or with the default cost,
 would have been kept for every later run.
+
+### The spikes of the tangent on the IRI grids (5 December)
+
+The first tangent of the calibration, `BETAMAX` on the window of 1 January
+(job 5712242, 1,280 s per model day), gives dJ/dln `BETAMAX` = 3.0e10:
+- the derivative of H_s, of order 1 m per unit of ln p, reaches $10^6$ m on
+  IRIGLOB-7M at its first output (12h), and $10^4$ m on the polar grids;
+- new spikes keep appearing (4.7e10 m at 21h), and they spread: the
+  99.9th percentile of |dH_s| on IRIGLOB-7M grows from 2 m at 12h to
+  1.0e8 m at 12h the next day;
+- the worst nodes are deep, unobstructed open sea with ordinary H_s, for
+  example the South China Sea near 110°E 6°N (up to 1e11 m at H_s 3.3 m)
+  and 39°S 55°E on ANTARC-15KM.
+
+This is the growth of the linearisation found on grid v5 ("Where the
+step-3 tangent grows" above): the source step amplifies the tangent in
+young wind seas under swell. On the global grids it happens all over, and
+the altimeters sample it.
+
+At the observations of the window:
+
+| | rows | derivative above 10 m or s per unit | largest |
+|---|---|---|---|
+| altimeter blocks | 31,196 | 443 (1.4 %) | 5.6e9 m |
+| buoy H_s hours | 7,008 | 0 | 3.7 m |
+| buoy T_m02 hours | 4,992 | 3 | 13.4 s |
+
+The 443 blocks make 100 % of the sum of the squared derivatives. There is
+a gap between the two populations: only 43 blocks lie between 5 and 10 m,
+against 260 above 100 m.
+
+`cal_gn.py --max-deriv D` leaves out of the step the observations whose
+derivative along any controlled parameter exceeds D. The tangents stay
+exact, and the cost of the value runs, which accepts or refuses the step,
+keeps every observation. On synthetic Jacobians with spikes, the step
+equals the step on the clean rows alone to the last digit, with and
+without the Huber loss.
+
+On this window, with `BETAMAX` alone:
+- without the screen the step is 0, the gradient (1.5e10) coming from the
+  spikes;
+- with D = 10 it is ×0.870 (predicted J −10.3 %);
+- with D = 5 it is ×0.855.

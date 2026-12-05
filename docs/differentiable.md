@@ -1463,6 +1463,14 @@ The data, on hpc:
   T_m02 term as on grid v5. The operators of each window are built once
   on the login node, with that cost, from the window's first value run.
   The window job never builds them.
+- **Spikes of the tangent.** The first tangent (`BETAMAX`, window of
+  1 January) holds the growth of the linearisation seen on grid v5, now
+  all over the globe. 1.4 % of the altimeter blocks get derivatives above
+  10 m per unit, up to 5.6e9 m, and make the whole of $A^TA$
+  ([GPU model results](wave_results.md)). `cal_gn.py --max-deriv` leaves
+  such rows out of the step and keeps the tangents exact; the cut of the
+  DIA's tangent (`--tl-nlcut`) is the other way. The choice is
+  Jean-Marc's, and the tangent lines wait for it.
 
 The tools are ready on CPU:
 - `cal_obs_iri.py` applies the operators of `cal_obs.py` on the three

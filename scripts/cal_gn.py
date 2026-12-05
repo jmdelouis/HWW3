@@ -17,6 +17,16 @@ delta^2 beyond, and the step is that of iteratively reweighted least
 squares: H = A^T W A + I / SIGMA_P^2, g = A^T W r + x / SIGMA_P^2 with the
 weights W = min(1, delta / |r / sigma|) at the current residuals.
 
+With --max-deriv D, the observations whose derivative along any controlled
+parameter exceeds D (metres for H_s, seconds for T_m02, per unit of ln p)
+are left out of the step: the tangent of the model grows by orders of
+magnitude where the source step amplifies it (young wind seas under swell,
+docs/wave_results.md), and those few rows would otherwise make the whole
+of A^T A. The tangents stay exact; the cost of the value runs, which
+accepts or refuses the step, keeps every observation. J_data is given over
+all the residuals and over the kept ones; the step and the predicted cost
+use the kept ones.
+
 BETAMAX(U): the coefficients BETAU0, BETAU1, .. of ln BETAMAX on the knots
 of the wind speed (hww3-prop --betau) are already logarithms, x = c_k, and
 their tangents are for a change of 1 of c_k; with --smooth S the prior adds
@@ -25,6 +35,7 @@ sum_k ((c_{k-1} - 2 c_k + c_{k+1}) / S)^2, to keep the curve smooth.
 
 usage:
     python scripts/cal_gn.py EVAL.npz X.json OUT.json [--lambda L] [--sigma-p S] [--max-step M] [--names A+B+C] [--smooth S]
+        [--max-deriv D]
 With --names only those parameters are controlled (the others stay at p0:
 BJGAM was frozen at 0.73 after the first step).
 X.json: {"names": [...], "x": [...]} (missing: x = 0); OUT.json gets the
@@ -56,7 +67,7 @@ def prior(names, sp, smooth=0.0):
 
 def main():
     a = sys.argv[1:]
-    opts = {"--lambda": "0", "--sigma-p": "0.25", "--max-step": "0.3", "--names": "", "--smooth": "0"}
+    opts = {"--lambda": "0", "--sigma-p": "0.25", "--max-step": "0.3", "--names": "", "--smooth": "0", "--max-deriv": "0"}
     for k in list(opts):
         if k in a:
             i = a.index(k)
@@ -88,11 +99,23 @@ def main():
         def rho(z):
             az = np.abs(z)
             return np.where(az <= delta, z * z, 2 * delta * az - delta * delta)
-        wt = np.minimum(1.0, delta / np.maximum(np.abs(r), 1e-12))
     else:
         def rho(z):
             return z * z
-        wt = np.ones(len(r))
+    jd_all, n_all = float(np.sum(rho(r))), len(r)
+    md = float(opts["--max-deriv"])
+    kind = np.concatenate([np.zeros(len(e["r_alt"]), int), np.ones(len(e["r_bhs"]), int), np.full(len(e["r_btm"]), 2)])
+    keep = np.ones(n_all, bool)
+    if md > 0:
+        raw = np.stack([np.concatenate([e["d_alt_" + n], e["d_bhs_" + n], e["d_btm_" + n]]) for n in names], 1)
+        keep = (np.abs(raw) <= md).all(1)
+        r, A = r[keep], A[keep]
+    left = {k: int(((kind == i) & ~keep).sum()) for i, k in enumerate(("alt", "bhs", "btm"))}
+    if md > 0:
+        print("left out of the step (a derivative above %g m or s per unit of ln p): %d altimeter blocks of %d, %d buoy H_s hours of %d, "
+              "%d T_m02 hours of %d; J_data %.6e over all the residuals" % (md, left["alt"], int((kind == 0).sum()), left["bhs"],
+                                                                             int((kind == 1).sum()), left["btm"], int((kind == 2).sum()), jd_all))
+    wt = np.minimum(1.0, delta / np.maximum(np.abs(r), 1e-12)) if delta > 0 else np.ones(len(r))
     H = A.T @ (wt[:, None] * A) + P
     g = A.T @ (wt * r) + P @ x
     jd, jp = float(np.sum(rho(r))), float(x @ P @ x)
@@ -108,6 +131,7 @@ def main():
     sd = np.sqrt(np.diag(C))
     corr = C / np.outer(sd, sd)
     out = {"names": names, "x": x.tolist(), "J": jd + jp, "J_data": jd, "J_prior": jp, "n_obs": n,
+           "max_deriv": md, "left_out": left, "J_data_all": jd_all, "n_obs_all": n_all,
            "lambda": lam, "sigma_p": sp, "smooth": float(opts["--smooth"]), "max_step": mx, "step_scale": scale, "huber": delta,
            "share_beyond_huber": float(np.mean(np.abs(r) > delta)) if delta > 0 else 0.0,
            "dx": dx.tolist(), "x_new": xn.tolist(), "factor_new": np.exp(xn).tolist(), "J_pred": jpred,
