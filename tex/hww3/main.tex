@@ -3067,6 +3067,21 @@ calibration over January 2019 on the coupled grids are ready: the
 observation operator, which sends each observation to the grid that owns
 its place, and one job per window for the value, a tangent or the adjoint
 gradient. A gradient costs about 3.2 A100-hours per model day.
+\item The calibration over January 2019 has started (commits
+\texttt{238cffd} to \texttt{e410f1c}). A single-precision run of the
+three coupled grids from a calm sea on 12 December 2018 to 1 March 2019,
+in 20 jobs of four days, took 8.1 A100-hours (348 to \SI{365}{s} per
+model day) and provides the restarts of the windows. Against 382 buoys,
+$H_s$ has a bias of \SI{+0.04}{m} and an RMSE of \SI{0.44}{m} in January
+(\SI{0.38}{m} in February), and $T_{m02}$ a bias of \SI{-0.8}{s}, about
+twice that of grid v5. The altimeters are the reprocessed multi-mission
+L3 of the ESA Sea State CCI, read mission by mission. The cost leaves
+out 19 buoys at sites a 15\,km grid cannot represent, uses a Huber loss
+at 1.5 observation errors and constant observation errors. On the
+window of 1 January it holds 31\,196 altimeter blocks from five
+missions and 292 buoys, with $J=68\,168$. The double-precision value
+run of that window agrees with the single-precision run within an RMS
+of \SI{1e-4}{m} and gives the same buoy scores to five digits.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
