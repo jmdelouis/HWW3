@@ -1472,7 +1472,11 @@ The data, on hpc:
   DIA's tangent (`--tl-nlcut`) is the other way. Jean-Marc chose the
   screen (5 December): its step on that window, `BETAMAX` ×0.870 (job
   5716926), lowers J by 10.8 % over all rows and 10.9 % over the kept
-  ones, against 10.3 % predicted.
+  ones, against 10.3 % predicted. In the later windows the growth is far
+  stronger (up to $10^{33}$ m, 12 % of the rows of 9 January, buoys
+  reached); the merged step of the four windows at D = 10 (`BETAMAX`
+  ×0.838, `SDSC2` ×0.870, `NLPROP` ×0.891, `BJGAM` ×1.006, J −12.5 %
+  predicted) waits for its value runs.
 
 The tools are ready on CPU:
 - `cal_obs_iri.py` applies the operators of `cal_obs.py` on the three

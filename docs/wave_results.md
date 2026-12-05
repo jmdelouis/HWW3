@@ -3346,3 +3346,47 @@ H_s everywhere, so the altimeter term falls by 17 % while the buoy H_s
 term rises by 7 %: the gap between the two (0.14 to 0.19 m in every
 window) now drives the step. The tangents of the three other parameters
 and of the three other windows follow, for the first step of the month.
+
+### The sixteen tangents of iteration 0 and the first merged step (5 December)
+
+The fifteen other tangents (jobs 5717043 to 5757451, 2,005 to 2,198 s
+each, all completed) give the four derivatives of every window. On the
+window of 1 January the spikes of `SDSC2` (422 altimeter blocks above
+10 m per unit) and `NLPROP` (361) sit at nearly the same blocks as those
+of `BETAMAX` (443): the four together leave out 457 blocks. `BJGAM` has
+none there.
+
+In the three later windows the growth of the linearisation is much
+stronger: the derivatives reach $10^{33}$ m at the altimeters, $10^{27}$ m
+at the buoys and $10^{25}$ s for T_m02, and the share of the rows above
+10 grows through the window:
+
+| window | altimeter blocks above 10 | buoy H_s hours | T_m02 hours | buoys reached | share in the first / last 6 h of the cost (altimeters) |
+|---|---|---|---|---|---|
+| 1 January | 457 of 31,196 (1.5 %) | 0 of 7,008 | 3 of 4,992 | 0 of 292 | 0.5 / 2.2 % |
+| 9 January | 4,808 of 39,227 (12.3 %) | 788 of 6,960 | 612 of 5,112 | 94 of 290 (US East Coast) | 4.0 / 24.4 % |
+| 17 January | 482 of 39,242 (1.2 %) | 215 of 7,056 | 102 of 5,088 | 56 of 294 (Irish and Norwegian coasts) | 0.3 / 2.5 % |
+| 25 January | 2,085 of 39,393 (5.3 %) | 0 of 6,336 | 14 of 5,091 | 0 of 264 | 4.4 / 11.7 % |
+
+The rows just below the screen, with a derivative between 3 and 10, are
+less than 1.5 % of the kept rows, but they make 18 to 75 % of the kept
+$\sum A^2$ against 2 to 14 % of the gradient: they add curvature more
+than direction, and they shorten the step.
+
+`scripts/cal_iri.py merge` of the four windows (149,058 altimeter blocks,
+27,360 buoy H_s hours, 20,283 T_m02 hours), then `cal_gn.py --max-deriv`:
+
+| D | rows left out (altimeters / buoy H_s / T_m02) | `BETAMAX` | `SDSC2` | `NLPROP` | `BJGAM` | predicted J over the kept rows |
+|---|---|---|---|---|---|---|
+| 3 | 9,138 / 1,188 / 864 | ×0.755 | ×0.752 | ×0.934 | ×1.043 | −16.0 % |
+| 5 | 8,238 / 1,052 / 789 | ×0.794 | ×0.815 | ×0.928 | ×1.019 | −14.5 % |
+| 10 | 7,832 / 1,003 / 731 | ×0.838 | ×0.870 | ×0.891 | ×1.006 | −12.5 % |
+| 20 | 7,575 / 958 / 691 | ×0.888 | ×0.921 | ×0.905 | ×0.992 | −9.4 % |
+| 10, without 9 January | 3,024 / 215 / 119 | ×0.826 | ×0.859 | ×0.855 | ×1.008 | −13.9 % |
+
+`BETAMAX` and `SDSC2` stay correlated (+0.77 at D = 10): weaker input and
+weaker whitecapping partly cancel. The window of 9 January, the worst, does
+not set the direction of the step. The step of D = 10, the screen chosen,
+is the cautious one: J over the kept rows from 281,101.7 to 245,987.1
+predicted (`BETAMAX` 1.31628), J over all rows 309,368.3 at $p_0$. Its
+value runs over the four windows (`TAG=it1`) decide it.
