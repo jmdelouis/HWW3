@@ -3082,6 +3082,25 @@ window of 1 January it holds 31\,196 altimeter blocks from five
 missions and 292 buoys, with $J=68\,168$. The double-precision value
 run of that window agrees with the single-precision run within an RMS
 of \SI{1e-4}{m} and gives the same buoy scores to five digits.
+\item The first Gauss--Newton step of that calibration lowers the cost of
+the four windows by 14\,\% (commits \texttt{e455d95} to
+\texttt{ed02cf6}). The tangents along the four parameters (BETAMAX,
+SDSC2, NLPROP, BJGAM) are exact, but on the global grids the model's own
+linearisation grows without bound in young wind seas under swell, where
+the source step multiplies the tangent by 3 to 4 per step, as on grid
+v5. A few per cent of the observations get derivatives of $10^{9}$ and
+more (5.3\,\% of the altimeter blocks, up to 12\,\% in one window), and
+these rows alone would set the step. The step therefore leaves out every
+observation whose derivative exceeds \SI{10}{m} for $H_s$ or \SI{10}{s}
+for $T_{m02}$ per unit of $\ln p$, while the cost keeps them all and a
+step counts only if the value runs lower it. The step multiplies BETAMAX
+by 0.838, SDSC2 by 0.870 and NLPROP by 0.891, leaving BJGAM unchanged
+within its error. The cost of the four windows falls from 309\,368 to
+265\,226 (12.5\,\% predicted on the rows kept, 13.4\,\% obtained), and
+the rows left out fall too. The altimeter bias goes from $+0.14$ to
+$+0.19$\,m down to $+0.07$ to $+0.12$\,m, while the buoys, which agreed
+with the model, go slightly negative: the two data sets disagree by
+about \SI{0.15}{m}, as on grid v5.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
