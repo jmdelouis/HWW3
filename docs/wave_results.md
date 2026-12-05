@@ -3390,3 +3390,38 @@ not set the direction of the step. The step of D = 10, the screen chosen,
 is the cautious one: J over the kept rows from 281,101.7 to 245,987.1
 predicted (`BETAMAX` 1.31628), J over all rows 309,368.3 at $p_0$. Its
 value runs over the four windows (`TAG=it1`) decide it.
+
+### The test of the first merged step (5 December)
+
+The value runs of the four windows at the step of D = 10 (`BETAMAX`
+1.31628, `SDSC2` ×0.87022, `NLPROP` ×0.89122, `BJGAM` ×1.00565; jobs
+5757963, 5758374, 5758709, 5758796, 970 to 1,014 s for 36 h each), scored
+with the operators of $p_0$. The kept rows are those of the screen of
+iteration 0 (all four derivatives at most 10).
+
+| window | J over all rows, $p_0$ → step | J over the kept rows | J of the rows left out | altimeter bias | buoy H_s bias |
+|---|---|---|---|---|---|
+| 1 January | 68,167.8 → 60,397.6 (−11.4 %) | 66,236.9 → 58,635.2 (−11.5 %) | 1,930.9 → 1,762.4 | +0.140 → +0.071 m | −0.049 → −0.128 m |
+| 9 January | 81,384.2 → 69,691.3 (−14.4 %) | 65,423.7 → 57,311.5 (−12.4 %) | 15,960.5 → 12,379.8 | +0.181 → +0.108 m | −0.007 → −0.065 m |
+| 17 January | 76,399.2 → 67,827.9 (−11.2 %) | 74,398.3 → 65,902.5 (−11.4 %) | 2,000.9 → 1,925.4 | +0.157 → +0.092 m | −0.009 → −0.065 m |
+| 25 January | 83,417.1 → 67,309.5 (−19.3 %) | 75,042.8 → 61,647.0 (−17.9 %) | 8,374.3 → 5,662.5 | +0.190 → +0.119 m | +0.071 → +0.018 m |
+| all | 309,368.3 → 265,226.3 (−14.3 %) | 281,101.7 → 243,496.2 (−13.4 %) | 28,266.6 → 21,730.1 | | |
+
+The step passes both criteria: the cost over the kept rows falls by
+13.4 %, more than the 12.5 % predicted (245,987.1, a realised drop of
+107 % of the predicted one), and the cost over all rows falls by 14.3 %.
+The rows left out of the step, the spikes of the tangent, fall by 23 %.
+
+Over the kept rows of the four windows the altimeter term falls from
+219,030.1 to 180,650.3 (−17.5 %), while the buoy H_s term rises from
+36,014.4 to 36,511.7 (+1.4 %) and the T_m02 term from 26,057.2 to
+26,334.1 (+1.1 %). As in the window of 1 January alone, the step lowers
+H_s everywhere: the altimeter bias drops by 0.07 m in every window, the
+buoys go 0.05 to 0.08 m lower, and T_m02 stays 0.79 to 0.95 s short.
+
+The formal errors of the step are small (standard deviation of ln p
+0.0016 for `BETAMAX`, 0.0041 for `SDSC2`, 0.0037 for `NLPROP`), so the
+linearisation limits the step, not the data. `BJGAM` moved by 0.0056 in
+ln p against a standard deviation of 0.0095, and its correlations with
+the other three are below 0.04. Iteration 1 takes the tangents at the new
+point (`TAG=it1`), with the same operators.

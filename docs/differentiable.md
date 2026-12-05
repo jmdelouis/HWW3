@@ -1476,7 +1476,9 @@ The data, on hpc:
   stronger (up to $10^{33}$ m, 12 % of the rows of 9 January, buoys
   reached); the merged step of the four windows at D = 10 (`BETAMAX`
   ×0.838, `SDSC2` ×0.870, `NLPROP` ×0.891, `BJGAM` ×1.006, J −12.5 %
-  predicted) waits for its value runs.
+  predicted) lowers J over the kept rows by 13.4 % and over all rows by
+  14.3 % in its value runs (jobs 5757963 to 5758796). The tangents of
+  iteration 1 are taken at the new point.
 
 The tools are ready on CPU:
 - `cal_obs_iri.py` applies the operators of `cal_obs.py` on the three
