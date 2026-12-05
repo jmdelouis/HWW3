@@ -3326,3 +3326,23 @@ Jason-2 is in the files from 9 January, so the last three windows have six
 missions. In every window the model is 0.14 to 0.19 m above the
 altimeters and within 0.07 m of the buoys, and the altimeters make 72 to
 83 % of J.
+
+### The test of the screened step (5 December)
+
+Jean-Marc chose the screen of the step (`cal_gn.py --max-deriv 10`, the
+tangents exact) over the cut of the DIA's tangent. Its step on the window
+of 1 January, `BETAMAX` alone ×0.870 (`BETAMAX` 1.36554), run as a value
+run (job 5716926, 884 s for 36 h) and scored with the same operators:
+
+| | J over all rows | J over the kept rows | altimeters / buoy H_s / buoy T_m02 (kept) | J of the rows left out | altimeter bias | buoy H_s bias / RMSE |
+|---|---|---|---|---|---|---|
+| $p_0$ | 68,167.8 | 66,309.6 | 47,254.2 / 11,735.4 / 7,320.0 | 1,858.2 | +0.140 m | −0.049 / 0.498 m |
+| step | 60,791.6 | 59,079.6 | 39,208.4 / 12,601.2 / 7,270.0 | 1,711.9 | +0.078 m | −0.125 / 0.517 m |
+
+The cost over the kept rows falls by 10.9 %, against 10.3 % predicted by
+the linearisation (59,498.5), and the cost over all rows by 10.8 %: the
+1.4 % of the rows left out of the step go down as well. The step lowers
+H_s everywhere, so the altimeter term falls by 17 % while the buoy H_s
+term rises by 7 %: the gap between the two (0.14 to 0.19 m in every
+window) now drives the step. The tangents of the three other parameters
+and of the three other windows follow, for the first step of the month.

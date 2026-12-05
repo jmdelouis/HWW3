@@ -1469,8 +1469,10 @@ The data, on hpc:
   10 m per unit, up to 5.6e9 m, and make the whole of $A^TA$
   ([GPU model results](wave_results.md)). `cal_gn.py --max-deriv` leaves
   such rows out of the step and keeps the tangents exact; the cut of the
-  DIA's tangent (`--tl-nlcut`) is the other way. The choice is
-  Jean-Marc's, and the tangent lines wait for it.
+  DIA's tangent (`--tl-nlcut`) is the other way. Jean-Marc chose the
+  screen (5 December): its step on that window, `BETAMAX` ×0.870 (job
+  5716926), lowers J by 10.8 % over all rows and 10.9 % over the kept
+  ones, against 10.3 % predicted.
 
 The tools are ready on CPU:
 - `cal_obs_iri.py` applies the operators of `cal_obs.py` on the three
