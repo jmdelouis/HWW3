@@ -178,6 +178,13 @@ pub struct Config {
     /// `ww3_multi` ([`crate::uqgrid::W3Steps::multi`]) instead of those of
     /// `ww3_shel`; no effect otherwise.
     pub steps_multi: bool,
+    /// On an unstructured grid, the global steps of `W3WAVE` with this
+    /// `DTMAX` (s, the `TIMESTEPS%DTMAX` of the grid): calls to each hour,
+    /// field time or [`Model::step_end`] in equal steps of at most `DTMAX`
+    /// ([`crate::uqgrid::W3Steps`], 2 x 1,800 s per hour for 2,520 s), as on
+    /// the structured grids; `None`: fixed steps of `dtg` (the grids whose
+    /// `DTMAX` is `dtg`, 600 s).
+    pub dtmax_steps: Option<f64>,
     /// With the UQ scheme, a restart in WW3's layout of the structured
     /// grids (`MAPSTA` over `NX x NY`, [`Restart::read_struct`]), as
     /// `ww3_shel` and `ww3_multi` write them, instead of one value per sea
@@ -235,6 +242,7 @@ impl Default for Config {
             par_red: false,
             tangent: None,
             steps_multi: false,
+            dtmax_steps: None,
             restart_struct: false,
             uq_weights: false,
             dia_unit_dn: false,
@@ -644,6 +652,9 @@ pub struct Model<F: Real> {
     /// With the UQ scheme, the latest end of the next global steps (the
     /// sync time of `ww3_multi`); `None`: no limit.
     pub step_end: Option<Time>,
+    /// On an unstructured grid with [`Config::dtmax_steps`], the global
+    /// steps of `W3WAVE`.
+    ug_steps: Option<crate::uqgrid::W3Steps>,
     _f: PhantomData<F>,
 }
 
@@ -786,6 +797,9 @@ impl<F: Real> Model<F> {
                 blk[i * nth..(i + 1) * nth].copy_from_slice(src);
             }
         });
+        // the spectra of the restart are now in `va`: free them (NSPEC x
+        // NSEA values, 15.6 GB in single precision on 3 M nodes)
+        rs.va = Vec::new();
         let fb = std::mem::size_of::<F>();
         let upf = |v: &[f32]| {
             let w: Vec<F> = v.iter().map(|&x| sca::<F>(x)).collect();
@@ -796,6 +810,23 @@ impl<F: Real> Model<F> {
             upload(&client, F::as_bytes(&w))
         };
         let upu = |v: &[u32]| client.create_from_slice(u32::as_bytes(v));
+        // a device buffer of `n` zeros, without a host array of its size
+        let zeros_dev = |n: usize| -> Handle {
+            let h = client.empty(n.max(1) * fb);
+            let units = n.div_ceil(nth.max(1));
+            let b = cfg.block as u32;
+            unsafe {
+                prop::fill_zero::launch_unchecked::<F>(
+                    &client,
+                    CubeCount::Static((units as u32).div_ceil(b).max(1), 1, 1),
+                    CubeDim::new_1d(b),
+                    bf(&h, n.max(1)),
+                    n,
+                    nth.max(1),
+                );
+            }
+            h
+        };
         // the ring triangles of a grid with direction frames; the kernels
         // take the main fan (without them) in d_start, d_slot
         let rg = geo.ring.as_ref().map(|r| {
@@ -843,6 +874,10 @@ impl<F: Real> Model<F> {
                     q
                 };
                 let nc = coast.len();
+                eprintln!(
+                    "REF1 on the unstructured grid: {nc} coastal nodes, REFCOAST {}, REFFREQ {}, REFSLOPE {}, REFRMAX {}, REFCOSP_STRAIGHT {}",
+                    rp.refpars[0], rp.refpars[5], rp.refpars[6], rp.refpars[8], rp.refpars[7]
+                );
                 Some(Ref1UgDev {
                     nc,
                     d_cnode: upu(&coast.iter().map(|&i| i as u32).collect::<Vec<u32>>()),
@@ -987,7 +1022,7 @@ impl<F: Real> Model<F> {
         let tl = seeds.map(|(dpar, dtab, wind)| Tangent {
             wind,
             // INIT: the tangent starts as the spectra themselves
-            d_vad: if init { upva(&va) } else { upf(&vec![0.0; nspec * np]) },
+            d_vad: if init { upva(&va) } else { zeros_dev(nspec * np) },
             d_dac: upf(&vec![0.0; np * nth]),
             d_dac2: upf(&vec![0.0; np * nth]),
             d_dut: upf(&vec![0.0; ne.max(1) * nth]),
@@ -1134,6 +1169,14 @@ impl<F: Real> Model<F> {
             uq: None,
             tl_bb: None,
             step_end: None,
+            ug_steps: match (uq, cfg.dtmax_steps) {
+                (None, Some(d)) => {
+                    let mut w = crate::uqgrid::W3Steps::new(d);
+                    w.multi = cfg.steps_multi;
+                    Some(w)
+                }
+                _ => None,
+            },
             sp,
             client,
             _f: PhantomData,
@@ -2979,6 +3022,10 @@ impl<F: Real> Model<F> {
         self.read_fields(t_start)?;
         if self.uq.is_some() {
             self.uq_step(t_start);
+        } else if self.ug_steps.is_some() {
+            let ts = t_start.secs();
+            let end = self.call_end(ts);
+            self.cfg.dtg = self.ug_steps.as_mut().expect("steps").next(ts, end);
         }
         let dtg = self.cfg.dtg;
         self.time = Time::from_secs(t_start.secs() + dtg as i64);
@@ -3124,6 +3171,14 @@ impl<F: Real> Model<F> {
     /// next time of a forcing field, whichever comes first.
     fn uq_step(&mut self, t: Time) {
         let ts = t.secs();
+        let end = self.call_end(ts);
+        let u = self.uq.as_mut().expect("UQ scheme");
+        self.cfg.dtg = u.steps.next(ts, end);
+    }
+
+    /// The end (s) of a call of `W3WAVE` starting at `ts` (s): the next
+    /// hour (the outputs), field time or [`Model::step_end`].
+    fn call_end(&self, ts: i64) -> i64 {
         let mut end = (ts.div_euclid(3600) + 1) * 3600;
         let lev = self.lev.as_ref().and_then(|f| f.tnext());
         let ice = self.ice.as_ref().and_then(|f| f.tnext());
@@ -3135,8 +3190,7 @@ impl<F: Real> Model<F> {
         if let Some(c) = self.step_end {
             end = end.min(c.secs());
         }
-        let u = self.uq.as_mut().expect("UQ scheme");
-        self.cfg.dtg = u.steps.next(ts, end);
+        end
     }
 
     /// The sub-steps of `W3XYP3` for the step (`NTLOC` from the deep-water

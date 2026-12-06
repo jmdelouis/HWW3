@@ -1625,6 +1625,18 @@ pub fn ulev_node<F: Float>(
     }
 }
 
+/// Zero the `n` values of `v`, `chunk` consecutive values per unit: a
+/// zeroed device buffer without a host array of its size.
+#[cube(launch_unchecked)]
+pub fn fill_zero<F: Float>(v: &mut [F], n: usize, #[comptime] chunk: usize) {
+    let base = ABSOLUTE_POS * chunk;
+    for j in 0..chunk {
+        if base + j < n {
+            v[base + j] = F::new(0.0f32);
+        }
+    }
+}
+
 /// Zero the spectra of the listed nodes (ice or drying transitions).
 #[cube(launch_unchecked)]
 pub fn zero_nodes<F: Float>(va: &mut [F], nodes: &[u32], np: usize, nlist: usize, #[comptime] nk: usize, #[comptime] nth: usize) {

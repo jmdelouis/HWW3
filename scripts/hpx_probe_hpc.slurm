@@ -3,7 +3,7 @@
 #SBATCH -p gpu
 #SBATCH --gres=gpu:a100:1
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=96G
+#SBATCH --mem=128G
 #SBATCH -t 01:00:00
 #SBATCH -o /scratch/jmdeloui/HWW3/src_hpx/logs/hpx_probe_%j.log
 #
@@ -11,21 +11,32 @@
 # scripts/hpx_forcing_hpc.slurm (direction frames, GRID/iri.params, the IRI
 # forcing in GRID/forcing) and the ice step and the reflection REF1 of the
 # IRI namelists (--ice-ref, --ref1-ug), from calm at T0 (default 12 December
-# 2018 00h, the cold start of the IRI chain):
-#   f32   HOURS32 h (default 6), writing a restart at the end (its time to
-#         disk, then deleted);
-#   f64   HOURS64 h (default 3);
-#   tl    the f64 tangent along BETAMAX over HOURSTL h (default 1);
+# 2018 00h, the cold start of the IRI chain), with the global steps of the
+# grid (DTMAX 2,520 s: 2 x 1,800 s per hour, DTKTH 210 s):
+#   f32     HOURS32 h (default 6), writing a restart at the end (its time to
+#           disk; deleted at the end of the job);
+#   prof    f32 over HOURSPROF h (default 2) from that restart with
+#           --profile (each part of the steps timed after a device
+#           synchronisation: without it, the time of the device is counted
+#           where the host waits for it, mostly in "iter", the download of
+#           the sub-step counts);
+#   f64     HOURS64 h (default 3);
+#   tl      the f64 tangent along BETAMAX over HOURSTL h (default 1);
 # each with its speed (s per model day), the peak of the GPU memory and the
 # hourly H_s checked for non-finite values; then
-#   adj   the dot products of two steps of adj-step on the aquaplanet
-#         (grids/aqua128, smooth sea state of 1 m, idealised wind), as MODE
-#         adjfinal of scripts/hpx_frames_test_hpc.slurm, with the whole table.
+#   regress grid v5 K=4 (DTMAX 600 s, fixed steps) against the build before
+#           the direction frames (BASE): 6 h of value and 1 h of the f64
+#           tangent along BETAMAX, file by file;
+#   adj     the dot products of two steps of adj-step on the aquaplanet
+#           (grids/aqua128, smooth sea state of 1 m, idealised wind), as MODE
+#           adjfinal of scripts/hpx_frames_test_hpc.slurm, with the whole table.
 #   sbatch --export=ALL,GRID=/scratch/jmdeloui/HWW3/src_hpx/grids/glob_hpx1024 scripts/hpx_probe_hpc.slurm
-# PARTS (default "f32 f64 tl adj"), BIN (default target_hpx).
+# PARTS (default "f32 prof f64 tl regress adj"), BIN (default target_hpx),
+# BASE (default target_hpx_base).
 S=/scratch/jmdeloui/HWW3
 G=${GRID:?GRID needed}
 B=${BIN:-$S/target_hpx/release}
+BASE=${BASE:-$S/target_hpx_base/release}
 N=$S/struct/iri/work/namelists_IRIGLOB-7M.nml
 FO=${FORCING:-$G/forcing}
 T0=${T0:-20181212000000}
@@ -40,7 +51,8 @@ mkdir -p $O
 for f in $G/raw/frame.u8 $G/iri.params $FO/wind.ww3 $FO/current.ww3 $FO/ice.ww3; do
   [ -f $f ] || { echo "missing $f (scripts/hpx_forcing_hpc.slurm first)"; exit 1; }
 done
-IN="--restart calm --start $T0 --wind $FO/wind.ww3 --current $FO/current.ww3 --ice $FO/ice.ww3 --sources $G/iri.params --ice-ref $N --ref1-ug"
+F="--wind $FO/wind.ww3 --current $FO/current.ww3 --ice $FO/ice.ww3 --sources $G/iri.params --ice-ref $N --ref1-ug"
+IN="--restart calm --start $T0 $F"
 peak() {
   # peak TAG CMD...: run CMD with the GPU memory sampled, print the peak above the start
   local tag=$1
@@ -62,24 +74,44 @@ for f in fs:
     v = np.fromfile(f, '<f8' if f.endswith('.f64') else '<f4'); v = v[v > -900]
     print(f.split('/')[-1], 'non-finite', int((~np.isfinite(v)).sum()), 'max', float(np.nanmax(v)) if v.size else 'none', 'mean', float(np.nanmean(v)) if v.size else 'none')"
 }
-for part in ${PARTS:-f32 f64 tl adj}; do
+for part in ${PARTS:-f32 prof f64 tl regress adj}; do
   SECONDS=0
   echo "== part $part ($(date +%H:%M:%S))"
   case $part in
     f32)
-      peak f32 $B/hww3-prop run $G $IN --hours ${HOURS32:-6} --out $O/f32 --restart-out $O/rst_f32.ww3
-      ls -la $O/rst_f32.ww3 && rm -f $O/rst_f32.ww3
+      peak f32 $B/hww3-prop run $G $IN --hours ${HOURS32:-6} --out $O/f32 --restart-out $O/rst_f32.ww3 2>&1 | tee $O/f32.log
+      ls -la $O/rst_f32.ww3
       finite $O/f32 "hs_*" ;;
+    prof)
+      [ -f $O/rst_f32.ww3 ] || { echo "prof needs the restart of part f32"; continue; }
+      IT=$(grep -o "continue with --itstep0 [0-9]*" $O/f32.log | awk '{print $4}')
+      peak prof $B/hww3-prop run $G --restart $O/rst_f32.ww3 --itstep0 $IT $F --hours ${HOURSPROF:-2} --profile --out $O/prof ;;
     f64)
       peak f64 $B/hww3-prop run $G $IN --f64 --hours ${HOURS64:-3} --out $O/f64
       finite $O/f64 "hs_*" ;;
     tl)
       peak tl $B/hww3-prop run $G $IN --f64 --tangent BETAMAX --hours ${HOURSTL:-1} --out $O/tl
       finite $O/tl "dhs_*" ;;
+    regress)
+      V=$S/grids/natl_v5k4
+      W="--wind $S/m2/forcing/wind.ww3 --sources $S/m2/harness/src_8jan_full.bin.params"
+      for b in new base; do
+        bin=$B; [ $b = base ] && bin=$BASE
+        $bin/hww3-prop run $V --restart $S/m1/v5k4/restart001.ww3 $W --hours 6 --out $O/regress_$b | tail -1
+        $bin/hww3-prop run $V --restart $S/m1/v5k4/restart001.ww3 $W --hours 1 --f64 --tangent BETAMAX --out $O/regtl_$b | tail -1
+      done
+      for r in regress regtl; do
+        n=0; d=0
+        for f in $O/${r}_new/*hs_* $O/${r}_new/*t02_*; do
+          n=$((n + 1)); cmp -s $f $O/${r}_base/$(basename $f) || { d=$((d + 1)); echo "differs: $r $(basename $f)"; }
+        done
+        echo "$r: $n files, $d differ"
+      done ;;
     adj)
       A=$S/src_hpx/grids/aqua128
       $B/hww3-prop adj-step $A --restart $A/smooth1m.ww3 --start 20190101000000 --wind $A/wind.ww3 --sources $A/iri.params --steps 2 --k1 1 2>&1 | grep -vE "^\s*$" | tail -30 ;;
   esac
   echo "part $part: $SECONDS s"
 done
+rm -f $O/rst_f32.ww3
 du -sh $O

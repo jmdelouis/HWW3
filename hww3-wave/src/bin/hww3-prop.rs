@@ -368,6 +368,7 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
         },
     };
     let mut cfg = Config::default();
+    grid_steps(&a.grid, &mut cfg)?;
     if let Some(b) = a.opts.get("--block") {
         cfg.block = b.parse()?;
     }
@@ -664,10 +665,34 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
 /// (the global steps of `ww3_shel`, built as a tangent run so that the
 /// scheme has its tangent buffers, with the options of `run` such as
 /// `--restart-struct`).
+/// The time steps of an unstructured grid from the `&TIMESTEPS_NML` of its
+/// `ww3_grid.nml`: `DTKTH`, and `DTMAX` for the global steps of `W3WAVE`
+/// ([`Config::dtmax_steps`]) when it differs from the fixed step `dtg`
+/// (600 s: the grids whose `DTMAX` is 600 s keep their fixed steps). The
+/// UQ scheme takes its steps from its own grid directory.
+fn grid_steps(dir: &Path, cfg: &mut Config) -> Result<()> {
+    let p = dir.join("ww3_grid.nml");
+    if hww3_wave::uqgrid::UqSetup::is_uq_dir(dir) || !p.exists() {
+        return Ok(());
+    }
+    let n = hww3_wave::ww3grid::Namelists::read(&p)?;
+    let dtmax = n.f("TIMESTEPS_NML", "TIMESTEPS%DTMAX", cfg.dtg as f64)?;
+    cfg.dtkth = n.f("TIMESTEPS_NML", "TIMESTEPS%DTKTH", cfg.dtkth as f64)? as f32;
+    if (dtmax - cfg.dtg as f64).abs() > 1e-6 {
+        cfg.dtmax_steps = Some(dtmax);
+        println!("global steps of the grid: DTMAX {dtmax} s (calls to each hour and field time), DTKTH {} s", cfg.dtkth);
+    }
+    Ok(())
+}
+
 #[cfg(feature = "cuda-c")]
 fn adj_model(client: cubecl::client::Client, grid: &Grid, geo: Option<&Geometry>, a: &Args, inp: &Inputs) -> Result<Model<f64>> {
     match geo {
-        Some(geo) => Model::<f64>::new(client, grid, geo, inp, Config::default()),
+        Some(geo) => {
+            let mut cfg = Config::default();
+            grid_steps(&a.grid, &mut cfg)?;
+            Model::<f64>::new(client, grid, geo, inp, cfg)
+        }
         None => {
             // built as a tangent run (INIT), for the tangent buffers of the scheme
             let setup = hww3_wave::uqgrid::UqSetup::read(&a.grid)?;
