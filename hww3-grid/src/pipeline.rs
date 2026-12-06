@@ -328,7 +328,11 @@ fn build_once(cfg: &Config, nosplit: Option<&std::collections::HashSet<u64>>) ->
         .collect();
     let centres: Vec<[f64; 3]> = geo.iter().map(|g| g.0).collect();
     let inside: Vec<bool> = geo.iter().map(|g| cfg.domain.contains(g.1, g.2)).collect();
-    let outside: Vec<bool> = inside.iter().map(|b| !b).collect();
+    // with a coastal edge the cells outside the box are land, not open boundary
+    let outside: Vec<bool> = match cfg.domain.edge {
+        crate::config::DomainEdge::Open => inside.iter().map(|b| !b).collect(),
+        crate::config::DomainEdge::Coast => vec![false; n],
+    };
     let wet: Vec<bool> = (0..n)
         .map(|i| {
             let c = &cb[i];

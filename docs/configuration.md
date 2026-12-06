@@ -44,7 +44,7 @@ To build a grid for another region or a finer grid, see
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | required | grid name; output files `<name>.msh`, `<name>.obc`, `namelists_<name>.nml` |
-| `domain` | required | box `lon_min, lon_max, lat_min, lat_max` (geodetic degrees, lon in (-180, 180]). Cells whose centre is outside are not wet; wet cells touching them are open-boundary nodes |
+| `domain` | required | box `lon_min, lon_max, lat_min, lat_max` (geodetic degrees, lon in (-180, 180]). Cells whose centre is outside are not wet; wet cells touching them are open-boundary nodes, or coastal nodes with `"edge": "coast"` (default `"open"`), as for a global grid cut at a polar cap |
 | `ellipsoid` | `"wgs84"` | `"wgs84"`: latitudes converted to authalic latitudes for HEALPix; `"sphere"`: no conversion |
 | `nside_min` | required | coarsest nside (power of two) |
 | `nside_max` | required | finest nside (power of two) |
@@ -129,3 +129,11 @@ arc-seconds.
 ```bash
 python scripts/prep_gebco.py data/gebco/GEBCO_2024.nc data/gebco/natl -100 45 0 80 --margin 3
 ```
+
+When the samples cover all longitudes (`nlon · dlon` = 360°, the whole
+GEBCO cut with `-180 180 -90 90 --margin 0`, 15 GB), the columns are
+periodic: the low pass, the slope and the grade limit of `refine_bathy`
+cross the date line. `configs/glob_hpx_datarmor.json` is the global grid
+(nside 512 to 1024, the rules of grid v5 $K=4$, the spectrum and time steps
+of the IRI grids, a coastal edge at 86°N), built on Datarmor by
+`scripts/hpx_grid.pbs`.

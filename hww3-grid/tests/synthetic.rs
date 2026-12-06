@@ -63,7 +63,7 @@ fn config(name: &str, bathy: &PathBuf, domain: Domain, nmin: u32, nmax: u32, rul
 #[test]
 fn uniform_open_ocean() {
     let b = write_bathy("uniform", 20.0, 70.0, 20.0, 65.0, 0.1, |_, _| -3000.0);
-    let d = Domain { lon_min: 30.0, lon_max: 60.0, lat_min: 30.0, lat_max: 55.0 };
+    let d = Domain { lon_min: 30.0, lon_max: 60.0, lat_min: 30.0, lat_max: 55.0, edge: Default::default() };
     let cfg = config("uniform", &b, d, 64, 64, vec![]);
     let (grid, s) = pipeline::build(&cfg).unwrap();
     println!("{}", serde_json::to_string_pretty(&s).unwrap());
@@ -85,7 +85,7 @@ fn uniform_open_ocean() {
 fn alternate_diagonals_cfl() {
     let b = write_bathy("alternate", -20.0, 20.0, -15.0, 15.0, 0.1, |_, _| -3000.0);
     // equatorial band, where HEALPix blocks are nearly square
-    let d = Domain { lon_min: -10.0, lon_max: 10.0, lat_min: -8.0, lat_max: 8.0 };
+    let d = Domain { lon_min: -10.0, lon_max: 10.0, lat_min: -8.0, lat_max: 8.0, edge: Default::default() };
     let mut cfg = config("alt_off", &b, d.clone(), 64, 64, vec![]);
     cfg.quality.alternate = false;
     cfg.quality.cfl_flips = false;
@@ -126,7 +126,7 @@ fn island_multiscale() {
             (-4000.0 * ((r - 2.0) / 3.0).min(1.0) - 10.0) as f32
         }
     });
-    let d = Domain { lon_min: 30.0, lon_max: 60.0, lat_min: 30.0, lat_max: 55.0 };
+    let d = Domain { lon_min: 30.0, lon_max: 60.0, lat_min: 30.0, lat_max: 55.0, edge: Default::default() };
     let rules = vec![
         Rule { max_dist_km: 30.0, nside: 512 },
         Rule { max_dist_km: 100.0, nside: 256 },
@@ -166,7 +166,7 @@ fn island_bathy_refinement() {
             (-4000.0 * ((r - 2.0) / 3.0).min(1.0) - 10.0) as f32
         }
     });
-    let d = Domain { lon_min: 30.0, lon_max: 60.0, lat_min: 30.0, lat_max: 55.0 };
+    let d = Domain { lon_min: 30.0, lon_max: 60.0, lat_min: 30.0, lat_max: 55.0, edge: Default::default() };
     let mut cfg = config("island_bathy", &b, d, 32, 512, vec![]);
     // OceanMesh2D-style size functions: 40 cells per M2 wavelength (T/wl ≈ 1118 s),
     // slp = 10 above 300 m, Rossby-radius low pass (fl = -1), grade 0.2

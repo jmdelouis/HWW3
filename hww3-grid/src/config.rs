@@ -146,6 +146,23 @@ pub struct Domain {
     pub lat_min: f64,
     /// Northern edge (degrees).
     pub lat_max: f64,
+    /// What the cells outside the box are: `"open"` (default) makes the wet
+    /// cells touching them open-boundary nodes, `"coast"` makes them land, so
+    /// that the wet cells next to them are coastal nodes (a global grid cut
+    /// at a polar cap, which takes no boundary spectra).
+    #[serde(default)]
+    pub edge: DomainEdge,
+}
+
+/// Nature of the edge of the domain box (see [`Domain::edge`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DomainEdge {
+    /// Wet cells touching a cell outside the box are open-boundary nodes.
+    #[default]
+    Open,
+    /// Cells outside the box are land: no open-boundary nodes.
+    Coast,
 }
 
 impl Domain {

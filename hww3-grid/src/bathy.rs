@@ -64,9 +64,18 @@ impl Bathy {
         self.meta.lat0 + j as f64 * self.meta.dlat
     }
 
-    /// nearest sample, None outside the grid
+    /// True when the samples cover all longitudes (`nlon · |dlon|` = 360°,
+    /// a global GEBCO): the columns are then periodic.
+    pub fn global_lon(&self) -> bool {
+        (self.meta.nlon as f64 * self.meta.dlon.abs() - 360.0).abs() < 0.5 * self.meta.dlon.abs()
+    }
+
+    /// nearest sample, None outside the grid (longitudes wrap on a global grid)
     pub fn nearest(&self, lon: f64, lat: f64) -> Option<f32> {
-        let fi = ((lon - self.meta.lon0) / self.meta.dlon).round();
+        let mut fi = ((lon - self.meta.lon0) / self.meta.dlon).round();
+        if self.global_lon() {
+            fi = fi.rem_euclid(self.meta.nlon as f64);
+        }
         let fj = ((lat - self.meta.lat0) / self.meta.dlat).round();
         if fi < 0.0 || fj < 0.0 || fi >= self.meta.nlon as f64 || fj >= self.meta.nlat as f64 {
             return None;

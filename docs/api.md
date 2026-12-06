@@ -75,6 +75,7 @@ other values of the calibrated parameters). The Fortran harness
 | `fetch_sources.sh` | download WW3, netCDF-Fortran, ParMETIS, GEBCO |
 | `prep_gebco.py` | cut GEBCO to the domain (raw f32 + `meta.json`) |
 | `natl_grid.pbs` / `.slurm` | build the North Atlantic grid (Datarmor / hpc) |
+| `hpx_grid.pbs` | cut the whole GEBCO and build the global HEALPix grid (Datarmor) |
 | `natl_extract.sh`, `extract_zoom.py` | plotting subsets of a grid |
 | `plot_levels.py`, `plot_cells_tris.py`, `plot_mesh.py` | grid figures |
 | `build_ww3.pbs` / `build_ww3_hpc.slurm` | build WW3 and its dependencies (Datarmor / hpc) |

@@ -148,8 +148,10 @@ pub fn cfl_cap_depth(earth: &Earth, cap: &CflCap, h: f64, dmin: u8, dmax: u8) ->
 /// Limit the growth of a size field on a regular lon/lat block grid:
 /// `t[j] <= t[i] + grade·dist(i, j)` over the 8 neighbours, by a forward
 /// and a backward sweep (chamfer propagation). `dx[j]` is the east-west
-/// spacing of row `j` (m), `dy` the north-south one.
-pub fn grade_limit(t: &mut [f32], nx: usize, ny: usize, dx: &[f64], dy: f64, grade: f64) {
+/// spacing of row `j` (m), `dy` the north-south one. With `wrap` the
+/// columns are periodic (a global bathymetry): the first and last columns
+/// are neighbours.
+pub fn grade_limit(t: &mut [f32], nx: usize, ny: usize, dx: &[f64], dy: f64, grade: f64, wrap: bool) {
     if grade <= 0.0 {
         return;
     }
@@ -159,21 +161,24 @@ pub fn grade_limit(t: &mut [f32], nx: usize, ny: usize, dx: &[f64], dy: f64, gra
             t[k] = v as f32;
         }
     };
+    let wrap = wrap && nx > 1;
+    let left = |i: usize| if i > 0 { Some(i - 1) } else if wrap { Some(nx - 1) } else { None };
+    let right = |i: usize| if i + 1 < nx { Some(i + 1) } else if wrap { Some(0) } else { None };
     for _ in 0..2 {
         for j in 0..ny {
             let dd = (dx[j] * dx[j] + dy * dy).sqrt();
             for i in 0..nx {
                 let k = j * nx + i;
-                if i > 0 {
-                    relax(t, k, k - 1, dx[j]);
+                if let Some(l) = left(i) {
+                    relax(t, k, j * nx + l, dx[j]);
                 }
                 if j > 0 {
                     relax(t, k, k - nx, dy);
-                    if i > 0 {
-                        relax(t, k, k - nx - 1, dd);
+                    if let Some(l) = left(i) {
+                        relax(t, k, (j - 1) * nx + l, dd);
                     }
-                    if i + 1 < nx {
-                        relax(t, k, k - nx + 1, dd);
+                    if let Some(r) = right(i) {
+                        relax(t, k, (j - 1) * nx + r, dd);
                     }
                 }
             }
@@ -182,16 +187,16 @@ pub fn grade_limit(t: &mut [f32], nx: usize, ny: usize, dx: &[f64], dy: f64, gra
             let dd = (dx[j] * dx[j] + dy * dy).sqrt();
             for i in (0..nx).rev() {
                 let k = j * nx + i;
-                if i + 1 < nx {
-                    relax(t, k, k + 1, dx[j]);
+                if let Some(r) = right(i) {
+                    relax(t, k, j * nx + r, dx[j]);
                 }
                 if j + 1 < ny {
                     relax(t, k, k + nx, dy);
-                    if i + 1 < nx {
-                        relax(t, k, k + nx + 1, dd);
+                    if let Some(r) = right(i) {
+                        relax(t, k, (j + 1) * nx + r, dd);
                     }
-                    if i > 0 {
-                        relax(t, k, k + nx - 1, dd);
+                    if let Some(l) = left(i) {
+                        relax(t, k, (j + 1) * nx + l, dd);
                     }
                 }
             }
@@ -219,15 +224,31 @@ impl Sat {
         Sat { nx, ny, s }
     }
 
-    /// Mean over [i-rx, i+rx] × [j-ry, j+ry], clipped to the grid.
-    fn mean(&self, i: isize, j: isize, rx: isize, ry: isize) -> f64 {
-        let i0 = (i - rx).clamp(0, self.nx as isize - 1) as usize;
-        let i1 = (i + rx).clamp(0, self.nx as isize - 1) as usize + 1;
+    /// Sum over the columns `i0..i1` and the rows `j0..j1`.
+    fn rect(&self, i0: usize, i1: usize, j0: usize, j1: usize) -> f64 {
+        let w = self.nx + 1;
+        self.s[j1 * w + i1] - self.s[j0 * w + i1] - self.s[j1 * w + i0] + self.s[j0 * w + i0]
+    }
+
+    /// Mean over [i-rx, i+rx] × [j-ry, j+ry], clipped to the grid; with
+    /// `wrap` the columns are periodic instead of clipped.
+    fn mean(&self, i: isize, j: isize, rx: isize, ry: isize, wrap: bool) -> f64 {
         let j0 = (j - ry).clamp(0, self.ny as isize - 1) as usize;
         let j1 = (j + ry).clamp(0, self.ny as isize - 1) as usize + 1;
-        let w = self.nx + 1;
-        let sum = self.s[j1 * w + i1] - self.s[j0 * w + i1] - self.s[j1 * w + i0] + self.s[j0 * w + i0];
-        sum / ((i1 - i0) * (j1 - j0)) as f64
+        let nx = self.nx as isize;
+        let (sum, n) = if wrap && 2 * rx + 1 >= nx {
+            (self.rect(0, self.nx, j0, j1), self.nx)
+        } else if wrap && (i - rx < 0 || i + rx >= nx) {
+            // the window crosses the seam: [lo, nx) and [0, hi]
+            let lo = (i - rx).rem_euclid(nx) as usize;
+            let hi = (i + rx).rem_euclid(nx) as usize;
+            (self.rect(lo, self.nx, j0, j1) + self.rect(0, hi + 1, j0, j1), (2 * rx + 1) as usize)
+        } else {
+            let i0 = (i - rx).clamp(0, nx - 1) as usize;
+            let i1 = (i + rx).clamp(0, nx - 1) as usize + 1;
+            (self.rect(i0, i1, j0, j1), i1 - i0)
+        };
+        sum / (n * (j1 - j0)) as f64
     }
 }
 
@@ -291,6 +312,8 @@ pub fn bathy_refinement(
         .map(|jb| (m.dlon.abs() * block as f64).to_radians() * earth.radius * lat_c(jb).to_radians().cos().max(1e-6))
         .collect();
     let sat = if p.fl != 0.0 { Some(Sat::new(&h, nx, ny)) } else { None };
+    // a global bathymetry has periodic columns (filter, gradient, grade)
+    let wrap = b.global_lon() && nx > 2;
 
     // slope and size before the grade limit (dry blocks: no requirement)
     let st: Vec<(f32, f32)> = (0..ny)
@@ -304,7 +327,12 @@ pub fn bathy_refinement(
                     row.push((f32::NAN, f32::INFINITY));
                     continue;
                 }
-                let (i0, i1) = (ib.saturating_sub(1), (ib + 1).min(nx - 1));
+                let (i0, i1, di) = if wrap {
+                    ((ib + nx - 1) % nx, (ib + 1) % nx, 2)
+                } else {
+                    let (i0, i1) = (ib.saturating_sub(1), (ib + 1).min(nx - 1));
+                    (i0, i1, i1 - i0)
+                };
                 let (j0, j1) = (jb.saturating_sub(1), (jb + 1).min(ny - 1));
                 let val = |i: usize, j: usize| -> f64 {
                     match &sat {
@@ -313,11 +341,11 @@ pub fn bathy_refinement(
                             let l = filter_length_m(p, h0 as f64, lat, earth.radius);
                             let rx = (0.5 * l / dx[jb]).round() as isize;
                             let ry = (0.5 * l / dy).round() as isize;
-                            s.mean(i as isize, j as isize, rx, ry)
+                            s.mean(i as isize, j as isize, rx, ry, wrap)
                         }
                     }
                 };
-                let gx = (val(i1, jb) - val(i0, jb)) / (dx[jb] * (i1 - i0).max(1) as f64);
+                let gx = (val(i1, jb) - val(i0, jb)) / (dx[jb] * di.max(1) as f64);
                 let gy = (val(ib, j1) - val(ib, j0)) / (dy * (j1 - j0).max(1) as f64);
                 let grad = gx.hypot(gy);
                 row.push((grad as f32, target_size_m(p, h0 as f64, grad) as f32));
@@ -327,7 +355,7 @@ pub fn bathy_refinement(
         .collect();
     let slope: Vec<f32> = st.iter().map(|x| x.0).collect();
     let mut t: Vec<f32> = st.into_iter().map(|x| x.1).collect();
-    grade_limit(&mut t, nx, ny, &dx, dy, p.grade);
+    grade_limit(&mut t, nx, ny, &dx, dy, p.grade, wrap);
 
     let layer = nested::get(dmax);
     let rows: Vec<(Vec<(u64, u8)>, Vec<(u64, f32, f32)>, usize)> = (0..ny)
@@ -471,7 +499,7 @@ mod tests {
         let mut t = vec![f32::INFINITY; nx * ny];
         t[nx + 10] = 1000.0;
         let dx = vec![1000.0; ny];
-        grade_limit(&mut t, nx, ny, &dx, 1000.0, 0.2);
+        grade_limit(&mut t, nx, ny, &dx, 1000.0, 0.2, false);
         for i in 0..nx {
             let d = (i as f64 - 10.0).abs() * 1000.0;
             assert!((t[nx + i] as f64 - (1000.0 + 0.2 * d)).abs() < 1e-2, "{i} {}", t[nx + i]);
@@ -481,12 +509,32 @@ mod tests {
     }
 
     #[test]
+    fn grade_limit_across_the_seam() {
+        // periodic columns: the size grows with the distance around the circle
+        let (nx, ny) = (50, 3);
+        let mut t = vec![f32::INFINITY; nx * ny];
+        t[nx + 2] = 1000.0;
+        let dx = vec![1000.0; ny];
+        grade_limit(&mut t, nx, ny, &dx, 1000.0, 0.2, true);
+        for i in 0..nx {
+            let d = (i as f64 - 2.0).abs().min(nx as f64 - (i as f64 - 2.0).abs()) * 1000.0;
+            assert!((t[nx + i] as f64 - (1000.0 + 0.2 * d)).abs() < 1e-2, "{i} {}", t[nx + i]);
+        }
+    }
+
+    #[test]
     fn box_mean() {
         let v: Vec<f32> = (0..20).map(|k| k as f32).collect();
         let s = Sat::new(&v, 5, 4);
-        assert_eq!(s.mean(2, 1, 0, 0), 7.0);
-        assert_eq!(s.mean(2, 1, 1, 1), 7.0);
-        assert_eq!(s.mean(0, 0, 1, 0), 0.5);
+        assert_eq!(s.mean(2, 1, 0, 0, false), 7.0);
+        assert_eq!(s.mean(2, 1, 1, 1, false), 7.0);
+        assert_eq!(s.mean(0, 0, 1, 0, false), 0.5);
+        // periodic columns: row 0 is 0..4, the window of column 0 is {4, 0, 1}
+        assert_eq!(s.mean(0, 0, 1, 0, true), 5.0 / 3.0);
+        assert_eq!(s.mean(4, 0, 1, 0, true), 7.0 / 3.0);
+        assert_eq!(s.mean(1, 0, 3, 0, true), 2.0);
+        // the interior is unchanged
+        assert_eq!(s.mean(2, 1, 1, 1, true), 7.0);
     }
 
     #[test]
