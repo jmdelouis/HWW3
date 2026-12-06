@@ -3135,6 +3135,28 @@ about \SI{0.15}{m} higher relative to the altimeters than to the buoys.
 With 149\,058 altimeter blocks against 27\,360 buoy hours, the cost
 keeps pulling $H_s$ down at the buoys' expense. The gain per step falls
 from 14\,\% to 3\,\%, and a third step would likely give about 1\,\%.
+\item The calibration stops at these parameters, and February validates
+them (commits \texttt{ff01588} and \texttt{ebe04eb}). Four windows of
+36\,h start on 2, 10, 18 and 26 February from the restarts of the chain
+and are scored with the January cost and no screen. The cost falls from
+265\,281 to 220\,492 ($-16.9$\,\%, against $-17.1$\,\% in January) and
+falls in every window ($-13.8$ to $-22.7$\,\%). The altimeter RMSE falls
+from 0.371 to \SI{0.320}{m} ($-13.9$\,\%) and its bias from $+0.172$ to
+$+0.068$\,m. The buoy $H_s$ RMSE rises from 0.359 to \SI{0.377}{m}
+($+5.1$\,\%), and more where the model was already below the buoys.
+The $T_{m02}$ RMSE barely moves (1.170 to \SI{1.181}{s}).
+Within 25\,km of a buoy and in the same hour, the altimeters and the
+buoys agree to a few centimetres in January (144 pairs, $-0.015$\,m)
+and in February (96 pairs, $+0.026$\,m). Near the buoys the initial
+model is only 0.02 to \SI{0.09}{m} too high, against \SI{0.17}{m} over
+all altimeter blocks. The gap between the two data sets is therefore
+regional: the model is too high in the open ocean, not on the shelves
+of North America and Europe where the buoys lie, and one global set of
+parameters cannot fit both. A parameter that depends on the wind or
+the region, such as BETAMAX as a function of the wind, would be the
+next direction. The windows start from restarts made with the initial
+parameters, so they test the response over 36\,h, not the swell from
+distant storms.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
