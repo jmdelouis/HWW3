@@ -74,6 +74,7 @@
 //!     turn vectors into the frame of each node.
 //! hww3-pre packet <grid dir> --out RST.ww3 [--lon 0] [--lat 70] [--dir 90]
 //!     [--freq 0.08] [--hs 3] [--width 3] [--spread 3] [--time 20190101000000]
+//!     [--toward LON,LAT] [--background HS]
 //!     A restart at --time holding a swell packet, for propagation tests: in the
 //!     frequency band nearest --freq, H_s = hs exp(-d² / 2 width²) with d the
 //!     great-circle distance (degrees) from (lon, lat), and the directional
@@ -81,7 +82,11 @@
 //!     direction --dir (degrees, counter-clockwise from east, 90 to the
 //!     north), turned into the frame of each node on a grid with direction
 //!     frames. VA = E D CG / DDEN, so that the H_s of the model is the
-//!     prescribed one.
+//!     prescribed one. With --toward, each node aims at the point (LON, LAT)
+//!     along its great circle instead of the direction --dir (rays that
+//!     meet there, as rays going north meet at the pole). With --background,
+//!     every node also holds an isotropic sea state of H_s = HS (a Gaussian
+//!     in frequency around 0.1 Hz, 0.02 Hz wide), so that no spectrum is zero.
 //! ```
 
 use anyhow::{bail, Context, Result};
@@ -757,6 +762,15 @@ fn packet(a: &Args) -> Result<()> {
     let rad = std::f64::consts::PI / 180.0;
     let unit = |lo: f64, la: f64| [(la * rad).cos() * (lo * rad).cos(), (la * rad).cos() * (lo * rad).sin(), (la * rad).sin()];
     let c0 = unit(lon0, lat0);
+    let toward: Option<[f64; 2]> = match a.opts.get("--toward") {
+        Some(v) => {
+            let q: Vec<f64> = v.split(',').map(|x| x.parse()).collect::<std::result::Result<_, _>>().context("--toward LON,LAT")?;
+            anyhow::ensure!(q.len() == 2, "--toward LON,LAT");
+            Some([q[0], q[1]])
+        }
+        None => None,
+    };
+    let background = num("--background", 0.0)?;
     let nspec = nk * nth;
     let mut rs = Restart::calm(np, nspec);
     let (mut wn, mut cg) = (vec![0f32; nk + 2], vec![0f32; nk + 2]);
@@ -765,24 +779,52 @@ fn packet(a: &Args) -> Result<()> {
         let c = unit(lon[i], lat[i]);
         let d = (c[0] * c0[0] + c[1] * c0[1] + c[2] * c0[2]).clamp(-1.0, 1.0).acos() / rad;
         let h = hs * (-0.5 * (d / width).powi(2)).exp();
+        node_wavenumbers(&sp, g.depth[i] as f32, -g.depth[i] as f32, g.spec.dmin as f32, &mut wn, &mut cg);
+        if background > 0.0 {
+            // isotropic background: Gaussian in frequency around 0.1 Hz
+            let eb = (background / 4.0).powi(2);
+            let wf: Vec<f64> = (0..nk)
+                .map(|k| {
+                    let f = g.spec.freq1 * g.spec.xfr.powi(k as i32);
+                    (-0.5 * ((f - 0.1) / 0.02).powi(2)).exp() * sp.dden[k] as f64
+                })
+                .collect();
+            let swf: f64 = wf.iter().sum();
+            for k in 0..nk {
+                let ek = eb * wf[k] / swf;
+                for th in 0..nth {
+                    rs.va[i * nspec + k * nth + th] = (ek / nth as f64 * cg[k + 1] as f64 / sp.dden[k] as f64) as f32;
+                }
+            }
+        }
         if h < 1e-3 {
             continue;
         }
         n_in += 1;
-        node_wavenumbers(&sp, g.depth[i] as f32, -g.depth[i] as f32, g.spec.dmin as f32, &mut wn, &mut cg);
         let e = (h / 4.0).powi(2);
+        // the geographic direction of the node: --dir, or towards --toward
+        let dirg = match toward {
+            None => dir0,
+            Some([lt, at]) => {
+                let (l1, p1, l2, p2) = (lon[i] * rad, lat[i] * rad, lt * rad, at * rad);
+                let y = (l2 - l1).sin() * p2.cos();
+                let x = p1.cos() * p2.sin() - p1.sin() * p2.cos() * (l2 - l1).cos();
+                // bearing from north, clockwise -> direction from east, counter-clockwise
+                90.0 - y.atan2(x) / rad
+            }
+        };
         // weights of the directions of the node's frame: direction θ of the
         // frame is θ - a geographic
         let w: Vec<f64> = (0..nth)
             .map(|k| {
                 let th = (k as f64 + g.spec.thoff) * 360.0 / nth as f64 - ang[i];
-                let dd = (th - dir0 + 540.0).rem_euclid(360.0) - 180.0;
+                let dd = (th - dirg + 540.0).rem_euclid(360.0) - 180.0;
                 (-0.5 * (dd / spread).powi(2)).exp()
             })
             .collect();
         let sw: f64 = w.iter().sum();
         for k in 0..nth {
-            rs.va[i * nspec + k0 * nth + k] = (e * w[k] / sw * cg[k0 + 1] as f64 / sp.dden[k0] as f64) as f32;
+            rs.va[i * nspec + k0 * nth + k] += (e * w[k] / sw * cg[k0 + 1] as f64 / sp.dden[k0] as f64) as f32;
         }
     }
     // a FULL restart at --time, the level and ice times left unread (-1),

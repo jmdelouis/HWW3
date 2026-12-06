@@ -5,7 +5,8 @@ usage: python hpx_packet_check.py SRC_HPX_DIR
 
 For each run (packet_70N: from 70N 0E to the north across the pole;
 packet_eq: from 0N 0E to the east; packet_70N_s60: the first with the split
-of the frames at 60 deg), from the hourly H_s and the geographic positions of
+of the frames at 60 deg; packet_eq20: from 0N 0E aimed at 20E 0N, whose rays
+meet 20 deg ahead as those of the polar packet meet at the pole), from the hourly H_s and the geographic positions of
 the nodes (raw/lon_geo.f64, raw/lat_geo.f64; the HEALPix cells of one nside
 have equal areas):
 - the total energy sum (H_s/4)^2 relative to the first hour;
@@ -102,6 +103,7 @@ def main():
         "70N": ("packet_70N", "grids/aqua128", (0.0, 70.0), "north"),
         "eq": ("packet_eq", "grids/aqua128", (0.0, 0.0), "east"),
         "70N_s60": ("packet_70N_s60", "grids/aqua128_s60", (0.0, 70.0), "north"),
+        "eq20": ("packet_eq20", "grids/aqua128", (0.0, 0.0), "east"),
     }
     res = {}
     for name, (rd, gd, start, sdir) in runs.items():
@@ -124,6 +126,13 @@ def main():
         print("== 70N against eq (peak ratio, width ratio)")
         for h in list(range(0, n, 24)) + [n - 1]:
             print("  %4d h: %.4f %.4f" % (h, a[h][3] / max(b[h][3], 1e-30), a[h][4] / max(b[h][4], 1e-30)))
+    if "70N" in res and "eq20" in res:
+        # the same geometry: rays meeting 20 deg ahead (the pole; 20E 0N)
+        a, b = res["70N"][2], res["eq20"][2]
+        n = min(len(a), len(b))
+        print("== 70N against eq20, the packet aimed 20 deg ahead (peak ratio, width ratio, energy difference)")
+        for h in list(range(0, n, 12)) + [n - 1]:
+            print("  %4d h: %.4f %.4f %+.4f" % (h, a[h][3] / max(b[h][3], 1e-30), a[h][4] / max(b[h][4], 1e-30), a[h][1] - b[h][1]))
     if "70N" in res and "70N_s60" in res:
         ha, hb = res["70N"][1], res["70N_s60"][1]
         n = min(len(ha), len(hb))

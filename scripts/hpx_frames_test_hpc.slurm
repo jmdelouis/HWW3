@@ -20,6 +20,10 @@
 #             (adj-prop: one whole propagation; adj-step: two whole steps
 #             with an idealised wind and the source parameters of the IRI
 #             namelists built for the grid; SKIP_ADJPROP=1 skips adj-prop);
+#   adjfix    adj-step from the packet over an isotropic background (no zero
+#             spectrum), and adj-step on grid v5 K=4 (regression);
+#   aimed     the equatorial packet aimed at (20E, 0N), whose rays meet 20 deg
+#             ahead as those of the polar packet at the pole, 132 h;
 #   ref1      the shoreline reflection of unstructured grids (--ref1-ug) on the
 #             GPU against ref1::sref_ug, on grid v5 K=4, f32 and f64;
 #   regress   6 h of grid v5 K=4 with sources from the restart of M1, with
@@ -80,6 +84,21 @@ case $M in
     fi
     $B/hww3-prop adj-step $G --restart $G/packet_70N.ww3 --start 20190101000000 --wind $G/wind.ww3 \
       --sources $G/iri.params --steps 2 --k1 1 || exit 1 ;;
+  adjfix)
+    # adj-step from a state with no zero spectrum (the packet over an
+    # isotropic background of H_s 0.5 m), then adj-step on grid v5 K=4 from
+    # the restart of M1 with its wind and harness parameters (regression)
+    [ -f $G/wind.ww3 ] || $B/hww3-pre ideal-wind $G --out $G/wind.ww3 --start 20190101000000 --hours 6 || exit 1
+    [ -f $G/iri.params ] || $B/hww3-src build-params $G $S/struct/iri/work/namelists_IRIGLOB-7M.nml $G/iri.params || exit 1
+    $B/hww3-pre packet $G --out $G/packet_bg.ww3 --lon 0 --lat 70 --dir 90 --freq 0.08 --hs 3 --width 3 --spread 3 --background 0.5 || exit 1
+    $B/hww3-prop adj-step $G --restart $G/packet_bg.ww3 --start 20190101000000 --wind $G/wind.ww3       --sources $G/iri.params --steps 2 --k1 1
+    $B/hww3-prop adj-step $S/grids/natl_v5k4 --restart $S/m1/v5k4/restart001.ww3 --wind $S/m2/forcing/wind.ww3       --sources $S/m2/harness/src_8jan_full.bin.params --steps 2 --k1 1 ;;
+  aimed)
+    # the equatorial packet aimed at (20E, 0N): its rays meet there 20 deg
+    # after the start, as those of the polar packet meet at the pole
+    $B/hww3-pre packet $G --out $G/packet_eq20.ww3 --lon 0 --lat 0 --toward 20,0 --freq 0.08 --hs 3 --width 3 --spread 3 || exit 1
+    O=$X/packet_eq20; rm -rf ${O:?}; mkdir -p $O
+    $B/hww3-prop run $G --restart $G/packet_eq20.ww3 --start 20190101000000 --hours 132 --out $O | tail -2 ;;
   ref1)
     # the shoreline reflection of unstructured grids on the GPU against the
     # CPU transcription, on grid v5 K=4 (its coasts) with &REF1 of IRIGLOB-7M
