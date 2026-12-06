@@ -3542,3 +3542,41 @@ mostly on the shelves of North America and Europe. The gap may be a
 difference between these regions, or an offset between the two kinds of
 observation. The steps do not tell the two apart; altimeter blocks near
 the buoys would.
+
+### The calibrated parameters and the gap between altimeters and buoys (6 December)
+
+Jean-Marc stopped the calibration after the second step: `BETAMAX` 1.22130
+(×0.778), `SDSC2` ×0.868, `NLPROP` ×0.923, `BJGAM` ×1.006. Over all rows
+of the four January windows, against $p_0$:
+
+| | $p_0$ | calibrated |
+|---|---|---|
+| J | 309,368.4 | 256,385.6 (−17.1 %, lower in all four windows) |
+| altimeters (149,058 blocks): bias / RMSE | +0.168 / 0.366 m | +0.068 / 0.320 m |
+| buoy H_s (27,360 hours): bias / RMSE | 0.000 / 0.414 m | −0.092 / 0.424 m |
+| buoy T_m02 (20,283 hours): bias / RMSE | −0.822 / 1.229 s | −0.817 / 1.215 s |
+
+The altimeter term falls by 22.2 %, while the buoy H_s term rises by 4.5 %.
+
+To see whether the gap between the altimeters and the buoys (about 0.17 m
+at $p_0$) is an offset between the two kinds of observation, the altimeter
+blocks of the January windows were paired with the buoy hours of H_s within
+R km of the buoy's node and within the same hour, from the operators of
+the windows:
+
+| R | pairs (buoys) | altimeter − buoy | model − altimeter at the pairs, $p_0$ / calibrated | model − buoy at the pairs, $p_0$ / calibrated |
+|---|---|---|---|---|
+| 25 km | 144 (106) | −0.015 m (median −0.013, sd 0.27) | +0.085 / −0.018 m | +0.021 / −0.080 m |
+| 50 km | 600 (222) | +0.076 m (median +0.033) | +0.088 / −0.020 m | +0.029 / −0.071 m |
+| 100 km | 2,229 (289) | +0.190 m (median +0.111) | +0.086 / −0.026 m | +0.034 / −0.064 m |
+
+Within 25 km the two kinds of observation agree to 0.015 m, with a
+standard error of about 0.02 m. Farther out, the blocks lie offshore of
+the buoys in higher seas. Near the buoys the model at $p_0$ is only 0.02
+to 0.09 m too high, against 0.17 m over all the altimeter blocks, most of
+which are in the open ocean.
+
+The gap is therefore a difference between regions: the open ocean against
+the shelves of North America and Europe, where the buoys are. A single
+global set of parameters cannot remove both biases. Near the buoys, the
+calibrated set overshoots by 0.02 to 0.08 m.
