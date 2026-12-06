@@ -25,6 +25,7 @@
   "min_depth_m": 5.0,
   "wet_fraction": 0.5,
   "keep_largest_component": true,
+  "keep_components_at": [[18.0, 35.0], [34.0, 43.0], [36.5, 46.0], [28.0, 40.75], [19.0, 57.0]],
   "bathy": "../data/gebco/global/meta.json",
   "output_dir": "../grids/glob_hpx",
   "quality": {

@@ -1,6 +1,6 @@
 //! End-to-end tests on synthetic bathymetries.
 
-use hww3_grid::config::{BathyRefine, CoastSource, Config, Domain, Quality, Rule, Ww3Params};
+use hww3_grid::config::{BathyRefine, CoastSource, Config, Domain, DomainEdge, Quality, Rule, Ww3Params};
 use hww3_grid::geo::Ellipsoid;
 use hww3_grid::pipeline;
 use std::path::PathBuf;
@@ -50,6 +50,7 @@ fn config(name: &str, bathy: &PathBuf, domain: Domain, nmin: u32, nmax: u32, rul
         min_depth_m: 5.0,
         wet_fraction: 0.5,
         keep_largest_component: true,
+        keep_components_at: vec![],
         bathy: bathy.to_string_lossy().into(),
         coast: CoastSource::Bathy,
         output_dir: std::env::temp_dir().join(format!("hww3_out_{name}")).to_string_lossy().into(),
@@ -330,4 +331,28 @@ fn bow_tie_pinch_removed() {
     assert_eq!(removed, 1);
     assert_eq!(tris, vec![[0, 1, 2], [0, 2, 3]]);
     assert!(fan_counts(6, &tris).iter().all(|&c| c <= 1));
+}
+
+/// Two seas separated by a strip of land: `keep_largest_component` keeps the
+/// larger, `keep_components_at` keeps the other too; a coastal edge gives the same
+/// mesh without open-boundary nodes.
+#[test]
+fn components_and_coastal_edge() {
+    let b = write_bathy("components", 20.0, 60.0, 20.0, 60.0, 0.1, |lon, _| {
+        if (38.0..=42.0).contains(&lon) { 100.0 } else { -3000.0 }
+    });
+    let d = Domain { lon_min: 30.0, lon_max: 46.0, lat_min: 35.0, lat_max: 50.0, edge: Default::default() };
+    let (_, s0) = pipeline::build(&config("comp_largest", &b, d.clone(), 64, 64, vec![])).unwrap();
+    let mut cfg = config("comp_both", &b, d.clone(), 64, 64, vec![]);
+    cfg.keep_components_at = vec![[44.0, 42.0]];
+    let (_, s1) = pipeline::build(&cfg).unwrap();
+    let coast = Domain { edge: DomainEdge::Coast, ..d };
+    let (g2, s2) = pipeline::build(&config("comp_coast", &b, coast, 64, 64, vec![])).unwrap();
+    println!("components {}, nodes {} / {} / {}, open boundary {} / {}", s0.n_components, s0.n_nodes, s1.n_nodes, s2.n_nodes, s0.n_open_boundary, s2.n_open_boundary);
+    assert!(s0.n_components >= 2);
+    assert!(s1.n_nodes > s0.n_nodes);
+    assert!(s0.n_open_boundary > 0);
+    assert_eq!(s2.n_open_boundary, 0);
+    assert!(g2.obc.is_empty());
+    assert_eq!(s2.n_nodes, s0.n_nodes);
 }

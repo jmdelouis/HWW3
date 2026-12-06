@@ -64,6 +64,14 @@ pub struct Config {
     /// Keep only the largest connected wet region (default true).
     #[serde(default = "default_true")]
     pub keep_largest_component: bool,
+    /// With `keep_largest_component`, also keep the connected regions that
+    /// hold the wet node nearest to each of these `[lon, lat]` points
+    /// (geodetic degrees; default none). A global grid keeps so the seas
+    /// joined to the ocean only by straits narrower than its cells (the Black
+    /// Sea through the Bosporus), while the depressions below sea level of
+    /// the bathymetry (Caspian, Qattara) stay out.
+    #[serde(default)]
+    pub keep_components_at: Vec<[f64; 2]>,
     /// Path of the bathymetry `meta.json` (see [`crate::bathy::BathyMeta`]).
     pub bathy: String,
     /// Coastline used by the distance refinement `refine` (default: zero

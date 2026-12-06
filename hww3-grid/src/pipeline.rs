@@ -3,7 +3,7 @@
 use crate::bathy::{cell_bathy, Bathy};
 use crate::coast::CoastIndex;
 use crate::config::{CoastSource, Config};
-use crate::geo::{angle, healpix_to_geodetic_deg, lonlat_to_vec, normalize, Earth};
+use crate::geo::{angle, dot, healpix_to_geodetic_deg, lonlat_to_vec, normalize, Earth};
 use crate::gshhg;
 use crate::mesh::triangulate;
 use crate::refine;
@@ -420,10 +420,33 @@ fn build_once(cfg: &Config, nosplit: Option<&std::collections::HashSet<u64>>) ->
     }
     let n_components = comp_size.len();
     let keep_root = comp_size.iter().max_by_key(|(_, s)| **s).map(|(r, _)| *r);
+    // the regions holding the node nearest to each point of keep_components_at
+    let mut extra_roots = std::collections::HashSet::new();
+    for p in &cfg.keep_components_at {
+        let (lon, lat) = (p[0].to_radians(), earth.to_authalic(p[1].to_radians()));
+        let q = lonlat_to_vec(if lon < 0.0 { lon + 2.0 * std::f64::consts::PI } else { lon }, lat);
+        let best = (0..n)
+            .filter(|&i| in_tri[i])
+            .max_by(|&a, &b| dot(&centres[a], &q).partial_cmp(&dot(&centres[b], &q)).unwrap());
+        if let Some(i) = best {
+            let r = find(&mut parent, i as u32);
+            eprintln!(
+                "[hww3-grid] region at ({}, {}): {} nodes, nearest node at {:.3} {:.3}",
+                p[0], p[1], comp_size[&r], geo[i].1, geo[i].2
+            );
+            extra_roots.insert(r);
+        }
+    }
     let keep: Vec<bool> = (0..n)
         .map(|i| {
-            in_tri[i]
-                && (!cfg.keep_largest_component || Some(find(&mut parent, i as u32)) == keep_root)
+            if !in_tri[i] {
+                return false;
+            }
+            if !cfg.keep_largest_component {
+                return true;
+            }
+            let r = find(&mut parent, i as u32);
+            Some(r) == keep_root || extra_roots.contains(&r)
         })
         .collect();
 

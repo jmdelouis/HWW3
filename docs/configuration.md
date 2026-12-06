@@ -54,6 +54,7 @@ To build a grid for another region or a finer grid, see
 | `min_depth_m` | 5 | cells whose mean wet depth is below this are dry |
 | `wet_fraction` | 0.5 | minimum fraction of wet bathymetry samples for a wet cell |
 | `keep_largest_component` | true | keep only the largest connected wet region |
+| `keep_components_at` | none | with `keep_largest_component`, also keep the regions holding the wet node nearest to each `[lon, lat]`: seas joined to the ocean by straits narrower than the cells (the Black Sea through the Bosporus), while the depressions below sea level of GEBCO (Caspian, Qattara) stay out |
 | `bathy` | required | `meta.json` of the bathymetry (from `scripts/prep_gebco.py`) |
 | `coast` | `{"source": "bathy"}` | coastline of the distance rules (read only if `refine` is not empty): `{"source": "shapefile", "path": ...}`, `{"source": "gshhg", "path": ..., "levels": [1]}` or `{"source": "bathy"}` |
 | `output_dir` | required | output directory |
