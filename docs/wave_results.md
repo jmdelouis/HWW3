@@ -3580,3 +3580,79 @@ The gap is therefore a difference between regions: the open ocean against
 the shelves of North America and Europe, where the buoys are. A single
 global set of parameters cannot remove both biases. Near the buoys, the
 calibrated set overshoots by 0.02 to 0.08 m.
+
+### The February validation (6 December)
+
+The calibrated parameters were tested on four February windows set up as
+in January: 2, 10, 18 and 26 February, each with 12 h of lead-in from the
+restart of the $p_0$ run and 24 h of cost, in f64 with the same options.
+Both sets were run: $p_0$ (jobs 5790961, 5791189, 5791618, 5791707) and
+calibrated (jobs 5792106, 5792401, 5792491, 5792872), 17 to 19 min each.
+
+They were scored over all rows, with no screen. The operators were built
+from the $p_0$ runs with the cost of January: the buoys of the exclusion
+list left out where present, Huber 1.5, and buoys with a T_m02 RMSE above
+3 s at $p_0$ left out of the T_m02 term. The criteria were set before the
+runs:
+- the calibration passes if J falls;
+- it generalises if J falls by at least half of January's drop (8.6 %);
+- J should be lower in at least three of the four windows;
+- a rise of the buoy H_s RMSE above 5 % is flagged.
+
+| window | J, $p_0$ → calibrated | altimeters: bias / RMSE | buoy H_s: bias / RMSE | buoy T_m02: bias / RMSE |
+|---|---|---|---|---|
+| 2 February | 75,731.3 → 64,027.5 (−15.5 %) | +0.175 → +0.080 / 0.373 → 0.325 m | −0.027 → −0.127 / 0.371 → 0.399 m | −0.81 → −0.85 / 1.07 → 1.10 s |
+| 10 February | 77,868.6 → 67,087.8 (−13.8 %) | +0.170 → +0.050 / 0.375 → 0.329 m | −0.046 → −0.166 / 0.405 → 0.445 m | −0.85 → −0.90 / 1.13 → 1.15 s |
+| 18 February | 58,624.2 → 45,324.1 (−22.7 %) | +0.187 → +0.089 / 0.365 → 0.294 m | +0.048 → −0.025 / 0.357 → 0.350 m | −0.66 → −0.66 / 1.08 → 1.09 s |
+| 26 February | 53,057.0 → 44,052.5 (−17.0 %) | +0.157 → +0.054 / 0.368 → 0.324 m | +0.074 → +0.032 / 0.294 → 0.301 m | −0.73 → −0.63 / 1.38 → 1.37 s |
+| all four | 265,281.0 → 220,492.0 (−16.9 %) | +0.172 → +0.068 / 0.371 → 0.320 m | +0.013 → −0.071 / 0.359 → 0.377 m | −0.764 → −0.762 / 1.170 → 1.181 s |
+
+The totals are over 121,956 altimeter blocks, 28,632 buoy hours of H_s and
+20,568 of T_m02.
+
+The calibrated set lowers J by 16.9 % (17.1 % in January), and in all four
+windows, so the calibration generalises to February. By term:
+
+| term | February | January |
+|---|---|---|
+| altimeters | −23.0 % | −22.2 % |
+| buoy H_s | +5.9 % | +4.5 % |
+| buoy T_m02 | +2.3 % | −0.9 % |
+| altimeter RMSE | −13.9 % | −12.6 % |
+| buoy H_s RMSE | +5.1 % | +2.6 % |
+| buoy T_m02 RMSE | +0.9 % | −1.2 % |
+
+The buoy H_s RMSE rises by 5.1 %, just above the flag. The rise depends on
+the sign of the buoy bias at $p_0$:
+- on 2 and 10 February the model was already below the buoys, and the RMSE
+  rises by 7.5 % and 9.9 %;
+- on 18 and 26 February the model was above them, and the RMSE changes by
+  −2.0 % and +2.4 %.
+
+Two features of the February data affect both sets alike:
+- There are fewer altimeter blocks late in the month (35,496, 36,025,
+  26,605 and 23,830). The L3 files have no Jason-2 from the window of
+  18 February, and no Jason-3 in the window of 26 February.
+- On 26 February, 19 buoys have a T_m02 RMSE above 3 s at $p_0$ and are left
+  out of the T_m02 term, against 2 to 4 in the other windows. They are mostly
+  Dutch, North Sea and Irish coastal buoys.
+
+The windows start from the restarts of the $p_0$ run, so the swell present
+at their start comes from $p_0$. Like the calibration, they test the
+response of the model over 36 h.
+
+The altimeter blocks of February paired with the buoys, as in January:
+
+| R | pairs (buoys) | altimeter − buoy | model − altimeter at the pairs, $p_0$ / calibrated | model − buoy at the pairs, $p_0$ / calibrated |
+|---|---|---|---|---|
+| 25 km | 96 (80) | +0.026 m (median −0.005, sd 0.32) | +0.076 / −0.060 m | +0.073 / −0.059 m |
+| 50 km | 405 (195) | +0.131 m (median +0.065) | +0.068 / −0.057 m | +0.049 / −0.066 m |
+| 100 km | 1,776 (288) | +0.242 m (median +0.109) | +0.045 / −0.082 m | +0.029 / −0.082 m |
+
+February confirms January:
+- Within 25 km the two kinds of observation agree to 0.026 m, with a
+  standard error of about 0.03 m.
+- Near the buoys the model at $p_0$ is 0.07 m too high against both,
+  against 0.17 m over all the altimeter blocks. The gap between altimeters
+  and buoys over all rows is 0.160 m at $p_0$ and 0.139 m calibrated.
+- Near the buoys the calibrated set overshoots by about 0.06 m.

@@ -1489,10 +1489,14 @@ The data, on hpc:
   at most 1.3e16 m against 1.5e33 m). The second step (`BETAMAX` 1.22130,
   `NLPROP` ×0.923, `SDSC2` ×0.868, J −3.1 % predicted) lowers J by 3.3 %
   in its value runs (jobs 5789198 to 5790208), 17.1 % below $p_0$ over all
-  rows. Jean-Marc stopped the calibration there. February is the
-  validation. Altimeter blocks within 25 km of the buoys agree with them to
-  0.015 m, so the gap of about 0.17 m between the two is a difference
-  between the open ocean and the shelves, not between the observations.
+  rows. Jean-Marc stopped the calibration there. On four February windows
+  scored over all rows (jobs 5790961 to 5792872), the calibrated set
+  lowers J by 16.9 %, in all four windows, so the calibration generalises.
+  The altimeter RMSE falls by 13.9 % while the buoy H_s RMSE rises by
+  5.1 %. Altimeter blocks within 25 km of the buoys agree with them to
+  0.015 m in January and 0.026 m in February. The gap of about 0.16 m
+  between the two is therefore a difference between the open ocean and the
+  shelves, not between the observations.
 
 The tools are ready on CPU:
 - `cal_obs_iri.py` applies the operators of `cal_obs.py` on the three
