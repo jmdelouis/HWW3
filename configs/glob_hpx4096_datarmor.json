@@ -1,0 +1,56 @@
+{
+  "name": "glob_hpx4096",
+  "domain": {
+    "lon_min": -180.0,
+    "lon_max": 180.0,
+    "lat_min": -90.0,
+    "lat_max": 90.0,
+    "edge": "coast"
+  },
+  "ellipsoid": "wgs84",
+  "nside_min": 512,
+  "nside_max": 4096,
+  "max_level_span": 3,
+  "refine_bathy": {
+    "wl": 100.0,
+    "slp": 10.0,
+    "fl": -1.0,
+    "grade": 0.2,
+    "slope_max_depth_m": 300.0,
+    "min_depth_m": 1.0,
+    "cfl_substeps": 4.0,
+    "cfl_efficiency": 0.8,
+    "cfl_passes": 10
+  },
+  "min_depth_m": 5.0,
+  "wet_fraction": 0.5,
+  "keep_largest_component": true,
+  "keep_components_at": [[18.0, 35.0], [34.0, 43.0], [36.5, 46.0], [28.0, 40.75], [19.0, 57.0]],
+  "bathy": "../data/gebco/global/meta.json",
+  "output_dir": "../grids/glob_hpx4096",
+  "quality": {
+    "min_angle_deg": 20.0,
+    "max_angle_deg": 130.0,
+    "flips": true,
+    "max_level_jump": 1,
+    "alternate": true,
+    "alternate_max_ratio": 1.2,
+    "cfl_flips": true,
+    "cfl_threshold": 0.8,
+    "trim_boundary": true,
+    "enforce": true
+  },
+  "ww3": {
+    "nth": 36,
+    "nk": 36,
+    "freq1": 0.0339,
+    "xfr": 1.1,
+    "dir_offset": 0.0,
+    "dtmax": 2520.0,
+    "dtxy": 600.0,
+    "dtkth": 210.0,
+    "dtmin": 10.0,
+    "zlim": -0.1,
+    "dmin": 2.5
+  }
+}

@@ -134,7 +134,8 @@ python scripts/prep_gebco.py data/gebco/GEBCO_2024.nc data/gebco/natl -100 45 0 
 When the samples cover all longitudes (`nlon · dlon` = 360°, the whole
 GEBCO cut with `-180 180 -90 90 --margin 0`, 15 GB), the columns are
 periodic: the low pass, the slope and the grade limit of `refine_bathy`
-cross the date line. `configs/glob_hpx_datarmor.json` is the global grid
-(nside 512 to 1024, the rules of grid v5 $K=4$, the spectrum and time steps
-of the IRI grids, a coastal edge at 86°N), built on Datarmor by
-`scripts/hpx_grid.pbs`.
+cross the date line. `configs/glob_hpx_datarmor.json` (nside 512 to 1024)
+and `configs/glob_hpx4096_datarmor.json` (nside 512 to 4096) are the global
+grids over the whole sphere, poles included, with the rules of grid v5
+$K=4$ and the spectrum and time steps of the IRI grids, built on Datarmor
+by `scripts/hpx_grid.pbs`.
