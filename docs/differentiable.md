@@ -1518,6 +1518,30 @@ On synthetic grids, the derivative of the cost along a tangent equals the
 product of the seeds with that tangent to the last digit, and the
 observations fall on the right grids.
 
+### 9.12 The global HEALPix grid (from 6 December 2026)
+
+The same calibration on a global multi-resolution HEALPix grid. It uses
+nside 512 offshore and 1024 at the coasts, with both poles, the explicit N
+scheme and the physics of IRI. The comparison with IRI therefore isolates
+the grid together with its scheme.
+
+The pole is handled by direction frames per node:
+- the geographic frame below 45°, and a rotated-pole frame beyond;
+- the triangles that mix frames, a ring around 45°, are described in the
+  frame of each vertex, with the spectra of the other vertices turned into
+  it.
+
+The value, the tangent and the CUDA C adjoint have the ring:
+- the dot products of one and two whole steps agree to 2e-14 to 3e-12, on
+  an aquaplanet and on grid v5 given frames;
+- a swell packet crosses the pole keeping its energy within 0.14 % and its
+  track within 0.63 cells;
+- grids without frames are unchanged to the bit.
+
+The shoreline reflection `REF1` of unstructured grids is ported, value and
+tangent, behind `--ref1-ug`. The details are in the
+[GPU model results](wave_results.md).
+
 ## 10. Other routes, briefly
 
 | route | effort | why not the main route |

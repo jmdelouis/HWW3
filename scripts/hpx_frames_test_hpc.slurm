@@ -172,7 +172,7 @@ case $M in
     echo "== aquaplanet adj-prop"
     $B/hww3-prop adj-prop $G --restart $G/packet_70N.ww3 --start 20190101000000 2>&1 | grep -E "ring|frames|theta|^k |geo|propagate|^[A-Z]" | head -12
     echo "== aquaplanet adj-step from the smooth sea state"
-    HWW3_NANCOUNT=srce $B/hww3-prop adj-step $G --restart $G/smooth1m.ww3 --start 20190101000000 --wind $G/wind.ww3 --sources $G/iri.params       --steps 2 --k1 1 2>&1 | grep -E "nonfinite|^[A-Z]|^spectrum|direction" | head -20
+    HWW3_NANCOUNT=srce $B/hww3-prop adj-step $G --restart $G/smooth1m.ww3 --start 20190101000000 --wind $G/wind.ww3 --sources $G/iri.params       --steps 2 --k1 1 2>&1 | grep -E "nonfinite|^[A-Z]|^spectrum|direction"
     V=$S/grids/natl_v5k4; VF=$X/grids/natl_v5k4_f45
     for g in $VF $V; do
       echo "== adj-step $g"

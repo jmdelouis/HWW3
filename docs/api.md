@@ -31,11 +31,12 @@ documented and the CI builds the documentation with warnings as errors.
 | Module | GPU | Role |
 |---|---|---|
 | `grid` | no | HWW3 grid reader (`Grid`, `Spectrum`), lon/lat box cut |
-| `geom` | no | `Geometry`: normals, `PDLIB_SI`, boundary flags, velocities, `ITER` |
+| `geom` | no | `Geometry`: normals, `PDLIB_SI`, boundary flags, velocities, `ITER`; `Geometry::with_frames` and `Ring`, the triangles of a grid with direction frames whose nodes lie in different frames |
+| `frames` | no | `Frames`: the direction frame of each node of a grid that contains a pole (geographic below 45°, rotated pole beyond), `make`, `read`, `write`, `coords`, `gamma` |
 | `spec` | no | `Spec` (spectral grid of `W3GRID`), `wavnu3`, `node_wavenumbers` |
 | `ww3io` | no | `Restart` (`read`, `write`, `calm`), `FieldFile`, `FieldWriter`, `NestFile`, `NestWriter`, `SeqFile`, `Time` |
 | `reference` | no | `step`: `PDLIB_W3XYPFSN2` on the CPU in double precision |
-| `cpu` | no | `ktp3` (`W3KTP3`) and `geo_freq` (`PDLIB_W3XYPUG`) on the CPU |
+| `cpu` | no | `ktp3` (`W3KTP3`) and `geo_freq` (`PDLIB_W3XYPUG`) on the CPU; `geo_step_frames`, the geographic step of a grid with direction frames in double precision |
 | `harness` | no | readers of the WW3 source-term harness files and of their parameter files (`Harness`, `Params`) |
 | `ww3grid` | no | `source_params`: the parameter file of the source terms from the namelists and the grid (`ww3_grid`); `Namelists`, `GridSetup` |
 | `prnc` | no | `SourceGrid::weights`, `Weights::interp`, `Field::process`, `unpack`, `RawInput`: the interpolation of `ww3_prnc` |
@@ -49,7 +50,8 @@ documented and the CI builds the documentation with warnings as errors.
 | `srce` | CubeCL | `srce`: the whole `W3SRCE` integration, one cube per node; `wind_interp` (`W3UWND`); `SourceKernel` |
 | `srce_tl` | CubeCL | `srce_tl`: `srce` with its tangent (M3), `TangentArgs`, `SourceKernel::launch_tl` |
 | `prop_tl` | CubeCL | tangents of `W3KTP3`, of the geographic node update, of the level remap, of the wind and of the outputs (M3) |
-| `model` | CubeCL | `Model`, `Config`, `Inputs`: the time loop, with the source terms and, with `Config::tangent`, the tangent |
+| `model` | CubeCL | `Model`, `Config`, `Inputs`: the time loop, with the source terms and, with `Config::tangent`, the tangent; the ring triangles of a grid with direction frames and, with `Config::ref1_ug`, the shoreline reflection of unstructured grids |
+| `ref1_ug` | CubeCL | `ref1_ug_mean`, `ref1_ug_band`: the shoreline reflection `REF1` of unstructured grids (`ref1::sref_ug`) and its tangent at the coastal nodes |
 | `cuda_c` | CUDA C | `CudaGrid`: the `cudarc` `Sweeper` |
 | `adjoint` | CubeCL | M4 prototypes: the DIA alone (`dia_value`, `dia_tangent`) and its hand-written adjoint (`dia_adjoint`, `DiaAdjTables`, `dia_check`), the hand-written adjoint of a geographic sub-step (`geo_adj_node1`, `geo_adj_tri`, `geo_adj_node2`) |
 | `burn_m4` | CubeCL | M4 prototypes with Burn's autodiff: `dia_burn`, `geo_burn`, `GeoHost` |
@@ -68,6 +70,21 @@ the WW3 harness; `check-tl` for the M3 tangent kernel; `tables` and
 other values of the calibrated parameters). The Fortran harness
 `harness/src_harness.F90` is built against the WW3 library.
 
+For grids with direction frames:
+- `hww3-pre frames GRID_DIR [--split DEG]` writes the frame of each node,
+  its geographic position, the angle of its frame and its coordinates in it.
+- `hww3-pre packet` writes a restart holding a swell packet (`--time`, the
+  time of the restart; `--toward LON,LAT`, aimed at a point instead of a
+  heading; `--background HS`, an isotropic sea state under it).
+- `hww3-prop check-geo --ik K` checks one geographic step of frequency K
+  against `cpu::geo_step_frames` when the grid has frames.
+
+For `REF1` on unstructured grids:
+- `hww3-prop run --ref1-ug` runs it after the source terms, with the
+  `&REF1` of the namelists of `--ice-ref`.
+- `hww3-prop check-ref1 --ice-ref NAMELISTS` checks its GPU kernels against
+  `ref1::sref_ug`.
+
 ## Scripts (`scripts/`)
 
 | Script | Role |
@@ -76,6 +93,9 @@ other values of the calibrated parameters). The Fortran harness
 | `prep_gebco.py` | cut GEBCO to the domain (raw f32 + `meta.json`) |
 | `natl_grid.pbs` / `.slurm` | build the North Atlantic grid (Datarmor / hpc) |
 | `hpx_grid.pbs` | cut the whole GEBCO and build the global HEALPix grid (Datarmor) |
+| `aquaplanet_bathy.py` | a global bathymetry of uniform depth, for the aquaplanet of `configs/aqua128_hpc.json` |
+| `hpx_frames_test_hpc.slurm` | GPU tests of the direction frames and of `REF1` on unstructured grids (geographic step against the CPU, `check-ref1`, bit-for-bit regression on grid v5, dot products, swell packets across the pole) |
+| `hpx_packet_check.py` | scores of the swell-packet runs: energy, centroid against the great circle, peak, width, heading |
 | `natl_extract.sh`, `extract_zoom.py` | plotting subsets of a grid |
 | `plot_levels.py`, `plot_cells_tris.py`, `plot_mesh.py` | grid figures |
 | `build_ww3.pbs` / `build_ww3_hpc.slurm` | build WW3 and its dependencies (Datarmor / hpc) |

@@ -3656,3 +3656,145 @@ February confirms January:
   against 0.17 m over all the altimeter blocks. The gap between altimeters
   and buoys over all rows is 0.160 m at $p_0$ and 0.139 m calibrated.
 - Near the buoys the calibrated set overshoots by about 0.06 m.
+
+## The global HEALPix grid (from 6 December)
+
+The calibration of the IRI grids is redone on a global multi-resolution
+HEALPix grid. It uses nside 512 (12.7 km) offshore and 1024 (6.4 km) at the
+coasts for the chain, the calibration and the comparison with IRI. A second
+grid goes down to nside 4096 (1.6 km) at the coasts, for forward runs over
+February (Jean-Marc's option A). The grid covers both poles, and the
+propagation scheme is the explicit N scheme of grid v5. The source terms,
+parameters, spectrum (36 frequencies from 0.0339 Hz, 36 directions) and
+time steps (`DTMAX` 2520 s) are those of IRI. The grids are built on
+Datarmor (`configs/glob_hpx1024_datarmor.json`,
+`configs/glob_hpx_datarmor.json`, `scripts/hpx_grid.pbs`).
+
+### Direction frames for the poles (6 December)
+
+The N scheme of WW3 works in longitude and latitude: the velocity
+`(cg cos θ / cos φ, cg sin θ)` and the great-circle turning `-tan φ / R` are
+singular at a pole. Each node therefore carries its spectrum, coordinates
+and directions in one of three spherical frames (`hww3_wave::frames`):
+- the geographic frame below 45° of latitude;
+- beyond 45°, the rotated-pole frame of its hemisphere, with the pole moved
+  to the rotated point (0°, 0°), as the polar meshes of `structgrid` already
+  did.
+
+Every node then lies within 45° of the equator of its frame. `hww3-pre
+frames` writes four things per node:
+- its frame;
+- its geographic position;
+- the angle from the east of its frame to the geographic east;
+- its coordinates in its frame.
+
+`hww3-pre prnc` and `ideal-wind` then turn the forcing vectors into the
+frames.
+
+The triangles whose nodes share a frame are as before. The triangles whose
+nodes lie in different frames, a ring around 45°, are described in the frame
+of each vertex (`geom::Ring`):
+- each vertex takes its part of the update in its own frame;
+- the velocities of the other vertices are those of the direction of its
+  frame;
+- their spectra are read turned into it, by linear interpolation between two
+  direction bins (positive weights, the directional sum kept).
+
+The area of a node, its coastal masks `IOBPD`, the depth and current
+gradients and the CFL count are taken in its frame. Since a ring node reads
+other directions of its neighbours at the same sub-step, every direction of
+a frequency takes the largest `ITER`. The GPU already sweeps that many
+times, so the cost does not change.
+
+The ring has its own kernels:
+- in the CubeCL value and tangent paths: `ring_coef`, `ring_cur_coef`,
+  `ring_tri_x4`, `ring_node_x4`, `ring_iter`, `ring_gradient`;
+- in the CUDA C adjoint: `ring_tri`, `ring_adj_tri`, `ring_adj_node2`.
+
+The node update and the gradient add the ring parts through a ring index
+with `select`, so grids without frames are unchanged.
+
+**Tests.** The test grid is an aquaplanet: depth 4,000 m everywhere, nside
+128, and 196,608 nodes on a closed sphere with both poles. Of these, 138,528
+are geographic and 29,040 lie in each polar frame; the ring has 1,928
+triangles (`configs/aqua128_hpc.json`, `scripts/aquaplanet_bathy.py`). The
+GPU tests are `scripts/hpx_frames_test_hpc.slurm`, jobs 5820243 to 5830417.
+
+| Test | Result |
+|---|---|
+| CPU, one geographic step across the ring | action that leaves through the coast within 0.08 % of the grid without frames, energy of each node within 0.7 % |
+| one GPU geographic step against the CPU reference `cpu::geo_step_frames` | 1.3e-7 relative, RMS 5.7e-8 (single precision) |
+| grid v5 $K=4$, 6 h with sources, against the build before the frames | the 14 hourly H_s and T_m02 files identical to the bit |
+| dot products, one whole propagation (`adj-prop`), aquaplanet | refraction 1.7e-14, frequency shift 0, geographic 0, whole propagation 1.8e-14 |
+| dot products, two whole steps (`adj-step`), aquaplanet, smooth sea state of 1 m, idealised wind, IRI parameters | spectrum 2.8e-12, `BETAMAX` 2.1e-14, `SDSC2` 6.3e-13 |
+| `adj-step`, grid v5 $K=4$ given frames at 45° (168,157 nodes in the north frame, 619 ring triangles) | spectrum 2.6e-12, `BETAMAX` 8.3e-13, `SDSC2` 1.7e-13, `NLPROP` 2.6e-13, `BJGAM` 6.3e-14 |
+| `adj-step`, grid v5 $K=4$ without frames | 4.0e-13, 8.0e-13, 5.1e-13, 1.7e-12, 8.6e-14, as before |
+
+Notes on the table:
+- The `NLPROP` and `BJGAM` rows of the aquaplanet were cut from the log of
+  job 5830417 by a filter of the job.
+- The source parameters of the aquaplanet are those of the IRI namelists
+  built for its nodes (`hww3-src build-params`). `IRIGLOB-7M.params` carries
+  the sediment fields of its own 1,189,867 sea points.
+- `adj-prop` and `adj-step` first built the geometry without the frames, so
+  the ring triangles were described in mixed coordinates. The same wrong
+  geometry sat on both sides of the dot products.
+  - The first passes of `adj-prop` on the aquaplanet and of `adj-step` on
+    grid v5 with frames therefore tested no ring.
+  - On the aquaplanet, `adj-step` gave NaN at fixed nodes near 43°N 178°E,
+    whatever the sea state.
+  - This was fixed in commit `bed4d17`, and the table gives the results
+    after it.
+
+**Swell packets across the pole.** A packet of 0.08 Hz with H_s 3 m, 3° wide
+and spread 3° (`hww3-pre packet`) is propagated without wind or sources for
+132 h, at 6.8 s per model day on one A100:
+- `70N` leaves 70°N 0°E to the north;
+- `eq20` leaves 0°N 0°E aimed at 20°E 0°N (`--toward`), the same geometry as
+  `70N`, whose rays meet at the pole 20° ahead;
+- `eq` leaves 0°N 0°E to the east, with its rays meeting 90° ahead;
+- `70N_s60` is `70N` with the frames split at 60°.
+
+| Run | Energy | Centroid off the great circle | Peak H_s / width at 132 h | Heading at 132 h |
+|---|---|---|---|---|
+| `70N` | 0.9991 to 1.0014 | ≤ 0.29° (0.63 cells) | 2.12 m / 5.49° | 180.0° (south, at 68.5°N 180°E) |
+| `eq20` | 1.0000 | ≤ 0.27° (0.59 cells) | 1.60 m / 6.05° | 90.0° |
+| `eq` | 1.0000 | ≤ 0.006° | 1.77 m / 5.49° | 90.0° |
+| `70N_s60` | 0.9991 to 1.0014 | ≤ 0.29° | 2.12 m / 5.49° | 180.0° |
+
+`70N` crosses the pole after 60 h. Its energy and its track meet the targets
+set before the runs: 0.5 % of energy, and one cell off the great circle.
+
+Moving the split of the frames from 45° to 60° changes H_s by 0.42 % of the
+peak at most, so the frames add no measurable error.
+
+The polar packet spreads less than `eq20` (width ratio 0.90 to 0.96, peak
+ratio up to 1.33). The two routes cross the HEALPix mesh differently, and
+the equatorial route is the more diffusive. The target of a few % on peak
+and width, set against `eq` before the runs, is not met.
+
+### The reflection REF1 on unstructured grids (6 December)
+
+The IRI runs use the shoreline reflection of WW3 (`&REF1`: `REFCOAST` 0.05,
+`REFFREQ` 1, `REFSLOPE` 0, `REFRMAX` 0.5, `REFUNSTSOURCE` 0). With
+`REFUNSTSOURCE < 0.5`, WW3 7.14 takes an unstructured branch of `W3SREF` on
+unstructured grids. It is now ported:
+- `ref1::ug_shoreline` gives the direction of the coast and the type of
+  shoreline from the `IOBPD` of a coastal node, as `SET_UG_IOBP` does.
+- `ref1::sref_ug` is that branch of `W3SREF`, followed by what `W3SRCE` does
+  with it. The directions towards the coast keep their values, and the
+  others take the reflection of the energy going towards the coast.
+- `hww3_wave::ref1_ug` holds the GPU kernels of the value and of the
+  tangent. `hww3-prop run --ref1-ug` runs them after the source terms at the
+  coastal nodes, with the `&REF1` of the namelists of `--ice-ref`; it is off
+  by default.
+
+The adjoint runs without it.
+
+Checks:
+- On the CPU, a straight coast sends back 5 % of the incoming energy around
+  the specular direction.
+- On the GPU against the CPU (`check-ref1`, job 5820243), at the 35,026
+  coastal nodes of grid v5 $K=4$ with the `&REF1` of IRI, the largest
+  difference is 1.8e-10 of the largest value in single precision and 1.4e-10
+  in double. The other nodes do not change.
