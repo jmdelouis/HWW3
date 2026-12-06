@@ -22,6 +22,7 @@
 #             namelists built for the grid; SKIP_ADJPROP=1 skips adj-prop);
 #   adjfix    adj-step from the packet over an isotropic background (no zero
 #             spectrum), and adj-step on grid v5 K=4 (regression);
+#   adjdiag   variants of adj-step that locate a NaN (see the mode);
 #   aimed     the equatorial packet aimed at (20E, 0N), whose rays meet 20 deg
 #             ahead as those of the polar packet at the pole, 132 h;
 #   ref1      the shoreline reflection of unstructured grids (--ref1-ug) on the
@@ -93,6 +94,23 @@ case $M in
     $B/hww3-pre packet $G --out $G/packet_bg.ww3 --lon 0 --lat 70 --dir 90 --freq 0.08 --hs 3 --width 3 --spread 3 --background 0.5 || exit 1
     $B/hww3-prop adj-step $G --restart $G/packet_bg.ww3 --start 20190101000000 --wind $G/wind.ww3       --sources $G/iri.params --steps 2 --k1 1
     $B/hww3-prop adj-step $S/grids/natl_v5k4 --restart $S/m1/v5k4/restart001.ww3 --wind $S/m2/forcing/wind.ww3       --sources $S/m2/harness/src_8jan_full.bin.params --steps 2 --k1 1 ;;
+  adjdiag)
+    # where the NaN of adj-step on the aquaplanet comes from:
+    #  A adj-step from the packet over a background with no zero bin, IRI parameters, idealised wind
+    #  B the same without wind nor source terms (the propagation of two whole steps)
+    #  C a value run of 6 h with the IRI parameters and the idealised wind (NaN in H_s?)
+    #  D adj-step on grid v5 K=4 with the source parameters of the IRI namelists built for it
+    [ -f $G/wind.ww3 ] || $B/hww3-pre ideal-wind $G --out $G/wind.ww3 --start 20190101000000 --hours 6 || exit 1
+    [ -f $G/iri.params ] || $B/hww3-src build-params $G $S/struct/iri/work/namelists_IRIGLOB-7M.nml $G/iri.params || exit 1
+    $B/hww3-pre packet $G --out $G/packet_bg2.ww3 --lon 0 --lat 70 --dir 90 --freq 0.08 --hs 3 --width 3 --spread 3 --background 0.5 || exit 1
+    echo "== A"; $B/hww3-prop adj-step $G --restart $G/packet_bg2.ww3 --start 20190101000000 --wind $G/wind.ww3 --sources $G/iri.params --steps 2 --k1 1 | grep -E "^[A-Z]|^spectrum|direction"
+    echo "== B"; $B/hww3-prop adj-step $G --restart $G/packet_bg2.ww3 --start 20190101000000 --steps 2 --k1 1 | grep -E "^[A-Z]|^spectrum|direction"
+    echo "== C"; O=$X/diag_value; rm -rf ${O:?}; mkdir -p $O
+    $B/hww3-prop run $G --restart $G/packet_bg2.ww3 --start 20190101000000 --wind $G/wind.ww3 --sources $G/iri.params --hours 6 --out $O | tail -2
+    $S/pyenv/bin/python -c "import numpy as np, glob; fs = sorted(glob.glob('$O/hs_*.f32')); [print(f.split('/')[-1], 'nan', int(np.isnan(np.fromfile(f, '<f4')).sum()), 'max', float(np.nanmax(np.fromfile(f, '<f4')))) for f in fs]"
+    echo "== D"; P5=$X/grids/natl_v5k4_iri.params
+    [ -f $P5 ] || $B/hww3-src build-params $S/grids/natl_v5k4 $S/struct/iri/work/namelists_IRIGLOB-7M.nml $P5 || exit 1
+    $B/hww3-prop adj-step $S/grids/natl_v5k4 --restart $S/m1/v5k4/restart001.ww3 --wind $S/m2/forcing/wind.ww3 --sources $P5 --steps 2 --k1 1 | grep -E "^[A-Z]|^spectrum|direction" ;;
   aimed)
     # the equatorial packet aimed at (20E, 0N): its rays meet there 20 deg
     # after the start, as those of the polar packet meet at the pole

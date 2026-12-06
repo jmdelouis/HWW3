@@ -86,7 +86,8 @@
 //!     along its great circle instead of the direction --dir (rays that
 //!     meet there, as rays going north meet at the pole). With --background,
 //!     every node also holds an isotropic sea state of H_s = HS (a Gaussian
-//!     in frequency around 0.1 Hz, 0.02 Hz wide), so that no spectrum is zero.
+//!     in frequency around 0.1 Hz, 0.02 Hz wide, over a floor of 1e-6 of its
+//!     peak), so that no bin of any spectrum is zero.
 //! ```
 
 use anyhow::{bail, Context, Result};
@@ -786,7 +787,8 @@ fn packet(a: &Args) -> Result<()> {
             let wf: Vec<f64> = (0..nk)
                 .map(|k| {
                     let f = g.spec.freq1 * g.spec.xfr.powi(k as i32);
-                    (-0.5 * ((f - 0.1) / 0.02).powi(2)).exp() * sp.dden[k] as f64
+                    // a floor of 1e-6 of the peak: no bin is zero
+                    ((-0.5 * ((f - 0.1) / 0.02).powi(2)).exp() + 1e-6) * sp.dden[k] as f64
                 })
                 .collect();
             let swf: f64 = wf.iter().sum();
@@ -835,7 +837,7 @@ fn packet(a: &Args) -> Result<()> {
     rs.gname = "packet".into();
     rs.write(&out)?;
     println!(
-        "{}: packet of H_s {hs} m at ({lon0}, {lat0}), width {width} deg, band {} ({:.4} Hz), direction {dir0} deg, spread {spread} deg, {} nodes, time {}",
+        "{}: packet of H_s {hs} m at ({lon0}, {lat0}), width {width} deg, band {} ({:.4} Hz), direction {dir0} deg, spread {spread} deg, {} nodes, background H_s {background} m, toward {toward:?}, time {}",
         out.display(),
         k0,
         g.spec.freq1 * g.spec.xfr.powi(k0 as i32),
