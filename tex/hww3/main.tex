@@ -3101,6 +3101,23 @@ the rows left out fall too. The altimeter bias goes from $+0.14$ to
 $+0.19$\,m down to $+0.07$ to $+0.12$\,m, while the buoys, which agreed
 with the model, go slightly negative: the two data sets disagree by
 about \SI{0.15}{m}, as on grid v5.
+\item The adjoint of the window of 1 January checks the gradient of that
+cost (commit \texttt{b7ce900}; 10\,375\,s on one A100, with 258\,GB of
+checkpoints on disk). Along BJGAM, whose derivatives stay small, it
+agrees with the tangent to $1.2\times10^{-12}$. Along BETAMAX, SDSC2 and
+NLPROP it gives 0.0945 times the tangent's value, the same factor for
+all three. Both gradients are made almost entirely by the growing
+derivatives (one altimeter block makes 78\,\% of the derivative along
+BETAMAX), which form a single mode that each parameter excites with its
+own amplitude. The tangent run and the adjoint's forward passes follow
+two code paths whose $H_s$ differ only by round-off, $10^{-11}$ to
+$10^{-8}$\,m. At the nodes of growth the model amplifies that difference
+about ten million times within a few hours and then saturates at
+\SI{2}{cm}, while the linearisation keeps growing. These derivatives
+therefore describe one branch of a non-smooth trajectory, not the
+model's response to a step of 0.1 in $\ln p$, which is the reason to
+leave them out of the step. BJGAM is held at 1.00565 for the second
+iteration.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
