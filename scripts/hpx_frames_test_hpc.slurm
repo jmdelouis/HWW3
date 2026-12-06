@@ -40,6 +40,9 @@ export CUDA_PATH=$(dirname $(dirname $(which nvcc)))
 export RAYON_NUM_THREADS=$SLURM_CPUS_PER_TASK
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 cd $X || exit 1
+# the packet restarts at 2019-01-01 00h (cheap, rewritten every time)
+$B/hww3-pre packet $G --out $G/packet_70N.ww3 --lon 0 --lat 70 --dir 90 --freq 0.08 --hs 3 --width 3 --spread 3 || exit 1
+$B/hww3-pre packet $G --out $G/packet_eq.ww3 --lon 0 --lat 0 --dir 0 --freq 0.08 --hs 3 --width 3 --spread 3 || exit 1
 for M in $MODE; do
 case $M in
   checkgeo)
@@ -47,15 +50,14 @@ case $M in
       $B/hww3-prop check-geo $G --restart $G/packet_70N.ww3 --start 20190101000000 --ik 9 $p || exit 1
     done ;;
   packet)
-    [ -f $G/packet_eq.ww3 ] || $B/hww3-pre packet $G --out $G/packet_eq.ww3 --lon 0 --lat 0 --dir 0 --freq 0.08 --hs 3 --width 3 --spread 3
     G60=$X/grids/aqua128_s60
     if [ ! -f $G60/raw/frame.u8 ]; then
       rm -rf ${G60:?}; mkdir -p $G60/raw; cp $G/ww3_grid.nml $G60/
       for f in depth.f64 tri.u32 obc.u32 lon_geo.f64 lat_geo.f64; do [ -f $G/raw/$f ] && cp $G/raw/$f $G60/raw/; done
       mv $G60/raw/lon_geo.f64 $G60/raw/lon.f64; mv $G60/raw/lat_geo.f64 $G60/raw/lat.f64
       $B/hww3-pre frames $G60 --split 60 || exit 1
-      $B/hww3-pre packet $G60 --out $G60/packet_70N.ww3 --lon 0 --lat 70 --dir 90 --freq 0.08 --hs 3 --width 3 --spread 3
     fi
+    $B/hww3-pre packet $G60 --out $G60/packet_70N.ww3 --lon 0 --lat 70 --dir 90 --freq 0.08 --hs 3 --width 3 --spread 3 || exit 1
     for r in "70N $G" "eq $G" "70N_s60 $G60"; do
       set -- $r; name=$1; grid=$2; rst=$grid/packet_${name%_s60}.ww3
       O=$X/packet_$name; rm -rf ${O:?}; mkdir -p $O

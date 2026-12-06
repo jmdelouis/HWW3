@@ -73,8 +73,8 @@
 //!     prnc and ideal-wind then interpolate at the geographic positions and
 //!     turn vectors into the frame of each node.
 //! hww3-pre packet <grid dir> --out RST.ww3 [--lon 0] [--lat 70] [--dir 90]
-//!     [--freq 0.08] [--hs 3] [--width 3] [--spread 3]
-//!     A cold restart holding a swell packet, for propagation tests: in the
+//!     [--freq 0.08] [--hs 3] [--width 3] [--spread 3] [--time 20190101000000]
+//!     A restart at --time holding a swell packet, for propagation tests: in the
 //!     frequency band nearest --freq, H_s = hs exp(-d² / 2 width²) with d the
 //!     great-circle distance (degrees) from (lon, lat), and the directional
 //!     distribution exp(-(θ - dir)² / 2 spread²) around the geographic
@@ -785,14 +785,20 @@ fn packet(a: &Args) -> Result<()> {
             rs.va[i * nspec + k0 * nth + k] = (e * w[k] / sw * cg[k0 + 1] as f64 / sp.dden[k0] as f64) as f32;
         }
     }
+    // a FULL restart at --time, the level and ice times left unread (-1),
+    // as after a COLD restart
+    rs.time = Time::parse(a.opts.get("--time").map_or("20190101000000", |s| s.as_str()))?;
+    rs.tlev = Time(-1, 0);
+    rs.tice = Time(-1, 0);
     rs.gname = "packet".into();
     rs.write(&out)?;
     println!(
-        "{}: packet of H_s {hs} m at ({lon0}, {lat0}), width {width} deg, band {} ({:.4} Hz), direction {dir0} deg, spread {spread} deg, {} nodes",
+        "{}: packet of H_s {hs} m at ({lon0}, {lat0}), width {width} deg, band {} ({:.4} Hz), direction {dir0} deg, spread {spread} deg, {} nodes, time {}",
         out.display(),
         k0,
         g.spec.freq1 * g.spec.xfr.powi(k0 as i32),
-        n_in
+        n_in,
+        rs.time
     );
     Ok(())
 }
