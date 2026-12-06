@@ -3507,3 +3507,38 @@ against +1.7e5).
 is set by the rows just below the screen rather than by the formal error
 (standard deviation of ln p 0.0046). Its value runs (`TAG=it2`) decide
 it.
+
+### The test of the second step (6 December)
+
+The value runs of the four windows at the second step (`BETAMAX` 1.22130,
+`NLPROP` ×0.92336, `SDSC2` ×0.86818, `BJGAM` 1.00565; jobs 5789198,
+5789631, 5789758, 5790208), scored with the operators of $p_0$. The kept
+rows are those of the screen of iteration 1.
+
+| window | J over all rows, it1 → step | J over the kept rows | altimeter bias | buoy H_s bias | T_m02 bias |
+|---|---|---|---|---|---|
+| 1 January | 60,397.6 → 59,242.4 (−1.9 %) | 60,191.8 → 59,041.0 (−1.9 %) | +0.071 → +0.040 m | −0.128 → −0.167 m | −0.947 → −0.941 s |
+| 9 January | 69,691.3 → 67,681.7 (−2.9 %) | 64,873.7 → 63,161.1 (−2.6 %) | +0.108 → +0.076 m | −0.065 → −0.093 m | −0.804 → −0.789 s |
+| 17 January | 67,827.9 → 66,584.1 (−1.8 %) | 66,936.6 → 65,668.5 (−1.9 %) | +0.092 → +0.064 m | −0.065 → −0.092 m | −0.791 → −0.770 s |
+| 25 January | 67,309.5 → 62,877.5 (−6.6 %) | 66,618.6 → 62,335.5 (−6.4 %) | +0.119 → +0.088 m | +0.018 → −0.006 m | −0.796 → −0.773 s |
+| all | 265,226.4 → 256,385.6 (−3.3 %) | 258,620.8 → 250,206.2 (−3.3 %) | | | |
+
+The step passes: the cost over the kept rows falls by 3.3 %, against
+3.1 % predicted (250,711.1, a realised drop of 106 % of the predicted
+one), and the cost over all rows by 3.3 %. Since $p_0$ the cost over all
+rows has fallen by 17.1 % (309,368.3 to 256,385.6).
+
+Over the kept rows the altimeter term falls by 4.7 % (194,925.0 to
+185,731.5) and the T_m02 term by 1.8 % (26,594.9 to 26,113.2), while the
+buoy H_s term rises by 3.4 % (37,100.9 to 38,361.4). Each step moved
+H_s down by about the same amount against altimeters and buoys (0.05 to
+0.08 m at the first, 0.03 m at the second). The gap between the two kinds
+of observation therefore stays as it was at $p_0$, about 0.15 m: the
+model is now 0.04 to 0.09 m above the altimeters and 0.01 to 0.17 m below
+the buoys.
+
+The altimeter blocks are mostly in the open ocean, while the buoys are
+mostly on the shelves of North America and Europe. The gap may be a
+difference between these regions, or an offset between the two kinds of
+observation. The steps do not tell the two apart; altimeter blocks near
+the buoys would.
