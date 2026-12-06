@@ -3154,7 +3154,9 @@ impl<F: Real> Model<F> {
     pub fn step(&mut self) -> Result<()> {
         let (ntloc, itloch, facth, fack) = self.prepare()?;
         self.propagate(ntloc, itloch, facth, fack);
+        self.nonfinite_report("propagate");
         self.sources();
+        self.nonfinite_report("srce");
         Ok(())
     }
 
@@ -3230,7 +3232,9 @@ impl<F: Real> Model<F> {
             _ => {}
         }
         let (np, nk, nth) = (self.np, self.nk, self.nth);
-        let count = |v: &[f64]| -> (usize, Vec<(usize, usize)>) {
+        // ring nodes of a grid with direction frames
+        let ridx: Vec<u32> = if self.rg.is_some() { self.download_u32(&self.d_ridx) } else { vec![] };
+        let count = |v: &[f64]| -> (usize, usize, Vec<(usize, usize)>) {
             let mut bad = vec![usize::MAX; np];
             for ik in 0..nk {
                 for i in 0..np {
@@ -3240,14 +3244,18 @@ impl<F: Real> Model<F> {
                 }
             }
             let first: Vec<(usize, usize)> = bad.iter().enumerate().filter(|(_, &k)| k != usize::MAX).map(|(i, &k)| (i, k)).take(8).collect();
-            (bad.iter().filter(|&&k| k != usize::MAX).count(), first)
+            let ring = (0..np).filter(|&i| bad[i] != usize::MAX && ridx.get(i).is_some_and(|&j| j != u32::MAX)).count();
+            (bad.iter().filter(|&&k| k != usize::MAX).count(), ring, first)
         };
-        let (nv, fv) = count(&self.download_f64(&self.d_va));
-        let (nd, fd) = match self.tl.as_ref() {
+        let (nv, rv, fv) = count(&self.download_f64(&self.d_va));
+        let (nd, rd, fd) = match self.tl.as_ref() {
             Some(tl) => count(&self.download_f64(&tl.d_vad)),
-            None => (0, vec![]),
+            None => (0, 0, vec![]),
         };
-        eprintln!("nonfinite {} {phase}: spectrum {nv} nodes {fv:?}, tangent {nd} nodes (node, frequency) {fd:?}", self.time);
+        eprintln!(
+            "nonfinite {} {phase}: spectrum {nv} nodes ({rv} ring nodes) {fv:?}, tangent {nd} nodes ({rd} ring nodes) (node, frequency) {fd:?}",
+            self.time
+        );
     }
 
     /// One-step check of the tangent of `W3SRCE` at the nodes `nodes`, on the

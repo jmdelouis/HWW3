@@ -23,6 +23,8 @@
 #   adjfix    adj-step from the packet over an isotropic background (no zero
 #             spectrum), and adj-step on grid v5 K=4 (regression);
 #   adjdiag   variants of adj-step that locate a NaN (see the mode);
+#   adjdiag2  adj-step of grid v5 K=4 given frames at 45 deg, and one step of
+#             the aquaplanet;
 #   aimed     the equatorial packet aimed at (20E, 0N), whose rays meet 20 deg
 #             ahead as those of the polar packet at the pole, 132 h;
 #   ref1      the shoreline reflection of unstructured grids (--ref1-ug) on the
@@ -111,6 +113,24 @@ case $M in
     echo "== D"; P5=$X/grids/natl_v5k4_iri.params
     [ -f $P5 ] || $B/hww3-src build-params $S/grids/natl_v5k4 $S/struct/iri/work/namelists_IRIGLOB-7M.nml $P5 || exit 1
     $B/hww3-prop adj-step $S/grids/natl_v5k4 --restart $S/m1/v5k4/restart001.ww3 --wind $S/m2/forcing/wind.ww3 --sources $P5 --steps 2 --k1 1 | grep -E "^[A-Z]|^spectrum|direction" ;;
+  adjdiag2)
+    # the passing adj-step of grid v5 K=4 (restart of M1, its wind and
+    # harness parameters) on the same grid given direction frames split at
+    # 45 deg (ring across the North Atlantic): only the frames differ; then
+    # adj-step of one step on the aquaplanet
+    V=$S/grids/natl_v5k4; VF=$X/grids/natl_v5k4_f45
+    if [ ! -f $VF/raw/frame.u8 ]; then
+      rm -rf ${VF:?}; mkdir -p $VF/raw; cp $V/ww3_grid.nml $VF/
+      for f in lon.f64 lat.f64 depth.f64 tri.u32 obc.u32; do cp $V/raw/$f $VF/raw/; done
+      $B/hww3-pre frames $VF --split 45 || exit 1
+    fi
+    echo "== v5 with frames"
+    $B/hww3-prop adj-step $VF --restart $S/m1/v5k4/restart001.ww3 --wind $S/m2/forcing/wind.ww3       --sources $S/m2/harness/src_8jan_full.bin.params --steps 2 --k1 1 | grep -E "^[A-Z]|^spectrum|direction"
+    echo "== aquaplanet, one step"
+    $B/hww3-prop adj-step $G --restart $G/packet_bg2.ww3 --start 20190101000000 --wind $G/wind.ww3 --sources $G/iri.params --steps 1 --k1 1 | grep -E "^[A-Z]|^spectrum|direction"
+    echo "== aquaplanet, tangent run of 1 h along BETAMAX with the counts of non-finite values after each part"
+    O=$X/diag_tl; rm -rf ${O:?}; mkdir -p $O
+    HWW3_NANCOUNT=1 $B/hww3-prop run $G --restart $G/packet_bg2.ww3 --start 20190101000000 --wind $G/wind.ww3 --sources $G/iri.params       --hours 1 --tangent BETAMAX --f64 --out $O 2>&1 | grep -E "nonfinite|^Error" | head -20 ;;
   aimed)
     # the equatorial packet aimed at (20E, 0N): its rays meet there 20 deg
     # after the start, as those of the polar packet meet at the pole
