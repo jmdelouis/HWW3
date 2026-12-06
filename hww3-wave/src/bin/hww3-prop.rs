@@ -43,7 +43,18 @@
 //!     calm starts from calm conditions (zero spectra, WW3's start without
 //!     a restart file) at --start; --restart-out writes the state at the
 //!     end as a FULL WW3 restart, from which a run continues with
-//!     --itstep0 set to the ITSTEP it prints. --par-red computes the sums
+//!     --itstep0 set to the ITSTEP it prints; with the ice step of IS2 it
+//!     also writes the floe diameters (not in WW3's restarts) beside it,
+//!     RST with the extension .icef.f64, which --icef-in FILE reads at the
+//!     start of the next part, as multi does. --out-from T writes no hourly
+//!     outputs before T and --out-every H only every H hours (from 00h;
+//!     default every hour). On an unstructured grid, the global steps are
+//!     those of the TIMESTEPS of its ww3_grid.nml (W3WAVE with DTMAX, as on
+//!     the structured grids, when DTMAX is not 600 s). --state-out DIR
+//!     writes the state of an f64 run after its last step in double
+//!     precision (spectra, tangent, forcing positions; at a whole hour),
+//!     and --state-in DIR continues it bit for bit in another job, without
+//!     --restart (feature cuda-c). --par-red computes the sums
 //!     of W3SIN4 over the directions and of W3SPR4 over the frequencies,
 //!     and the minimum of the dynamic step, by reductions over the warps in
 //!     the value source kernel: another order of the additions, so results
@@ -463,6 +474,13 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
     if let Some((d, _)) = &sin {
         read_state_into(&mut m, d, &inp)?;
     }
+    // the floe diameters of IS2 written beside the restart of an earlier part
+    if let Some(p) = a.opts.get("--icef-in") {
+        let b = std::fs::read(p).with_context(|| format!("read {p}"))?;
+        let v: Vec<f64> = b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect();
+        m.set_icef(&v).with_context(|| p.to_string())?;
+        println!("ICEF from {p}");
+    }
     m.profile = a.flags.contains("--profile");
     m.sync();
     let setup = t0.elapsed().as_secs_f64();
@@ -486,8 +504,13 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
     anyhow::ensure!(stop > start, "stop {stop} is not after the start {start}");
     println!("start {start}, stop {stop}, {} nodes, {} boundary points, setup {setup:.1} s", m.np, m.nbnd);
     let tag = |t: Time| format!("{:08}{:02}", t.0, t.1 / 10000);
+    // --out-from T: no outputs before T; --out-every H: every H hours (from 00h)
+    let out_from = a.opts.get("--out-from").map(|s| Time::parse(s)).transpose()?;
+    let out_every: i64 = a.opts.get("--out-every").map(|s| s.parse()).transpose()?.unwrap_or(1);
+    anyhow::ensure!(out_every >= 1, "--out-every wants a number of hours, at least 1");
+    let out_due = |t: Time| t.secs() % (3600 * out_every) == 0 && out_from.map_or(true, |f| t >= f);
     let mut energy = vec![];
-    if start.secs() % 3600 == 0 {
+    if start.secs() % 3600 == 0 && out_due(start) {
         // the outputs are hourly: a start between two hours (a restart
         // written after the first step) has none
         write_hourly(&mut m, &out, &tag(start), out64)?;
@@ -633,10 +656,16 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
             let s: u32 = (0..m.nk).map(|ik| m.max_iter(ik)).sum();
             iters.push(json!({"time": m.time.to_string(), "sweeps_per_step": s}));
         }
-        if m.time.secs() % 3600 == 0 {
+        if m.time.secs() % 3600 == 0 && (out_due(m.time) || m.time.secs() % 21600 == 0) {
             let tg = tag(m.time);
-            let (hs, tan) = write_hourly(&mut m, &out, &tg, out64)?;
-            if a.flags.contains("--wind-out") {
+            let (hs, tan) = if out_due(m.time) {
+                write_hourly(&mut m, &out, &tg, out64)?
+            } else {
+                // not an output hour: H_s for the report of every 6 h only
+                let (h, _) = m.outputs_f64();
+                (h.iter().map(|&x| x as f32).collect(), m.tangent_outputs_f64())
+            };
+            if out_due(m.time) && a.flags.contains("--wind-out") {
                 // the wind WW3 writes (UA cos UD, UA sin UD): the wind of the
                 // step before the current is removed
                 let (u, d) = (m.download(&m.d_u10), m.download(&m.d_u10d));
@@ -691,6 +720,11 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
         let t = Instant::now();
         m.restart_state().write(Path::new(p))?;
         println!("restart {p} at {}, ITSTEP {} (continue with --itstep0 {}), {:.1} s", m.time, m.itstep, m.itstep, t.elapsed().as_secs_f64());
+        if let Some(v) = m.icef_state() {
+            let q = Path::new(p).with_extension("icef.f64");
+            write_f64(&q, &v)?;
+            println!("ICEF {} (read with --icef-in)", q.display());
+        }
     }
     if let Some(d) = a.opts.get("--state-out") {
         write_state_from(&m, Path::new(d))?;
