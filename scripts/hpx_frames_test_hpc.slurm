@@ -19,6 +19,8 @@
 #   adjoint   dot-product tests of the CUDA C adjoint with the ring triangles
 #             (adj-prop: one whole propagation; adj-step: two whole steps
 #             with an idealised wind and the parameters of IRIGLOB-7M);
+#   ref1      the shoreline reflection of unstructured grids (--ref1-ug) on the
+#             GPU against ref1::sref_ug, on grid v5 K=4, f32 and f64;
 #   regress   6 h of grid v5 K=4 with sources from the restart of M1, with
 #             this build and with the build of the branch before the frames
 #             ($BASE): the hourly H_s must be identical to the bit.
@@ -70,6 +72,12 @@ case $M in
     $B/hww3-prop adj-prop $G --restart $G/packet_70N.ww3 --start 20190101000000 || exit 1
     $B/hww3-prop adj-step $G --restart $G/packet_70N.ww3 --start 20190101000000 --wind $G/wind.ww3 \
       --sources $S/struct/agent_uq/runs/irilong/IRIGLOB-7M.params --steps 2 --k1 1 || exit 1 ;;
+  ref1)
+    # the shoreline reflection of unstructured grids on the GPU against the
+    # CPU transcription, on grid v5 K=4 (its coasts) with &REF1 of IRIGLOB-7M
+    for p in "" --f64; do
+      $B/hww3-prop check-ref1 $S/grids/natl_v5k4 --restart $S/m1/v5k4/restart001.ww3 --ice-ref $S/struct/iri/work/namelists_IRIGLOB-7M.nml $p || exit 1
+    done ;;
   regress)
     V=$S/grids/natl_v5k4
     W="--wind $S/m2/forcing/wind.ww3 --sources $S/m2/harness/src_8jan_full.bin.params"

@@ -1567,6 +1567,7 @@ impl<F: Real> Model<F> {
             ir.launch(&self.client, &self.d_va, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, self.np, self.nk, self.nth, self.cfg.dtg)
                 .expect("ice and reflection step");
         }
+        self.ref1_ug_step();
         self.tick(if self.profile { 6 } else { 5 }, &mut t);
     }
 

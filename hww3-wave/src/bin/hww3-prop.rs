@@ -11,12 +11,14 @@
 //! hww3-prop run <grid dir> --restart FILE|calm [--current FILE] [--level FILE] [--ice-ref NAMELISTS]
 //!     [--ice FILE] [--nest FILE] [--wind FILE --sources PARAMS] [--start YYYYMMDDHHMMSS]
 //!     --hours H|--stop YYYYMMDDHHMMSS --out DIR [--restart-out FILE] [--f64] [--block B] [--units U]
-//!     [--itstep0 N] [--no-cx] [--no-cth] [--no-ck] [--host-level] [--no-bccfl] [--profile]
+//!     [--itstep0 N] [--no-cx] [--no-cth] [--no-ck] [--host-level] [--no-bccfl] [--profile] [--ref1-ug]
 //!     Hourly H_s and T_m02 (little-endian f32, one value per node,
 //!     UNDEF = -999.9 where MAPSTA <= 0) in DIR/hs_YYYYMMDDHH.f32 and
 //!     DIR/t02_YYYYMMDDHH.f32, and DIR/summary.json. The sub-cycling counts
 //!     every wet node as WW3 with UGBCCFL = T (its default); --no-bccfl
-//!     counts the interior nodes only. With --sources (the parameter file
+//!     counts the interior nodes only. --ref1-ug adds the shoreline
+//!     reflection REF1 of unstructured grids (&REF1 of the namelists of
+//!     --ice-ref) at the coastal nodes after the source terms. With --sources (the parameter file
 //!     of the source-term harness, from the mod_def.ww3 of the run) and
 //!     --wind, the source terms of the simplified ST4 run after the
 //!     propagation (milestone M2a); --wind-out also writes the hourly wind
@@ -377,6 +379,13 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
     cfg.flck = !a.flags.contains("--no-ck");
     cfg.host_level = a.flags.contains("--host-level");
     cfg.bccfl = !a.flags.contains("--no-bccfl");
+    // the shoreline reflection of an unstructured grid, from the &REF1 of
+    // the namelists of --ice-ref
+    if a.flags.contains("--ref1-ug") {
+        let n = a.opts.get("--ice-ref").context("--ref1-ug takes &REF1 from the namelists of --ice-ref")?;
+        let nml = hww3_wave::ww3grid::Namelists::read(Path::new(n))?;
+        cfg.ref1_ug = Some(hww3_wave::ref1::Ref1Params::from_namelists(&nml, &grid.spec)?);
+    }
     // UQ scheme: the global steps of ww3_multi (--steps multi) or ww3_shel
     cfg.steps_multi = match a.opts.get("--steps").map(String::as_str) {
         None | Some("shel") => false,
@@ -1809,6 +1818,39 @@ fn main() -> Result<()> {
                     m.time, ik, m.max_iter(ik), rel, rms, bad, t.elapsed().as_secs_f64()
                 );
             }
+            Ok(())
+        }
+        "check-ref1" => {
+            // the shoreline reflection of an unstructured grid (--ref1-ug,
+            // &REF1 of --ice-ref) on the GPU against ref1::sref_ug
+            let geo = geometry(&a.grid, &grid)?;
+            let device = Device::cuda(0);
+            let client = hww3_wave::burn_ext::client(&device)?;
+            let n = a.opts.get("--ice-ref").context("check-ref1 needs --ice-ref NAMELISTS")?;
+            let inp = Inputs {
+                restart: PathBuf::from(&a.opts["--restart"]),
+                current: None,
+                level: None,
+                ice: None,
+                nest: None,
+                wind: None,
+                sources: None,
+                start: a.opts.get("--start").map(|s| Time::parse(s)).transpose()?,
+                ice_ref: None,
+            };
+            let mut cfg = Config::default();
+            let nml = hww3_wave::ww3grid::Namelists::read(Path::new(n))?;
+            cfg.ref1_ug = Some(hww3_wave::ref1::Ref1Params::from_namelists(&nml, &grid.spec)?);
+            let (nc, rel, other) = if a.flags.contains("--f64") {
+                let mut m = Model::<f64>::new(client, &grid, &geo, &inp, cfg)?;
+                m.prepare()?;
+                m.check_ref1_ug()?
+            } else {
+                let mut m = Model::<f32>::new(client, &grid, &geo, &inp, cfg)?;
+                m.prepare()?;
+                m.check_ref1_ug()?
+            };
+            println!("check-ref1: {nc} coastal nodes, max |gpu - cpu| / max |cpu| {rel:.3e}, largest change elsewhere {other:.3e}");
             Ok(())
         }
         "adj-geo" => {

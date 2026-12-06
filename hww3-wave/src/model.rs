@@ -202,6 +202,11 @@ pub struct Config {
     /// (the HWW3 runs). [`Model::new_uq`] sets it from the namelists of the
     /// grid directory, the IRI build having the switch.
     pub wcor: Option<(f32, f32)>,
+    /// The shoreline reflection `REF1` of unstructured grids
+    /// ([`crate::ref1::sref_ug`], kernels of [`crate::ref1_ug`]) with these
+    /// parameters (`&REF1` of the namelists, option `--ref1-ug`), at the
+    /// coastal nodes after the source terms; `None`: off (the default).
+    pub ref1_ug: Option<crate::ref1::Ref1Params>,
 }
 
 impl Default for Config {
@@ -235,6 +240,7 @@ impl Default for Config {
             dia_unit_dn: false,
             srce_cuda: false,
             wcor: None,
+            ref1_ug: None,
         }
     }
 }
@@ -312,6 +318,20 @@ pub struct Timers {
 
 /// Lower bounds of the wind classes of [`Timers::substep_nodes`] (m/s).
 pub const SUBSTEP_U10: [f64; 5] = [0.0, 5.0, 10.0, 15.0, 21.0];
+
+/// Device arrays of the shoreline reflection of an unstructured grid
+/// ([`crate::ref1_ug`]): the coastal nodes, their `REFLD(1:2)`, the words of
+/// their `IOBPD`, the means of [`crate::ref1_ug::ref1_ug_mean`] and the
+/// scalars.
+struct Ref1UgDev {
+    nc: usize,
+    d_cnode: Handle,
+    d_crd: Handle,
+    d_cmlo: Handle,
+    d_cmhi: Handle,
+    d_em: Handle,
+    d_p: Handle,
+}
 
 /// Device arrays of the ring triangles of a grid with direction frames
 /// ([`crate::frames`], [`crate::geom::Ring`]) and their buffers.
@@ -522,6 +542,8 @@ pub struct Model<F: Real> {
     d_slot: Handle,
     /// Ring triangles of a grid with direction frames.
     rg: Option<RingDev>,
+    /// Shoreline reflection of an unstructured grid (`Config::ref1_ug`).
+    rug: Option<Ref1UgDev>,
     /// Ring index of each node (`u32::MAX` outside the ring, all without frames).
     d_ridx: Handle,
     /// Ring parts of the node update ([`prop::ring_node_x4`]) of the values
@@ -800,6 +822,39 @@ impl<F: Real> Model<F> {
                 d_dutr: upf(&vec![0.0; 3 * nr * nth]),
             }
         });
+        // the coastal nodes of the shoreline reflection (REF1 of unstructured
+        // grids): IOBP = 0 and wet, REFLD from their IOBPD (SET_UG_IOBP)
+        let rug = match cfg.ref1_ug.as_ref() {
+            Some(rp) if rp.refpars[0] > 0.0 && ne > 0 => {
+                let coast: Vec<usize> = (0..np).filter(|&i| geo.iobp[i] == 0 && geo.iobdp[i] == 1).collect();
+                let mut crd = Vec::with_capacity(2 * coast.len());
+                for &i in &coast {
+                    let r = crate::ref1::ug_shoreline(rp, geo.iobpd[i]);
+                    crd.push(r[0] as u32);
+                    crd.push(r[1] as u32);
+                }
+                let nrs = rp.refpars[7].round() as i32;
+                let fac3 = 2.0 / rp.ecos.iter().map(|c| c.abs().powi(nrs)).sum::<f64>();
+                let p = [rp.refpars[0], 0.0, rp.refpars[5], rp.refpars[7].round(), rp.refpars[8], rp.refpars[9], fac3];
+                let p = {
+                    let mut q = [0.0f64; crate::ref1_ug::NP];
+                    q.copy_from_slice(&p);
+                    q[crate::ref1_ug::P_SLOPE] = rp.refpars[6];
+                    q
+                };
+                let nc = coast.len();
+                Some(Ref1UgDev {
+                    nc,
+                    d_cnode: upu(&coast.iter().map(|&i| i as u32).collect::<Vec<u32>>()),
+                    d_crd: upu(&crd),
+                    d_cmlo: upu(&coast.iter().map(|&i| geo.iobpd[i] as u32).collect::<Vec<u32>>()),
+                    d_cmhi: upu(&coast.iter().map(|&i| (geo.iobpd[i] >> 32) as u32).collect::<Vec<u32>>()),
+                    d_em: upf(&vec![0.0; 4 * nc.max(1)]),
+                    d_p: upd(&p),
+                })
+            }
+            _ => None,
+        };
         let ridx: Vec<u32> = geo.ring.as_ref().map_or(vec![u32::MAX; np], |r| r.idx.clone());
         let nrn1 = geo.ring.as_ref().map_or(1, |r| r.nodes.len().max(1));
         let pstride = cfg.lanes + rg.as_ref().map_or(0, |r| r.rlanes);
@@ -1007,6 +1062,7 @@ impl<F: Real> Model<F> {
             d_start: upu(&geo.start_main),
             d_slot: if ne > 0 { upu(&slot_main) } else { upu(&[0]) },
             rg,
+            rug,
             d_ridx: upu(&ridx),
             d_strg: upf(&vec![0.0; nrn1 * nth]),
             d_dstrg: upf(&vec![0.0; nrn1 * nth]),
@@ -1744,6 +1800,7 @@ impl<F: Real> Model<F> {
                     ir.launch_tl(&self.client, &self.d_va, &tl.d_vad, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, self.np, self.nk, self.nth, self.cfg.dtg)
                         .expect("ice and reflection step and its tangent");
                 }
+                self.ref1_ug_step();
             }
             None => k.launch(&self.client, &args, self.cfg.dtg, false, self.np, self.nk, self.nth),
         }
@@ -1755,6 +1812,7 @@ impl<F: Real> Model<F> {
                 ir.launch(&self.client, &self.d_va, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, self.np, self.nk, self.nth, self.cfg.dtg)
                     .expect("ice and reflection step");
             }
+            self.ref1_ug_step();
             self.tick(6, &mut t);
             return;
         }
@@ -1762,7 +1820,113 @@ impl<F: Real> Model<F> {
             ir.launch(&self.client, &self.d_va, &self.d_wn, &self.d_cg, &self.d_nflag, &self.d_dw, &self.d_ice, self.np, self.nk, self.nth, self.cfg.dtg)
                 .expect("ice and reflection step");
         }
+        if self.tl.is_none() {
+            self.ref1_ug_step();
+        }
         self.tick(5, &mut t);
+    }
+
+    /// The shoreline reflection of an unstructured grid (`Config::ref1_ug`)
+    /// at the coastal nodes, after the source terms; with the tangent state,
+    /// also its tangent.
+    fn ref1_ug_step(&self) {
+        let Some(r) = self.rug.as_ref() else { return };
+        if r.nc == 0 {
+            return;
+        }
+        let (np, nk, nth) = (self.np, self.nk, self.nth);
+        let n = nk * np * nth;
+        let (vad, tang) = match self.tl.as_ref() {
+            Some(tl) => (&tl.d_vad, 1u32),
+            None => (&self.d_va, 0u32),
+        };
+        let (c, d) = self.dims(r.nc);
+        unsafe {
+            crate::ref1_ug::ref1_ug_mean::launch_unchecked::<F>(
+                &self.client,
+                c,
+                d,
+                bf(&self.d_va, n),
+                bf(vad, n),
+                bf(&self.d_cg, (nk + 2) * np),
+                bf(&self.d_sig, nk + 2),
+                bf(&self.d_dden, nk),
+                bf(&r.d_cnode, r.nc),
+                bf(&r.d_em, 4 * r.nc),
+                np,
+                r.nc,
+                tang,
+                nk,
+                nth,
+            );
+        }
+        let (c, d) = self.dims(r.nc * nk);
+        unsafe {
+            crate::ref1_ug::ref1_ug_band::launch_unchecked::<F>(
+                &self.client,
+                c,
+                d,
+                bf(&self.d_va, n),
+                bf(vad, n),
+                bf(&self.d_ecos, nth),
+                bf(&self.d_sig, nk + 2),
+                bf(&r.d_cnode, r.nc),
+                bf(&r.d_crd, 2 * r.nc),
+                bf(&r.d_cmlo, r.nc),
+                bf(&r.d_cmhi, r.nc),
+                bf(&self.d_nflag, np),
+                bf(&r.d_em, 4 * r.nc),
+                bf(&r.d_p, crate::ref1_ug::NP),
+                np,
+                r.nc,
+                tang,
+                nk,
+                nth,
+            );
+        }
+    }
+
+    /// The shoreline reflection of an unstructured grid on the GPU against
+    /// [`crate::ref1::sref_ug`] (call after [`Model::prepare`]): the coastal
+    /// nodes it acts on, the largest |gpu - cpu| over the largest |cpu| at
+    /// those nodes, and the largest change at the other nodes (zero).
+    pub fn check_ref1_ug(&mut self) -> Result<(usize, f64, f64)> {
+        let rp = self.cfg.ref1_ug.clone().ok_or_else(|| anyhow!("check-ref1: no --ref1-ug"))?;
+        let (np, nk, nth) = (self.np, self.nk, self.nth);
+        let va = self.download_f64(&self.d_va);
+        let flag = self.download_u32(&self.d_nflag);
+        let mut cpu = va.clone();
+        let mut coast = vec![false; np];
+        for i in 0..np {
+            if self.iobp[i] != 0 || self.dw[i] < self.dmin + 1e-5 || flag[i] & prop::FLAG_SEA == 0 {
+                continue;
+            }
+            coast[i] = true;
+            let mut a: Vec<f64> = (0..nk * nth).map(|j| va[((j / nth) * np + i) * nth + j % nth]).collect();
+            let cg: Vec<f64> = (0..nk).map(|k| self.cg[(k + 1) * np + i] as f64).collect();
+            let refld = crate::ref1::ug_shoreline(&rp, self.iobpd[i]);
+            crate::ref1::sref_ug(&rp, &mut a, &cg, &[rp.refpars[0], 0.0, rp.refpars[6], 0.0], refld, self.iobpd[i]);
+            for j in 0..nk * nth {
+                cpu[((j / nth) * np + i) * nth + j % nth] = a[j];
+            }
+        }
+        self.ref1_ug_step();
+        let gpu = self.download_f64(&self.d_va);
+        let (mut dmax, mut vmax, mut other) = (0f64, 0f64, 0f64);
+        for i in 0..np {
+            for k in 0..nk {
+                for th in 0..nth {
+                    let j = (k * np + i) * nth + th;
+                    if coast[i] {
+                        dmax = dmax.max((gpu[j] - cpu[j]).abs());
+                        vmax = vmax.max(cpu[j].abs());
+                    } else {
+                        other = other.max((gpu[j] - va[j]).abs());
+                    }
+                }
+            }
+        }
+        Ok((coast.iter().filter(|&&c| c).count(), dmax / vmax.max(1e-300), other))
     }
 
     /// Whether the source terms are on.
