@@ -1478,7 +1478,13 @@ The data, on hpc:
   ×0.838, `SDSC2` ×0.870, `NLPROP` ×0.891, `BJGAM` ×1.006, J −12.5 %
   predicted) lowers J over the kept rows by 13.4 % and over all rows by
   14.3 % in its value runs (jobs 5757963 to 5758796). The tangents of
-  iteration 1 are taken at the new point.
+  iteration 1 are taken at the new point, with `BJGAM` frozen at 1.00565.
+  The adjoint of the window of 1 January (job 5759228) gives dJ/dln
+  `BJGAM` to 1.2e-12 of its tangent. For the three other parameters both
+  gradients come from the spikes, one growing mode. The adjoint gives
+  0.0945 times the tangent for all three, because the tangent run and the
+  adjoint's value passes follow trajectories that differ by round-off,
+  and by up to 2 cm at the spike nodes.
 
 The tools are ready on CPU:
 - `cal_obs_iri.py` applies the operators of `cal_obs.py` on the three

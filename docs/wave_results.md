@@ -3425,3 +3425,51 @@ linearisation limits the step, not the data. `BJGAM` moved by 0.0056 in
 ln p against a standard deviation of 0.0095, and its correlations with
 the other three are below 0.04. Iteration 1 takes the tangents at the new
 point (`TAG=it1`), with the same operators.
+
+### The adjoint of the window of 1 January against its tangents (6 December)
+
+The adjoint of the window at $p_0$ (job 5759228, 10,375 s on one A100):
+- value pass 1,056 s and segments run again 1,479 s;
+- adjoint steps of 4,146 s on IRIGLOB-7M, 1,429 s on ARC-15KM and 1,927 s
+  on ANTARC-15KM;
+- 12 checkpoints on disk (258.5 GB, written and read in 264 s).
+
+| | tangents | adjoint | ratio |
+|---|---|---|---|
+| dJ/dln `BJGAM` | 856.2893269814 | 856.2893269824 | 1 + 1.2e-12 |
+| dJ/dln `BETAMAX` | 3.0325e10 | 2.8646e9 | 0.09446 |
+| dJ/dln `SDSC2` | −6.7274e9 | −6.3573e8 | 0.09450 |
+| dJ/dln `NLPROP` | −4.2502e9 | −4.0156e8 | 0.09448 |
+
+`BJGAM`, whose tangent has no spikes on this window, agrees to round-off.
+The gradient comes almost entirely from ARC-15KM.
+
+The three other gradients are made by the spikes of the tangent: one
+altimeter block gives 78 % of dJ/dln `BETAMAX` and ten blocks give 99.8 %.
+The kept rows give 7.2e4 of the 3.0e10. At every one of these blocks the
+derivatives along `SDSC2` and `NLPROP` are −0.2218 and −0.1402 times that
+along `BETAMAX`, to four digits. The spikes are thus one growing mode,
+which each parameter excites with its own amplitude. The tangents and the
+adjoint differ only in how much the mode grows, hence a single ratio for
+the three.
+
+The growth differs because the tangent run (`multi --f64 --tangent`) and
+the value passes of the adjoint (`adj-grad-multi`, the path of the value
+runs) are two forward code paths:
+- their H_s differ by 1e-11 to 1e-8 m on 14 to 21 % of the nodes of each
+  grid;
+- on IRIGLOB-7M, from 2 January 00h, the difference reaches 7e-3 to
+  2.2e-2 m, at the nodes where |dH_s| exceeds $10^3$ m per unit;
+- two tangent runs are identical to the bit.
+
+At those nodes the model itself amplifies a round-off difference about
+ten-million-fold within hours, then saturates at about 2 cm. The tangent
+and the adjoint are exact transposes for one trajectory: the dot products
+agree to 3e-14 on the same states. The unstable mode turns their discrete
+choices on two nearby trajectories into a factor of 10.
+
+The derivatives of $10^9$ m per unit at those rows describe one branch of
+a trajectory that is not smooth there. They say nothing about a step of
+0.1 in ln p, whose effect saturates at centimetres. The screen leaves them
+out. A calibration driven by the adjoint alone would need another way to
+keep them out, since it has no derivative per row.
