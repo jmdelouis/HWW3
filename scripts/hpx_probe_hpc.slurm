@@ -38,6 +38,12 @@
 #           f64 tangent along BETAMAX on the aquaplanet (grids/aqua128, ring
 #           triangles too; the previous build cannot hold it on GRID), file
 #           by file;
+#   split   an f64 tangent run along BETAMAX of 2 h against the same run in
+#           two jobs of 1 h, the second continuing from the state the first
+#           wrote (--state-out, --state-in: spectra, tangent and the rest of
+#           the state in double precision), file by file, on grid v5 K=4 and
+#           on GRID (from the restart of part f32, or from calm), with the
+#           size and the times of the state, deleted after;
 #   adj     the dot products of two steps of adj-step on the aquaplanet
 #           (grids/aqua128, smooth sea state of 1 m, idealised wind), as MODE
 #           adjfinal of scripts/hpx_frames_test_hpc.slurm, with the whole table.
@@ -147,6 +153,31 @@ for part in $(echo ${PARTS:-f32 prof f64 tl regress adj} | tr "+" " "); do
           n=$((n + 1)); cmp -s $f $O/${r}_base/$(basename $f) || { d=$((d + 1)); echo "differs: $r $(basename $f)"; }
         done
         echo "$r: $n files, $d differ"
+      done ;;
+    split)
+      RG="$IN"; FG="$F"
+      if [ -f $O/rst_f32.ww3 ]; then
+        IT=$(grep -o "continue with --itstep0 [0-9]*" $O/f32.log | awk '{print $4}')
+        RG="--restart $O/rst_f32.ww3 --itstep0 $IT $F"
+      fi
+      W5="--wind $S/m2/forcing/wind.ww3 --sources $S/m2/harness/src_8jan_full.bin.params"
+      for c in v5 grid; do
+        if [ $c = v5 ]; then
+          GG=$S/grids/natl_v5k4; RS="--restart $S/m1/v5k4/restart001.ww3 $W5"; IS="$W5"
+        else
+          GG=$G; RS="$RG"; IS="$FG"
+        fi
+        X="--f64 --tangent BETAMAX"
+        $B/hww3-prop run $GG $RS $X --hours 2 --out $O/split_${c}_full | grep -E "per model day"
+        $B/hww3-prop run $GG $RS $X --hours 1 --out $O/split_${c}_a --state-out $O/state_$c | grep -E "^state|per model day"
+        du -sh $O/state_$c
+        $B/hww3-prop run $GG $IS --state-in $O/state_$c $X --hours 1 --out $O/split_${c}_b | grep -E "^state|per model day"
+        n=0; d=0
+        for f in $O/split_${c}_a/*hs_* $O/split_${c}_a/*t02_* $O/split_${c}_b/*hs_* $O/split_${c}_b/*t02_*; do
+          n=$((n + 1)); cmp -s $f $O/split_${c}_full/$(basename $f) || { d=$((d + 1)); echo "differs: $c $(basename $(dirname $f))/$(basename $f)"; }
+        done
+        echo "split $c: $n files, $d differ"
+        rm -rf "${O:?}/state_$c"
       done ;;
     adj)
       A=$S/src_hpx/grids/aqua128

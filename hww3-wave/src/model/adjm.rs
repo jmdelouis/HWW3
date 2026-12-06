@@ -889,7 +889,11 @@ impl<F: Real> Model<F> {
             self.tbpi0 = s.tbpi0;
             self.tbpin = s.tbpin;
         }
-        self.to_device(0, &s.va);
+        // a checkpoint read from disk (Model::read_state) brings its spectra
+        // apart
+        if !s.va.is_empty() {
+            self.to_device(0, &s.va);
+        }
         self.to_device(1, &s.wn);
         self.to_device(2, &s.cg);
         if !s.icef.is_empty() {
@@ -2013,4 +2017,254 @@ pub(crate) fn raw_ptr<T>(s: &cudarc::driver::CudaSlice<T>, st: &cudarc::driver::
     use cudarc::driver::DevicePtr;
     let (p, _g) = s.device_ptr(st);
     p
+}
+
+// ---------------------------------------------------------------------------
+// The state of a run on disk: a run continued in another job bit for bit
+// ---------------------------------------------------------------------------
+
+/// Values per chunk of the raw copies between the device and the files of
+/// [`Model::write_state`] and [`Model::read_state`] (512 MB).
+const STATE_CHUNK: usize = 1 << 26;
+
+use anyhow::Context as _;
+
+fn raw_bytes<T: Copy>(v: &[T]) -> &[u8] {
+    // SAFETY: plain numbers (f64, f32, i32), read as their bytes
+    unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
+}
+
+fn raw_bytes_mut<T: Copy>(v: &mut [T]) -> &mut [u8] {
+    // SAFETY: plain numbers (f64, f32, i32), any bytes being a value
+    unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, std::mem::size_of_val(v)) }
+}
+
+fn write_raw<T: Copy>(dir: &std::path::Path, name: &str, v: &[T]) -> Result<()> {
+    std::fs::write(dir.join(name), raw_bytes(v)).with_context(|| format!("write {}", dir.join(name).display()))
+}
+
+fn read_raw<T: Copy + Default>(dir: &std::path::Path, name: &str) -> Result<Vec<T>> {
+    let p = dir.join(name);
+    let b = std::fs::read(&p).with_context(|| format!("read {}", p.display()))?;
+    let w = std::mem::size_of::<T>();
+    if b.len() % w != 0 {
+        bail!("{}: {} bytes, not a whole number of values of {w} bytes", p.display(), b.len());
+    }
+    let mut v = vec![T::default(); b.len() / w];
+    raw_bytes_mut(&mut v).copy_from_slice(&b);
+    Ok(v)
+}
+
+fn time_json(t: Time) -> serde_json::Value {
+    serde_json::json!([t.0, t.1])
+}
+
+fn otime_json(t: Option<Time>) -> serde_json::Value {
+    t.map_or(serde_json::Value::Null, time_json)
+}
+
+fn json_time(v: &serde_json::Value) -> Result<Time> {
+    match v.as_array().map(|a| a.as_slice()) {
+        Some([d, s]) => Ok(Time(
+            d.as_i64().ok_or_else(|| anyhow!("time {v}"))? as i32,
+            s.as_i64().ok_or_else(|| anyhow!("time {v}"))? as i32,
+        )),
+        _ => bail!("time {v}"),
+    }
+}
+
+fn json_otime(v: &serde_json::Value) -> Result<Option<Time>> {
+    if v.is_null() {
+        Ok(None)
+    } else {
+        json_time(v).map(Some)
+    }
+}
+
+impl<F: Real> Model<F> {
+    /// The time of the state written in `dir` by [`Model::write_state`].
+    pub fn state_time(dir: &std::path::Path) -> Result<Time> {
+        let p = dir.join("state.json");
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).with_context(|| format!("read {}", p.display()))?)?;
+        json_time(&j["time"])
+    }
+
+    /// The state of the run after its last step, in double precision, in
+    /// the directory `dir`, so that another job continues the run bit for
+    /// bit ([`Model::read_state`]):
+    /// - the checkpoint of the adjoint ([`Snap`]: time, `ITSTEP`, the
+    ///   forcing records held and the positions in their files, depths,
+    ///   levels, masks, ice, floe diameters, wavenumbers and group speeds),
+    ///   with its times in `state.json` and its arrays in raw files;
+    /// - the spectra (`va.f64`) and, in a tangent run, their tangent
+    ///   (`vad.f64`) and that of the floe diameters (`icefd.f64`): NSPEC x
+    ///   NSEA values each, 31 GB on 3 M nodes, copied by chunks.
+    ///
+    /// At a whole hour only, where the global steps of `W3WAVE` start a
+    /// call; not with the UQ scheme.
+    pub fn write_state(&self, dir: &std::path::Path) -> Result<()> {
+        use std::io::Write;
+        if std::mem::size_of::<F>() != 8 {
+            bail!("the state of a run is written in double precision (--f64)");
+        }
+        if self.uq.is_some() {
+            bail!("the state of a run of the UQ scheme is not written");
+        }
+        if self.time.secs() % 3600 != 0 {
+            bail!("the state of a run is written at a whole hour, not at {}", self.time);
+        }
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        let s = self.snapshot_with(vec![]);
+        write_raw(dir, "wn.f64", &s.wn)?;
+        write_raw(dir, "cg.f64", &s.cg)?;
+        write_raw(dir, "icef.f64", &s.icef)?;
+        write_raw(dir, "dw.f32", &s.dw)?;
+        write_raw(dir, "wlv.f32", &s.wlv)?;
+        write_raw(dir, "mapsta.i32", &s.mapsta)?;
+        write_raw(dir, "mapst2.i32", &s.mapst2)?;
+        write_raw(dir, "ice_c.f32", &s.ice_c)?;
+        write_raw(dir, "c0x.f32", &s.c0.0)?;
+        write_raw(dir, "c0y.f32", &s.c0.1)?;
+        write_raw(dir, "cnx.f32", &s.cn.0)?;
+        write_raw(dir, "cny.f32", &s.cn.1)?;
+        write_raw(dir, "w0x.f32", &s.w0.0)?;
+        write_raw(dir, "w0y.f32", &s.w0.1)?;
+        write_raw(dir, "wnx.f32", &s.wnx.0)?;
+        write_raw(dir, "wny.f32", &s.wnx.1)?;
+        write_raw(dir, "bbpi0.f32", &s.bbpi0)?;
+        write_raw(dir, "bbpin.f32", &s.bbpin)?;
+        let n = self.nk * self.np * self.nth;
+        let dump = |h: &Handle, name: &str| -> Result<()> {
+            self.sync();
+            let base = self.dptr(h);
+            let p = dir.join(name);
+            let mut f = std::io::BufWriter::with_capacity(1 << 24, std::fs::File::create(&p).with_context(|| format!("create {}", p.display()))?);
+            let mut buf = vec![0f64; STATE_CHUNK.min(n)];
+            let mut i0 = 0;
+            while i0 < n {
+                let m = (n - i0).min(STATE_CHUNK);
+                unsafe { cudarc::driver::result::memcpy_dtoh_sync(&mut buf[..m], base + (i0 * 8) as u64) }?;
+                f.write_all(raw_bytes(&buf[..m]))?;
+                i0 += m;
+            }
+            f.flush()?;
+            Ok(())
+        };
+        dump(&self.d_va, "va.f64")?;
+        if let Some(tl) = self.tl.as_ref() {
+            dump(&tl.d_vad, "vad.f64")?;
+        }
+        if let Some(h) = self.iceref.as_ref().and_then(|ir| ir.icefd.as_ref()) {
+            write_raw(dir, "icefd.f64", &self.to_host_direct(h, self.np))?;
+        }
+        let rdf = |x: Option<(Option<Time>, bool)>| x.map_or(serde_json::Value::Null, |(t, e)| serde_json::json!([otime_json(t), e]));
+        let j = serde_json::json!({
+            "time": time_json(s.time), "itstep": s.itstep, "np": self.np, "nk": self.nk, "nth": self.nth,
+            "tangent": self.tl.is_some(), "tlev": time_json(s.tlev), "tice": time_json(s.tice),
+            "lev": rdf(s.lev), "ice": rdf(s.ice), "tc0": otime_json(s.tc0), "tcn": otime_json(s.tcn),
+            "tw0": otime_json(s.tw0), "twn": otime_json(s.twn), "tbpi0": otime_json(s.tbpi0), "tbpin": otime_json(s.tbpin),
+        });
+        std::fs::write(dir.join("state.json"), serde_json::to_string_pretty(&j)?)?;
+        Ok(())
+    }
+
+    /// Back to the state written in `dir` by [`Model::write_state`] (the
+    /// model built from calm at its time, with the same inputs `inp`):
+    /// [`Model::restore`] of its checkpoint, then its spectra and, in a
+    /// tangent run, their tangent and that of the floe diameters.
+    pub fn read_state(&mut self, dir: &std::path::Path, inp: &Inputs) -> Result<()> {
+        use std::io::Read;
+        if std::mem::size_of::<F>() != 8 {
+            bail!("the state of a run is read in double precision (--f64)");
+        }
+        if self.uq.is_some() {
+            bail!("the state of a run of the UQ scheme is not read");
+        }
+        let p = dir.join("state.json");
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).with_context(|| format!("read {}", p.display()))?)?;
+        for (k, v) in [("np", self.np), ("nk", self.nk), ("nth", self.nth)] {
+            if j[k].as_u64() != Some(v as u64) {
+                bail!("{}: {k} {} for {v} of the model", p.display(), j[k]);
+            }
+        }
+        if j["tangent"].as_bool() != Some(self.tl.is_some()) {
+            bail!("{}: a state of a {} run for a {} run", p.display(), if self.tl.is_some() { "value" } else { "tangent" }, if self.tl.is_some() { "tangent" } else { "value" });
+        }
+        let jrd = |v: &serde_json::Value| -> Result<Option<(Option<Time>, bool)>> {
+            if v.is_null() {
+                return Ok(None);
+            }
+            Ok(Some((json_otime(&v[0])?, v[1].as_bool().ok_or_else(|| anyhow!("{v}"))?)))
+        };
+        let s = Snap {
+            time: json_time(&j["time"])?,
+            itstep: j["itstep"].as_u64().ok_or_else(|| anyhow!("{}: itstep", p.display()))?,
+            va: vec![],
+            nsub: vec![],
+            t_end: None,
+            uq_steps: None,
+            uq_bb: None,
+            wn: read_raw(dir, "wn.f64")?,
+            cg: read_raw(dir, "cg.f64")?,
+            icef: read_raw(dir, "icef.f64")?,
+            dw: read_raw(dir, "dw.f32")?,
+            wlv: read_raw(dir, "wlv.f32")?,
+            mapsta: read_raw(dir, "mapsta.i32")?,
+            mapst2: read_raw(dir, "mapst2.i32")?,
+            ice_c: read_raw(dir, "ice_c.f32")?,
+            tlev: json_time(&j["tlev"])?,
+            tice: json_time(&j["tice"])?,
+            lev: jrd(&j["lev"])?,
+            ice: jrd(&j["ice"])?,
+            tc0: json_otime(&j["tc0"])?,
+            tcn: json_otime(&j["tcn"])?,
+            c0: (read_raw(dir, "c0x.f32")?, read_raw(dir, "c0y.f32")?),
+            cn: (read_raw(dir, "cnx.f32")?, read_raw(dir, "cny.f32")?),
+            tw0: json_otime(&j["tw0"])?,
+            twn: json_otime(&j["twn"])?,
+            w0: (read_raw(dir, "w0x.f32")?, read_raw(dir, "w0y.f32")?),
+            wnx: (read_raw(dir, "wnx.f32")?, read_raw(dir, "wny.f32")?),
+            tbpi0: json_otime(&j["tbpi0"])?,
+            tbpin: json_otime(&j["tbpin"])?,
+            bbpi0: read_raw(dir, "bbpi0.f32")?,
+            bbpin: read_raw(dir, "bbpin.f32")?,
+        };
+        if s.time.secs() % 3600 != 0 {
+            bail!("{}: a state at {}, not at a whole hour", p.display(), s.time);
+        }
+        self.restore(&s, inp)?;
+        let n = self.nk * self.np * self.nth;
+        let load = |h: &Handle, name: &str| -> Result<()> {
+            let p = dir.join(name);
+            let len = std::fs::metadata(&p).with_context(|| format!("read {}", p.display()))?.len();
+            if len != (n * 8) as u64 {
+                bail!("{}: {len} bytes for {n} values", p.display());
+            }
+            self.sync();
+            let base = self.dptr(h);
+            let mut f = std::io::BufReader::with_capacity(1 << 24, std::fs::File::open(&p)?);
+            let mut buf = vec![0f64; STATE_CHUNK.min(n)];
+            let mut i0 = 0;
+            while i0 < n {
+                let m = (n - i0).min(STATE_CHUNK);
+                f.read_exact(raw_bytes_mut(&mut buf[..m]))?;
+                unsafe { cudarc::driver::result::memcpy_htod_sync(base + (i0 * 8) as u64, &buf[..m]) }?;
+                i0 += m;
+            }
+            Ok(())
+        };
+        load(&self.d_va, "va.f64")?;
+        if let Some(tl) = self.tl.as_ref() {
+            load(&tl.d_vad, "vad.f64")?;
+        }
+        if dir.join("icefd.f64").exists() {
+            let v: Vec<f64> = read_raw(dir, "icefd.f64")?;
+            let h = self.upd(&v);
+            match self.iceref.as_mut() {
+                Some(ir) if ir.icefd.is_some() => ir.icefd = Some(h),
+                _ => bail!("{}: a tangent of the floe diameters for a run without it", dir.display()),
+            }
+        }
+        Ok(())
+    }
 }

@@ -230,7 +230,7 @@ fn parse() -> Result<Args> {
         "--restart", "--current", "--level", "--ice", "--nest", "--hours", "--out", "--block", "--itstep0", "--start", "--ref", "--nodes",
         "--dump", "--wind", "--sources", "--units", "--scale-par", "--wind-factor", "--tangent", "--init-factor", "--betamax",
         "--stop", "--restart-out", "--ice-ref", "--betau", "--betau-grid", "--probe", "--probe-check", "--tl-nlcut", "--ik", "--reps", "--only", "--steps", "--k1", "--seeds",
-        "--h", "--wcor", "--icef-in", "--out-from", "--out-every", "--ckpt-dir", "--value-out",
+        "--h", "--wcor", "--icef-in", "--out-from", "--out-every", "--ckpt-dir", "--value-out", "--state-out", "--state-in",
     ];
     let mut i = 2;
     while i < a.len() {
@@ -347,21 +347,75 @@ fn write_hourly<F: Real>(m: &mut Model<F>, out: &Path, tag: &str, out64: bool) -
     Ok((hs32, tan))
 }
 
+/// `--state-in DIR`: DIR and the time of its state
+/// ([`hww3_wave::model::Model::write_state`]).
+fn state_in(a: &Args) -> Result<Option<(PathBuf, Time)>> {
+    let Some(d) = a.opts.get("--state-in") else { return Ok(None) };
+    Ok(Some((PathBuf::from(d), state_time_of(Path::new(d))?)))
+}
+
+#[cfg(feature = "cuda-c")]
+fn state_time_of(d: &Path) -> Result<Time> {
+    Model::<f64>::state_time(d)
+}
+
+#[cfg(not(feature = "cuda-c"))]
+fn state_time_of(d: &Path) -> Result<Time> {
+    bail!("--state-in {} needs the build with the CUDA C kernels (--features cuda-c)", d.display())
+}
+
+/// `--state-in`: the model back to the state of `d`.
+#[cfg(feature = "cuda-c")]
+fn read_state_into<F: Real>(m: &mut Model<F>, d: &Path, inp: &Inputs) -> Result<()> {
+    let t = Instant::now();
+    m.read_state(d, inp)?;
+    println!("state {} read at {}, ITSTEP {}, {:.1} s", d.display(), m.time, m.itstep, t.elapsed().as_secs_f64());
+    Ok(())
+}
+
+#[cfg(not(feature = "cuda-c"))]
+fn read_state_into<F: Real>(_m: &mut Model<F>, d: &Path, _inp: &Inputs) -> Result<()> {
+    bail!("--state-in {} needs the build with the CUDA C kernels (--features cuda-c)", d.display())
+}
+
+/// `--state-out`: the state of the run after its last step into `d`.
+#[cfg(feature = "cuda-c")]
+fn write_state_from<F: Real>(m: &Model<F>, d: &Path) -> Result<()> {
+    let t = Instant::now();
+    m.write_state(d)?;
+    println!("state {} written at {}, ITSTEP {}, {:.1} s", d.display(), m.time, m.itstep, t.elapsed().as_secs_f64());
+    Ok(())
+}
+
+#[cfg(not(feature = "cuda-c"))]
+fn write_state_from<F: Real>(_m: &Model<F>, d: &Path) -> Result<()> {
+    bail!("--state-out {} needs the build with the CUDA C kernels (--features cuda-c)", d.display())
+}
+
 /// `run`: on the triangles of `geo`, or with the UQ scheme of the grid
 /// directory when `geo` is `None`.
 fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
     let device = Device::cuda(0);
     let client = hww3_wave::burn_ext::client(&device)?;
     let opt = |k: &str| a.opts.get(k).map(PathBuf::from);
+    // --state-in: the model built from calm at the time of the state, then
+    // brought back to it
+    let sin = state_in(a)?;
     let inp = Inputs {
-        restart: PathBuf::from(&a.opts["--restart"]),
+        restart: match &sin {
+            Some(_) => PathBuf::from("calm"),
+            None => PathBuf::from(a.opts.get("--restart").context("run needs --restart (or --state-in)")?),
+        },
         current: opt("--current"),
         level: opt("--level"),
         ice: opt("--ice"),
         nest: opt("--nest"),
         wind: opt("--wind"),
         sources: opt("--sources"),
-        start: a.opts.get("--start").map(|s| Time::parse(s)).transpose()?,
+        start: match &sin {
+            Some((_, t)) => Some(*t),
+            None => a.opts.get("--start").map(|s| Time::parse(s)).transpose()?,
+        },
         ice_ref: match a.opts.get("--ice-ref") {
             Some(n) => Some(hww3_wave::srce_ice::IceRefInputs::load(&a.grid, Path::new(n), grid)?),
             None => None,
@@ -406,6 +460,9 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
         Some(geo) => Model::<F>::new(client, grid, geo, &inp, cfg.clone())?,
         None => Model::<F>::new_uq(client, grid, &hww3_wave::uqgrid::UqSetup::read(&a.grid)?, &inp, cfg.clone())?,
     };
+    if let Some((d, _)) = &sin {
+        read_state_into(&mut m, d, &inp)?;
+    }
     m.profile = a.flags.contains("--profile");
     m.sync();
     let setup = t0.elapsed().as_secs_f64();
@@ -634,6 +691,9 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
         let t = Instant::now();
         m.restart_state().write(Path::new(p))?;
         println!("restart {p} at {}, ITSTEP {} (continue with --itstep0 {}), {:.1} s", m.time, m.itstep, m.itstep, t.elapsed().as_secs_f64());
+    }
+    if let Some(d) = a.opts.get("--state-out") {
+        write_state_from(&m, Path::new(d))?;
     }
     let t = &m.timers;
     println!("{steps} steps in {wall:.1} s: {per_day:.1} s per model day; {}", timers_line(t));
