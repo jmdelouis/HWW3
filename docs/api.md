@@ -103,6 +103,7 @@ For `REF1` on unstructured grids:
 | `hpx_packet_check.py` | scores of the swell-packet runs: energy, centroid against the great circle, peak, width, heading |
 | `hpx_forcing_hpc.slurm` | the inputs of a run on a global HEALPix grid on the CPU partition: direction frames, the source parameters of the IRI namelists, and the forcing of the IRI run remapped onto the nodes (`hww3-pre remap`), then `hpx_forcing_check.py` |
 | `hpx_forcing_check.py` | independent check of the remapped wind on a sample of nodes: bilinear interpolation in the regular IRI grid, nearest owned point of the polar grids, vectors back from the frames of the nodes |
+| `hpx_probe_hpc.slurm` | GPU probe of a global HEALPix grid before its chain: f32, f64 and f64 tangent runs from calm with the IRI forcing, ice step and `REF1`, their speed, GPU memory peak and non-finite values, the time to write a restart; then the dot products of `adj-step` on the aquaplanet |
 | `natl_extract.sh`, `extract_zoom.py` | plotting subsets of a grid |
 | `plot_levels.py`, `plot_cells_tris.py`, `plot_mesh.py` | grid figures |
 | `build_ww3.pbs` / `build_ww3_hpc.slurm` | build WW3 and its dependencies (Datarmor / hpc) |
