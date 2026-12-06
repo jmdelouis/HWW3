@@ -71,6 +71,45 @@ pub(crate) fn upload(client: &Client, bytes: &[u8]) -> Handle {
     client.memory_dedicated_allocation(bytes, move |b| c.create_from_slice(b))
 }
 
+/// An uninitialised device buffer of `bytes` bytes, a dedicated allocation
+/// from [`DEDICATED_MIN`] as in [`upload`].
+pub(crate) fn empty_buffer(client: &Client, bytes: usize) -> Handle {
+    if bytes < DEDICATED_MIN {
+        return client.empty(bytes);
+    }
+    let c = client.clone();
+    client.memory_dedicated_allocation(bytes, move |b| c.empty(b))
+}
+
+/// Values per chunk of [`upload_chunked`]: 256 MB in single precision.
+const UPLOAD_CHUNK: usize = 1 << 26;
+
+/// A device buffer holding `f(i)` for the `n` values `i`, written in chunks
+/// of [`UPLOAD_CHUNK`] values, each written and waited for before the next
+/// is made: the host never holds more than one chunk in the precision of
+/// the model. The spectra are `NSPEC x NSEA` values, 31 GB in double
+/// precision on 3 M nodes, of which a whole upload held three copies (the
+/// converted array, its copy in `create_from_slice` and the transfer).
+pub(crate) fn upload_chunked<F: Real>(client: &Client, n: usize, f: impl Fn(usize) -> F + Sync) -> Handle {
+    let fb = std::mem::size_of::<F>();
+    if n <= UPLOAD_CHUNK {
+        let w: Vec<F> = (0..n).into_par_iter().map(&f).collect();
+        return upload(client, F::as_bytes(&w));
+    }
+    let h = empty_buffer(client, n * fb);
+    let mut i0 = 0;
+    while i0 < n {
+        let i1 = (i0 + UPLOAD_CHUNK).min(n);
+        let w: Vec<F> = (i0..i1).into_par_iter().map(&f).collect();
+        let part = h.clone().offset_start((i0 * fb) as u64).offset_end(((n - i1) * fb) as u64);
+        client.write(&part, cubecl::bytes::Bytes::from_bytes_vec(F::as_bytes(&w).to_vec()));
+        drop(w);
+        futures_lite::future::block_on(client.sync()).expect("device sync");
+        i0 = i1;
+    }
+    h
+}
+
 /// Milestone M4: the CUDA C adjoint on the buffers of the model.
 #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
 mod adjm;
@@ -812,7 +851,7 @@ impl<F: Real> Model<F> {
         let upu = |v: &[u32]| client.create_from_slice(u32::as_bytes(v));
         // a device buffer of `n` zeros, without a host array of its size
         let zeros_dev = |n: usize| -> Handle {
-            let h = client.empty(n.max(1) * fb);
+            let h = empty_buffer(&client, n.max(1) * fb);
             let units = n.div_ceil(nth.max(1));
             let b = cfg.block as u32;
             unsafe {
@@ -896,10 +935,8 @@ impl<F: Real> Model<F> {
         let mut slot_main = geo.slot_main.clone();
         slot_main.resize(3 * ne, 0);
         // the spectra of the restart, times `init_factor` in double precision
-        let upva = |v: &[f32]| {
-            let w: Vec<F> = v.iter().map(|&x| <F as crate::backend::Scalar>::of_f64(x as f64 * cfg.init_factor)).collect();
-            upload(&client, F::as_bytes(&w))
-        };
+        let initf = cfg.init_factor;
+        let upva = |v: &[f32]| upload_chunked::<F>(&client, v.len(), |i| <F as crate::backend::Scalar>::of_f64(v[i] as f64 * initf));
         let clats: Vec<f32> = lat.iter().map(|&y| (DERA * y).cos()).collect();
         let clatis: Vec<f32> = clats.iter().map(|c| 1.0 / c).collect();
         let cthg0: Vec<f32> = lat.iter().map(|&y| -(DERA * y).tan() / RADIUS).collect();

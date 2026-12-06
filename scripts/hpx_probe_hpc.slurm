@@ -31,7 +31,8 @@
 #           (grids/aqua128, smooth sea state of 1 m, idealised wind), as MODE
 #           adjfinal of scripts/hpx_frames_test_hpc.slurm, with the whole table.
 #   sbatch --export=ALL,GRID=/scratch/jmdeloui/HWW3/src_hpx/grids/glob_hpx1024 scripts/hpx_probe_hpc.slurm
-# PARTS (default "f32 prof f64 tl regress adj"), BIN (default target_hpx),
+# PARTS (default "f32 prof f64 tl regress adj", or joined by + as in
+# PARTS=f64+tl+regress+adj), BIN (default target_hpx),
 # BASE (default target_hpx_base).
 S=/scratch/jmdeloui/HWW3
 G=${GRID:?GRID needed}
@@ -74,7 +75,7 @@ for f in fs:
     v = np.fromfile(f, '<f8' if f.endswith('.f64') else '<f4'); v = v[v > -900]
     print(f.split('/')[-1], 'non-finite', int((~np.isfinite(v)).sum()), 'max', float(np.nanmax(v)) if v.size else 'none', 'mean', float(np.nanmean(v)) if v.size else 'none')"
 }
-for part in ${PARTS:-f32 prof f64 tl regress adj}; do
+for part in $(echo ${PARTS:-f32 prof f64 tl regress adj} | tr "+" " "); do
   SECONDS=0
   echo "== part $part ($(date +%H:%M:%S))"
   case $part in
