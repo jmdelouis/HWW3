@@ -18,7 +18,8 @@
 #             132 h each, hourly H_s in packet_<name>/;
 #   adjoint   dot-product tests of the CUDA C adjoint with the ring triangles
 #             (adj-prop: one whole propagation; adj-step: two whole steps
-#             with an idealised wind and the parameters of IRIGLOB-7M);
+#             with an idealised wind and the source parameters of the IRI
+#             namelists built for the grid; SKIP_ADJPROP=1 skips adj-prop);
 #   ref1      the shoreline reflection of unstructured grids (--ref1-ug) on the
 #             GPU against ref1::sref_ug, on grid v5 K=4, f32 and f64;
 #   regress   6 h of grid v5 K=4 with sources from the restart of M1, with
@@ -69,11 +70,16 @@ case $M in
     # dot-product tests of the CUDA C adjoint with the ring triangles: the
     # whole propagation of a step (adj-prop), then two whole steps with an
     # idealised wind (turned into the frames) and the source parameters of
-    # IRIGLOB-7M (adj-step: spectra, BETAMAX, SDSC2, NLPROP, BJGAM)
+    # the IRI namelists built for this grid by hww3-src build-params (its
+    # nodes carry the uniform sediment fields; adj-step: spectra, BETAMAX,
+    # SDSC2, NLPROP, BJGAM)
     [ -f $G/wind.ww3 ] || $B/hww3-pre ideal-wind $G --out $G/wind.ww3 --start 20190101000000 --hours 6 || exit 1
-    $B/hww3-prop adj-prop $G --restart $G/packet_70N.ww3 --start 20190101000000 || exit 1
+    [ -f $G/iri.params ] || $B/hww3-src build-params $G $S/struct/iri/work/namelists_IRIGLOB-7M.nml $G/iri.params || exit 1
+    if [ -z "$SKIP_ADJPROP" ]; then
+      $B/hww3-prop adj-prop $G --restart $G/packet_70N.ww3 --start 20190101000000 || exit 1
+    fi
     $B/hww3-prop adj-step $G --restart $G/packet_70N.ww3 --start 20190101000000 --wind $G/wind.ww3 \
-      --sources $S/struct/agent_uq/runs/irilong/IRIGLOB-7M.params --steps 2 --k1 1 || exit 1 ;;
+      --sources $G/iri.params --steps 2 --k1 1 || exit 1 ;;
   ref1)
     # the shoreline reflection of unstructured grids on the GPU against the
     # CPU transcription, on grid v5 K=4 (its coasts) with &REF1 of IRIGLOB-7M
