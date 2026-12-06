@@ -21,29 +21,35 @@
 #           where the host waits for it, mostly in "iter", the download of
 #           the sub-step counts);
 #   f64     HOURS64 h (default 3);
-#   tl      the f64 tangent along BETAMAX over HOURSTL h (default 1);
+#   tl      the f64 tangent along BETAMAX over HOURSTL h (default 1), from
+#           the restart of part f32 with --profile and the memory report
+#           when that restart is there, otherwise from calm;
 #   prof64  f64 over HOURSPROF h from the restart of part f32 with --profile,
 #           and the memory of the device after the setup and the first step
 #           (HWW3_MEMREPORT: totals in the log, pools in prof64/memory_*.json);
-#   memded  f64 over 1 h from that restart with the large work buffers of
-#           the propagation as dedicated allocations (HWW3_DEDICATED), with
-#           the same report: what the pools reserve beyond the buffers;
 # each with its speed (s per model day), the peak of the GPU memory and the
 # hourly H_s checked for non-finite values; then
 #   regress grid v5 K=4 (DTMAX 600 s, fixed steps) against the build before
 #           the direction frames (BASE): 6 h of value and 1 h of the f64
 #           tangent along BETAMAX, file by file;
+#   ringcmp GRID against a previous build (PRE, default src_hpx/bin_pre_a1,
+#           the build before the coefficients per frequency): 1 h of f32 on
+#           GRID from the restart of part f32 (or from calm), and 1 h of the
+#           f64 tangent along BETAMAX on the aquaplanet (grids/aqua128, ring
+#           triangles too; the previous build cannot hold it on GRID), file
+#           by file;
 #   adj     the dot products of two steps of adj-step on the aquaplanet
 #           (grids/aqua128, smooth sea state of 1 m, idealised wind), as MODE
 #           adjfinal of scripts/hpx_frames_test_hpc.slurm, with the whole table.
 #   sbatch --export=ALL,GRID=/scratch/jmdeloui/HWW3/src_hpx/grids/glob_hpx1024 scripts/hpx_probe_hpc.slurm
 # PARTS (default "f32 prof f64 tl regress adj", or joined by + as in
 # PARTS=f64+tl+regress+adj), BIN (default target_hpx),
-# BASE (default target_hpx_base).
+# BASE (default target_hpx_base), PRE (default src_hpx/bin_pre_a1).
 S=/scratch/jmdeloui/HWW3
 G=${GRID:?GRID needed}
 B=${BIN:-$S/target_hpx/release}
 BASE=${BASE:-$S/target_hpx_base/release}
+PRE=${PRE:-$S/src_hpx/bin_pre_a1}
 N=$S/struct/iri/work/namelists_IRIGLOB-7M.nml
 FO=${FORCING:-$G/forcing}
 T0=${T0:-20181212000000}
@@ -97,16 +103,36 @@ for part in $(echo ${PARTS:-f32 prof f64 tl regress adj} | tr "+" " "); do
       [ -f $O/rst_f32.ww3 ] || { echo "prof64 needs the restart of part f32"; continue; }
       IT=$(grep -o "continue with --itstep0 [0-9]*" $O/f32.log | awk '{print $4}')
       peak prof64 env HWW3_MEMREPORT=1 $B/hww3-prop run $G --restart $O/rst_f32.ww3 --itstep0 $IT $F --f64 --hours ${HOURSPROF:-2} --profile --out $O/prof64 ;;
-    memded)
-      [ -f $O/rst_f32.ww3 ] || { echo "memded needs the restart of part f32"; continue; }
-      IT=$(grep -o "continue with --itstep0 [0-9]*" $O/f32.log | awk '{print $4}')
-      peak memded env HWW3_MEMREPORT=1 HWW3_DEDICATED=1 $B/hww3-prop run $G --restart $O/rst_f32.ww3 --itstep0 $IT $F --f64 --hours 1 --out $O/memded ;;
     f64)
       peak f64 $B/hww3-prop run $G $IN --f64 --hours ${HOURS64:-3} --out $O/f64
       finite $O/f64 "hs_*" ;;
     tl)
-      peak tl $B/hww3-prop run $G $IN --f64 --tangent BETAMAX --hours ${HOURSTL:-1} --out $O/tl
+      RS="$IN"; X=""
+      if [ -f $O/rst_f32.ww3 ]; then
+        IT=$(grep -o "continue with --itstep0 [0-9]*" $O/f32.log | awk '{print $4}')
+        RS="--restart $O/rst_f32.ww3 --itstep0 $IT $F"; X="--profile"
+      fi
+      peak tl env HWW3_MEMREPORT=1 $B/hww3-prop run $G $RS --f64 --tangent BETAMAX --hours ${HOURSTL:-1} $X --out $O/tl
       finite $O/tl "dhs_*" ;;
+    ringcmp)
+      RS="$IN"
+      if [ -f $O/rst_f32.ww3 ]; then
+        IT=$(grep -o "continue with --itstep0 [0-9]*" $O/f32.log | awk '{print $4}')
+        RS="--restart $O/rst_f32.ww3 --itstep0 $IT $F"
+      fi
+      for b in new pre; do
+        bin=$B; [ $b = pre ] && bin=$PRE
+        $bin/hww3-prop run $G $RS --hours 1 --out $O/ring_$b | tail -1
+        A=$S/src_hpx/grids/aqua128
+        $bin/hww3-prop run $A --restart $A/smooth1m.ww3 --start 20190101000000 --wind $A/wind.ww3 --sources $A/iri.params --hours 1 --f64 --tangent BETAMAX --out $O/ringtl_$b | tail -1
+      done
+      for r in ring ringtl; do
+        n=0; d=0
+        for f in $O/${r}_new/*hs_* $O/${r}_new/*t02_*; do
+          n=$((n + 1)); cmp -s $f $O/${r}_pre/$(basename $f) || { d=$((d + 1)); echo "differs: $r $(basename $f)"; }
+        done
+        echo "$r: $n files, $d differ"
+      done ;;
     regress)
       V=$S/grids/natl_v5k4
       W="--wind $S/m2/forcing/wind.ww3 --sources $S/m2/harness/src_8jan_full.bin.params"

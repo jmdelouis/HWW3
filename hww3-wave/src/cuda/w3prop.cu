@@ -6,8 +6,8 @@
 // CubeCL kernels of hww3_wave::prop (double precision, the f32 constants of
 // those kernels). Layouts: va[(ik np + i) NTH + th], wn and cg [j np + i]
 // for j = 0 .. NK + 1, the geographic arrays as the CubeCL kernels (coef
-// [(ik ne + t) 12 + c], ccoef [6 t + c], iter and dtk [ik NTH + th]). NK, NTH
-// and GB (threads per block) are macros.
+// [t 12 + c] of the frequency of the call, ccoef [6 t + c], iter and dtk
+// [ik NTH + th]). NK, NTH and GB (threads per block) are macros.
 
 typedef unsigned int uint;
 
@@ -403,7 +403,7 @@ geo_tri(const double *u, double *ut, const double *coef, const double *ccoef, co
     uint g = blockIdx.x * blockDim.x + threadIdx.x, nw = NTH / 4;
     if (g >= ne * nw) return;
     uint t = g / nw, k0 = (g - t * nw) * 4;
-    const double *c12 = coef + ((unsigned long long)ik * ne + t) * 12, *c6 = ccoef + 6 * t;
+    const double *c12 = coef + (unsigned long long)t * 12, *c6 = ccoef + 6 * t;
     uint r1 = ine[3 * t] * NTH, r2 = ine[3 * t + 1] * NTH, r3 = ine[3 * t + 2] * NTH;
     for (uint d = 0; d < 4; d++) {
         uint k = k0 + d;
@@ -443,7 +443,7 @@ geo_node(const double *u, double *out, const double *ut, GEO_NODE_ARGS, const do
         double c = ecos[k], s = esin[k], ui = u[base + d], st = 0.0;
         for (uint q = start[i]; q < start[i + 1]; q++) {
             uint code = slot[q], t = code / 3, p = code - 3 * t;
-            const double *c12 = coef + ((unsigned long long)ik * ne + t) * 12;
+            const double *c12 = coef + (unsigned long long)t * 12;
             double kp = fmax(c12[p] * c + c12[3 + p] * s + ccoef[6 * t + p], 0.0);
             st += kp * (ui - ut[t * NTH + k]);
         }
@@ -483,7 +483,7 @@ geo_adj_node1(const double *u, const double *ut, const double *y, double *ub, do
         double c = ecos[k], s = esin[k], ui = u[base + d], st = 0.0, ks = 0.0;
         for (uint q = start[i]; q < start[i + 1]; q++) {
             uint code = slot[q], t = code / 3, p = code - 3 * t;
-            const double *c12 = coef + ((unsigned long long)ik * ne + t) * 12;
+            const double *c12 = coef + (unsigned long long)t * 12;
             double kp = fmax(c12[p] * c + c12[3 + p] * s + ccoef[6 * t + p], 0.0);
             st += kp * (ui - ut[t * NTH + k]);
             ks += kp;
@@ -516,7 +516,7 @@ geo_adj_tri(const double *stb, double *utb, const double *coef, const double *cc
     uint g = blockIdx.x * blockDim.x + threadIdx.x, nw = NTH / 4;
     if (g >= ne * nw) return;
     uint t = g / nw, k0 = (g - t * nw) * 4;
-    const double *c12 = coef + ((unsigned long long)ik * ne + t) * 12, *c6 = ccoef + 6 * t;
+    const double *c12 = coef + (unsigned long long)t * 12, *c6 = ccoef + 6 * t;
     uint r1 = ine[3 * t] * NTH, r2 = ine[3 * t + 1] * NTH, r3 = ine[3 * t + 2] * NTH;
     for (uint d = 0; d < 4; d++) {
         uint k = k0 + d;
@@ -542,7 +542,7 @@ geo_adj_node2(const double *ub, const double *utb, double *acb, const double *co
         if (sub < iter[ik * NTH + k])
             for (uint q = start[i]; q < start[i + 1]; q++) {
                 uint code = slot[q], t = code / 3, p = code - 3 * t;
-                const double *c12 = coef + ((unsigned long long)ik * ne + t) * 12, *c6 = ccoef + 6 * t;
+                const double *c12 = coef + (unsigned long long)t * 12, *c6 = ccoef + 6 * t;
                 double k1 = c12[0] * c + c12[3] * s + c6[0], k2 = c12[1] * c + c12[4] * s + c6[1], k3 = c12[2] * c + c12[5] * s + c6[2];
                 double kn = fmin(k1, 0.0) + fmin(k2, 0.0) + fmin(k3, 0.0);
                 double nm = -1.0 / fmin(-fl(1.1754944e-38f), kn);

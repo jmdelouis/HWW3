@@ -3871,7 +3871,14 @@ So the f64 tangent run needs about 106 GB, against 80 GB on the device. The ways
 
 **Job 5832412** settled the speed of the f64 value run and what the pools reserve:
 - **Speed.** The f64 value run over 2 h from the restart at 06h, with `--profile`, takes 2,173.2 s per model day: sources 155.8 s (86 %, 4.3 times the f32 sources), geographic 13.6 s, `ktp3` 8.6 s. So the 10,576.5 s per model day of the first hours from calm was the spin-up.
-- **Memory.** CubeCL's report (`HWW3_MEMREPORT`) gives 60.40 GB in use, against 74.50 GB reserved by the pools, after the setup as after the first step. With the large work buffers as dedicated allocations (`HWW3_DEDICATED`), 60.51 GB is reserved and the GPU peak falls from 71.5 GB to 58.2 GB (nvidia-smi, MiB / 1000).
+- **Memory.** CubeCL's report (`HWW3_MEMREPORT`) gives 60.40 GB in use, against 74.50 GB reserved by the pools, after the setup as after the first step. With the large work buffers as dedicated allocations (`HWW3_DEDICATED` then; the default since), 60.51 GB is reserved and the GPU peak falls from 71.5 GB to 58.2 GB (nvidia-smi, MiB / 1000).
 - **Estimate.** With the coefficients per frequency and dedicated buffers, the f64 tangent run would hold about 75.3 GB (about 72,400 MiB of the 81,920 MiB of the device).
 
 The f64 tangent would then run at about 4,500 s per model day: the f64 value speed times 2.07, the ratio measured on grid v5. That is about 1.9 h per window of 36 h.
+
+Jean-Marc chose this way (A1), with `glob_hpx1024` unchanged:
+- `d_coef` holds one frequency, computed (`tri_coef()`) before each use from the group velocities kept since the last depth change: before the sub-step counts of that frequency, its value and tangent sweeps, and its adjoint in CUDA C.
+- The kernels of the sub-step counts run once per frequency.
+- The large work buffers are dedicated allocations.
+
+The coefficients are the same values as when all frequencies were kept, so the results should not change to the bit.

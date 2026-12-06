@@ -849,11 +849,9 @@ impl<F: Real> Model<F> {
             upload(&client, F::as_bytes(&w))
         };
         let upu = |v: &[u32]| client.create_from_slice(u32::as_bytes(v));
-        // HWW3_DEDICATED: the large work buffers of the propagation as
-        // dedicated allocations instead of pages of the pools (a measure of
-        // what the pools reserve beyond them)
-        let dedicated = std::env::var_os("HWW3_DEDICATED").is_some();
-        let emp = |b: usize| if dedicated { empty_buffer(&client, b) } else { client.empty(b) };
+        // the large work buffers of the propagation as dedicated allocations:
+        // the pools reserved 14.1 GB beyond them on 3 M nodes in f64
+        let emp = |b: usize| empty_buffer(&client, b);
         // a device buffer of `n` zeros, without a host array of its size
         let zeros_dev = |n: usize| -> Handle {
             let h = empty_buffer(&client, n.max(1) * fb);
@@ -1165,7 +1163,9 @@ impl<F: Real> Model<F> {
             d_cg: upf(&cg),
             d_gx: emp(nk * np * fb),
             d_gy: emp(nk * np * fb),
-            d_coef: emp(nk * ne.max(1) * 12 * fb),
+            // the coefficients of one frequency, computed before each use
+            // (Model::coef_for)
+            d_coef: emp(ne.max(1) * 12 * fb),
             d_nflag: client.empty(np * 4),
             d_mlo: client.empty(np * 4),
             d_mhi: client.empty(np * 4),
@@ -1450,7 +1450,37 @@ impl<F: Real> Model<F> {
         self.depth_kernels();
     }
 
-    /// After a depth change: group velocities, per-frequency coefficients, depth gradients.
+    /// The twelve coefficients of every triangle for frequency `ik`
+    /// ([`prop::tri_coef()`]) into `d_coef`, which holds one frequency,
+    /// from the group velocities `d_gx`, `d_gy` of [`Model::depth_kernels`]:
+    /// the same values as when the coefficients of every frequency were
+    /// kept from one depth change to the next (20.5 GB in double precision
+    /// on 3 M nodes). Nothing with the UQ scheme.
+    pub(crate) fn coef_for(&self, ik: usize) {
+        if self.uq.is_some() || self.ne == 0 {
+            return;
+        }
+        let (np, ne, nk) = (self.np, self.ne, self.nk);
+        let (c, d) = self.dims(ne);
+        unsafe {
+            prop::tri_coef::launch_unchecked::<F>(
+                &self.client,
+                c,
+                d,
+                bf(&self.d_gx, nk * np),
+                bf(&self.d_gy, nk * np),
+                bf(&self.d_ine, 3 * ne),
+                bf(&self.d_ien, 6 * ne),
+                bf(&self.d_coef, ne * 12),
+                np,
+                ne,
+                ik,
+            );
+        }
+    }
+
+    /// After a depth change: group velocities, the coefficients of the ring
+    /// triangles, depth gradients.
     fn depth_kernels(&mut self) {
         if let Some(u) = self.uq.as_ref() {
             // W3DZXY of the depth; no triangle coefficients
@@ -1475,24 +1505,7 @@ impl<F: Real> Model<F> {
                 nk,
             );
         }
-        let (c, d) = self.dims(ne);
-        for ik in 0..nk {
-            unsafe {
-                prop::tri_coef::launch_unchecked::<F>(
-                    &self.client,
-                    c.clone(),
-                    d,
-                    bf(&self.d_gx, nk * np),
-                    bf(&self.d_gy, nk * np),
-                    bf(&self.d_ine, 3 * ne),
-                    bf(&self.d_ien, 6 * ne),
-                    bf(&self.d_coef, nk * ne * 12),
-                    np,
-                    ne,
-                    ik,
-                );
-            }
-        }
+        // the coefficients of the triangles: Model::coef_for, before each use
         if let Some(r) = self.rg.as_ref() {
             let (c, d) = self.dims(3 * r.nr);
             for ik in 0..nk {
@@ -2460,15 +2473,16 @@ impl<F: Real> Model<F> {
         let lanes = self.cfg.lanes;
         let stride = self.pstride;
         let need = if self.cfg.bccfl { prop::FLAG_WET } else { prop::FLAG_INTERIOR | prop::FLAG_WET };
-        let n = nk * (nth / 4) * lanes;
-        let (c, d) = self.dims(n);
-        {
+        // frequency by frequency, with the coefficients of each
+        for ik in 0..nk {
+            self.coef_for(ik);
+            let (c, d) = self.dims((nth / 4) * lanes);
             unsafe {
                 prop::iter_partial::launch_unchecked::<F>(
                     &self.client,
                     c,
                     d,
-                    bf(&self.d_coef, nk * ne * 12),
+                    bf(&self.d_coef, ne * 12),
                     bf(&self.d_ccoef, ne * 6),
                     bf(&self.d_ecos, nth),
                     bf(&self.d_esin, nth),
@@ -2480,22 +2494,22 @@ impl<F: Real> Model<F> {
                     need,
                     np,
                     ne,
-                    nk,
+                    1,
+                    ik,
                     lanes,
                     stride,
                     nth,
                 );
             }
-        }
-        // the ring nodes with their whole fan, in the lanes after `lanes`
-        if let Some(r) = self.rg.as_ref() {
-            let (c, d) = self.dims(nk * (nth / 4) * r.rlanes);
+            // the ring nodes with their whole fan, in the lanes after `lanes`
+            let Some(r) = self.rg.as_ref() else { continue };
+            let (c, d) = self.dims((nth / 4) * r.rlanes);
             unsafe {
                 prop::ring_iter::launch_unchecked::<F>(
                     &self.client,
                     c,
                     d,
-                    bf(&self.d_coef, nk * ne * 12),
+                    bf(&self.d_coef, ne * 12),
                     bf(&self.d_ccoef, ne * 6),
                     bf(&r.d_rcoef, nk * 3 * r.nr * 12),
                     bf(&r.d_rccoef, 18 * r.nr),
@@ -2513,7 +2527,8 @@ impl<F: Real> Model<F> {
                     r.nrn,
                     ne,
                     r.nr,
-                    nk,
+                    1,
+                    ik,
                     lanes,
                     r.rlanes,
                     stride,
@@ -2747,6 +2762,7 @@ impl<F: Real> Model<F> {
 
     /// `PDLIB_W3XYPUG` for every direction of frequency `ik`.
     pub fn geographic(&mut self, ik: usize) {
+        self.coef_for(ik);
         if let Some(u) = self.uq.as_ref() {
             let (dt0, dtn) = self.boundary_rd();
             let bnd = (self.nbnd > 0).then(|| crate::prop_uq::UqBoundary {
@@ -2815,7 +2831,7 @@ impl<F: Real> Model<F> {
                     dt,
                     bf(&self.d_ac, n),
                     bf(&self.d_ut, ne * nth),
-                    bf(&self.d_coef, nk * ne * 12),
+                    bf(&self.d_coef, ne * 12),
                     bf(&self.d_ccoef, ne * 6),
                     bf(&self.d_ecos, nth),
                     bf(&self.d_esin, nth),
@@ -2836,7 +2852,7 @@ impl<F: Real> Model<F> {
                     bf(&self.d_ac, n),
                     bf(&self.d_ac2, n),
                     bf(&self.d_ut, ne * nth),
-                    bf(&self.d_coef, nk * ne * 12),
+                    bf(&self.d_coef, ne * 12),
                     bf(&self.d_ccoef, ne * 6),
                     bf(&self.d_ecos, nth),
                     bf(&self.d_esin, nth),
@@ -2887,6 +2903,7 @@ impl<F: Real> Model<F> {
     /// values and of the tangent, then the node update of both (zero tangent
     /// at the open-boundary nodes).
     fn geographic_tl(&mut self, ik: usize) {
+        self.coef_for(ik);
         let (np, ne, nk, nth) = (self.np, self.ne, self.nk, self.nth);
         let nspec = nk * nth;
         let n = np * nth;
@@ -2932,7 +2949,7 @@ impl<F: Real> Model<F> {
                         dt,
                         bf(u, n),
                         bf(ut, ne * nth),
-                        bf(&self.d_coef, nk * ne * 12),
+                        bf(&self.d_coef, ne * 12),
                         bf(&self.d_ccoef, ne * 6),
                         bf(&self.d_ecos, nth),
                         bf(&self.d_esin, nth),
@@ -2958,7 +2975,7 @@ impl<F: Real> Model<F> {
                     bf(&tl.d_dac2, n),
                     bf(&self.d_ut, ne * nth),
                     bf(&tl.d_dut, ne * nth),
-                    bf(&self.d_coef, nk * ne * 12),
+                    bf(&self.d_coef, ne * 12),
                     bf(&self.d_ccoef, ne * 6),
                     bf(&self.d_ecos, nth),
                     bf(&self.d_esin, nth),
@@ -3593,6 +3610,7 @@ impl<F: Real> Model<F> {
         if self.rg.is_some() {
             anyhow::bail!("adj-geo: the CubeCL adjoint prototype has no ring triangles (grid with direction frames)");
         }
+        self.coef_for(ik);
         use cubecl::prelude::CubeElement;
         let (np, ne, nk, nth) = (self.np, self.ne, self.nk, self.nth);
         let nspec = nk * nth;
@@ -3632,7 +3650,7 @@ impl<F: Real> Model<F> {
                 dt,
                 bf(uin, n),
                 bf(ut, ne * nth),
-                bf(&self.d_coef, nk * ne * 12),
+                bf(&self.d_coef, ne * 12),
                 bf(&self.d_ccoef, ne * 6),
                 bf(&self.d_ecos, nth),
                 bf(&self.d_esin, nth),
@@ -3654,7 +3672,7 @@ impl<F: Real> Model<F> {
                     bf(&self.d_ac, n),
                     bf(&d_out, n),
                     bf(&self.d_ut, ne * nth),
-                    bf(&self.d_coef, nk * ne * 12),
+                    bf(&self.d_coef, ne * 12),
                     bf(&self.d_ccoef, ne * 6),
                     bf(&self.d_ecos, nth),
                     bf(&self.d_esin, nth),
@@ -3697,7 +3715,7 @@ impl<F: Real> Model<F> {
                     bf(&d_dout, n),
                     bf(&self.d_ut, ne * nth),
                     bf(&d_dut, ne * nth),
-                    bf(&self.d_coef, nk * ne * 12),
+                    bf(&self.d_coef, ne * 12),
                     bf(&self.d_ccoef, ne * 6),
                     bf(&self.d_ecos, nth),
                     bf(&self.d_esin, nth),
@@ -3739,7 +3757,7 @@ impl<F: Real> Model<F> {
                     bf(&d_ybar, n),
                     bf(&d_ub, n),
                     bf(&d_stb, n),
-                    bf(&self.d_coef, nk * ne * 12),
+                    bf(&self.d_coef, ne * 12),
                     bf(&self.d_ccoef, ne * 6),
                     bf(&self.d_ecos, nth),
                     bf(&self.d_esin, nth),
@@ -3763,7 +3781,7 @@ impl<F: Real> Model<F> {
                     dt,
                     bf(&d_stb, n),
                     bf(&d_utb, ne * nth),
-                    bf(&self.d_coef, nk * ne * 12),
+                    bf(&self.d_coef, ne * 12),
                     bf(&self.d_ccoef, ne * 6),
                     bf(&self.d_ecos, nth),
                     bf(&self.d_esin, nth),
@@ -3779,7 +3797,7 @@ impl<F: Real> Model<F> {
                     bf(&d_ub, n),
                     bf(&d_utb, ne * nth),
                     bf(&d_ab, n),
-                    bf(&self.d_coef, nk * ne * 12),
+                    bf(&self.d_coef, ne * 12),
                     bf(&self.d_ccoef, ne * 6),
                     bf(&self.d_ecos, nth),
                     bf(&self.d_esin, nth),
@@ -3846,7 +3864,7 @@ impl<F: Real> Model<F> {
                 ne,
                 nth,
                 u: u.clone(),
-                coef: self.download_f64(&self.d_coef)[ik * ne * 12..(ik + 1) * ne * 12].to_vec(),
+                coef: self.download_f64(&self.d_coef),
                 ccoef: self.download_f64(&self.d_ccoef),
                 ecos: self.download_f64(&self.d_ecos),
                 esin: self.download_f64(&self.d_esin),

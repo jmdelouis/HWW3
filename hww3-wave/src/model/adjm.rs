@@ -148,6 +148,10 @@ impl<F: Real> Model<F> {
             }
             (None, Some(_), _) => bail!("the adjoint of the UQ scheme needs its kernels"),
             _ => {
+                // the coefficients of frequency ik, written by CubeCL before
+                // the CUDA C kernels read them
+                self.coef_for(ik);
+                self.sync();
                 let g = self.geo_ptrs();
                 pc.geographic_adj(ik, self.max_iter(ik) as usize, va, ab, self.dptr(&self.d_cg), &g)?;
             }

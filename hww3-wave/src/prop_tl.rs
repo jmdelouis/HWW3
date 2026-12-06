@@ -402,7 +402,7 @@ pub fn geo_node_x4_tl<F: Float>(
     rd20_: f32,
     dtg_: f32,
     np: usize,
-    ne: usize,
+    _ne: usize,
     nspec: usize,
     ik: usize,
     sub: u32,
@@ -443,14 +443,13 @@ pub fn geo_node_x4_tl<F: Float>(
         let mut ds1 = zero;
         let mut ds2 = zero;
         let mut ds3 = zero;
-        let cb = ik * ne * 12;
         let q0 = start[i] as usize;
         let q1 = start[i + 1] as usize;
         for q in q0..q1 {
             let code = slot[q] as usize;
             let t = code / 3;
             let p = code - 3 * t;
-            let b = cb + t * 12 + p;
+            let b = t * 12 + p;
             let a = coef[b];
             let bb = coef[b + 3];
             let d = ccoef[t * 6 + p];

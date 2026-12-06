@@ -62,7 +62,9 @@ pub fn group_velocity<F: Float>(cg: &[F], clats: &[F], nflag: &[u32], gx: &mut [
     }
 }
 
-/// Twelve coefficients per triangle for frequency `ik` (as M0 `nscheme_coef`).
+/// Twelve coefficients per triangle for frequency `ik` (as M0
+/// `nscheme_coef`), into `coef[t 12 + c]`: the buffer holds one frequency,
+/// computed before each use ([`crate::model::Model`]).
 #[cube(launch_unchecked)]
 pub fn tri_coef<F: Float>(gx: &[F], gy: &[F], ine: &[u32], ien: &[F], coef: &mut [F], np: usize, ne: usize, ik: usize) {
     let t = ABSOLUTE_POS;
@@ -87,7 +89,7 @@ pub fn tri_coef<F: Float>(gx: &[F], gy: &[F], ine: &[u32], ien: &[F], coef: &mut
         let e3y = ien[6 * t + 5];
         let sx = (x1 + x2 + x3) * sixth;
         let sy = (y1 + y2 + y3) * sixth;
-        let b = (ik * ne + t) * 12;
+        let b = t * 12;
         coef[b] = sx * e1x;
         coef[b + 1] = sx * e2x;
         coef[b + 2] = sx * e3x;
@@ -184,8 +186,9 @@ pub fn cur_coef<F: Float>(ux: &[F], uy: &[F], ine: &[u32], ien: &[F], ccoef: &mu
 /// Partial minima of `SI / max(1e-9, KKSUM IOBDP)` over the nodes whose flags
 /// contain `need` (`FLAG_WET`: every wet node, as WW3 with `UGBCCFL = T`, its
 /// default; `FLAG_INTERIOR | FLAG_WET`: the interior nodes only), for
-/// every frequency in one launch: unit `g = (ik nth/4 + grp) lanes + lane`
-/// handles frequency `ik`, directions `4 grp .. 4 grp + 3` and nodes
+/// the `nk` frequencies from `ik0` in one launch, whose coefficients `coef`
+/// holds: unit `g = (ikl nth/4 + grp) lanes + lane` handles frequency
+/// `ik0 + ikl`, directions `4 grp .. 4 grp + 3` and nodes
 /// `lane, lane + lanes, ...`, written in rows of `stride` lanes (`lanes`, or
 /// more for the lanes of [`ring_iter()`]).
 #[cube(launch_unchecked)]
@@ -203,6 +206,7 @@ pub fn iter_partial<F: Float>(
     np: usize,
     ne: usize,
     nk: usize,
+    ik0: usize,
     lanes: usize,
     stride: usize,
     #[comptime] nth: usize,
@@ -212,8 +216,9 @@ pub fn iter_partial<F: Float>(
     if g < nk * nw * lanes {
         let q = g / lanes;
         let lane = g - q * lanes;
-        let ik = q / nw;
-        let grp = q - ik * nw;
+        let ikl = q / nw;
+        let grp = q - ikl * nw;
+        let ik = ik0 + ikl;
         let k0 = grp * 4;
         let zero = F::new(0.0f32);
         let tiny = F::new(1.0e-9f32);
@@ -230,7 +235,7 @@ pub fn iter_partial<F: Float>(
         let mut m1 = big;
         let mut m2 = big;
         let mut m3 = big;
-        let cb = ik * ne * 12;
+        let cb = ikl * ne * 12;
         let mut i = lane;
         while i < np {
             if (nflag[i] & need) == need {
@@ -326,7 +331,7 @@ pub fn geo_tri_x4<F: Float>(
         let zero = F::new(0.0f32);
         let one = F::new(1.0f32);
         let thr = F::new(1.1754944e-38f32);
-        let b = (ik * ne + t) * 12;
+        let b = t * 12;
         let a1 = coef[b];
         let a2 = coef[b + 1];
         let a3 = coef[b + 2];
@@ -430,7 +435,7 @@ pub fn geo_node_x4<F: Float>(
     rd20_: f32,
     dtg_: f32,
     np: usize,
-    ne: usize,
+    _ne: usize,
     nspec: usize,
     ik: usize,
     sub: u32,
@@ -463,14 +468,13 @@ pub fn geo_node_x4<F: Float>(
         let mut st1 = zero;
         let mut st2 = zero;
         let mut st3 = zero;
-        let cb = ik * ne * 12;
         let q0 = start[i] as usize;
         let q1 = start[i + 1] as usize;
         for q in q0..q1 {
             let code = slot[q] as usize;
             let t = code / 3;
             let p = code - 3 * t;
-            let b = cb + t * 12 + p;
+            let b = t * 12 + p;
             let a = coef[b];
             let bb = coef[b + 3];
             let d = ccoef[t * 6 + p];
@@ -829,6 +833,7 @@ pub fn ring_iter<F: Float>(
     ne: usize,
     nr: usize,
     nk: usize,
+    ik0: usize,
     lanes: usize,
     rlanes: usize,
     stride: usize,
@@ -839,8 +844,9 @@ pub fn ring_iter<F: Float>(
     if g < nk * nw * rlanes {
         let qq = g / rlanes;
         let lane = g - qq * rlanes;
-        let ik = qq / nw;
-        let grp = qq - ik * nw;
+        let ikl = qq / nw;
+        let grp = qq - ikl * nw;
+        let ik = ik0 + ikl;
         let k0 = grp * 4;
         let zero = F::new(0.0f32);
         let tiny = F::new(1.0e-9f32);
@@ -857,7 +863,7 @@ pub fn ring_iter<F: Float>(
         let mut m1 = big;
         let mut m2 = big;
         let mut m3 = big;
-        let cb = ik * ne * 12;
+        let cb = ikl * ne * 12;
         let mut jn = lane;
         while jn < nrn {
             let i = rnodes[jn] as usize;
