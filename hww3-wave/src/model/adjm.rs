@@ -78,6 +78,18 @@ impl<F: Real> Model<F> {
             dtg: self.cfg.dtg as f64,
             np: self.np as u32,
             ne: self.ne as u32,
+            ridx: self.dptr(&self.d_ridx),
+            rcoef: self.rg.as_ref().map_or(self.dptr(&self.d_ridx), |r| self.dptr(&r.d_rcoef)),
+            rccoef: self.rg.as_ref().map_or(self.dptr(&self.d_ridx), |r| self.dptr(&r.d_rccoef)),
+            rtri: self.rg.as_ref().map_or(self.dptr(&self.d_ridx), |r| self.dptr(&r.d_rtri)),
+            rratio: self.rg.as_ref().map_or(self.dptr(&self.d_ridx), |r| self.dptr(&r.d_rratio)),
+            rshift: self.rg.as_ref().map_or(self.dptr(&self.d_ridx), |r| self.dptr(&r.d_rshift)),
+            rw: self.rg.as_ref().map_or(self.dptr(&self.d_ridx), |r| self.dptr(&r.d_rw)),
+            rnodes: self.rg.as_ref().map_or(self.dptr(&self.d_ridx), |r| self.dptr(&r.d_rnodes)),
+            rstart: self.rg.as_ref().map_or(self.dptr(&self.d_ridx), |r| self.dptr(&r.d_rstart)),
+            rslot: self.rg.as_ref().map_or(self.dptr(&self.d_ridx), |r| self.dptr(&r.d_rslot)),
+            nr: self.rg.as_ref().map_or(0, |r| r.nr as u32),
+            nrn: self.rg.as_ref().map_or(0, |r| r.nrn as u32),
         }
     }
 

@@ -1845,7 +1845,6 @@ fn main() -> Result<()> {
         #[cfg(feature = "cuda-c")]
         "adj-grad" => {
             use hww3_wave::sources::{NPAR, P_BBETA, P_BU_NK, P_SDBC2, P_SDSC2, P_SNLC1};
-            no_frames(&a.grid)?;
             let geo = geometry(&a.grid, &grid)?;
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
@@ -1912,7 +1911,6 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "cuda-c")]
         "adj-step" => {
-            no_frames(&a.grid)?;
             let geo = (!hww3_wave::uqgrid::UqSetup::is_uq_dir(&a.grid)).then(|| Geometry::new(&grid));
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
@@ -1952,7 +1950,6 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "cuda-c")]
         "adj-prop" => {
-            no_frames(&a.grid)?;
             let geo = (!hww3_wave::uqgrid::UqSetup::is_uq_dir(&a.grid)).then(|| Geometry::new(&grid));
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;

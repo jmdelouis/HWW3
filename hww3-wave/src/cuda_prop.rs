@@ -120,6 +120,32 @@ pub struct GeoPtrs {
     pub np: u32,
     /// Triangles.
     pub ne: u32,
+    /// Ring index of each node (`u32::MAX`: none; all without direction frames).
+    pub ridx: u64,
+    /// Ring arrays of a grid with direction frames ([`crate::geom::Ring`],
+    /// the layouts of the CubeCL kernels `ring_*` of `hww3_wave::prop`);
+    /// any valid pointer when `nr` is 0.
+    pub rcoef: u64,
+    /// See [`GeoPtrs::rcoef`].
+    pub rccoef: u64,
+    /// See [`GeoPtrs::rcoef`].
+    pub rtri: u64,
+    /// See [`GeoPtrs::rcoef`].
+    pub rratio: u64,
+    /// See [`GeoPtrs::rcoef`].
+    pub rshift: u64,
+    /// See [`GeoPtrs::rcoef`].
+    pub rw: u64,
+    /// See [`GeoPtrs::rcoef`].
+    pub rnodes: u64,
+    /// See [`GeoPtrs::rcoef`].
+    pub rstart: u64,
+    /// See [`GeoPtrs::rcoef`].
+    pub rslot: u64,
+    /// Ring triangles (0 without direction frames).
+    pub nr: u32,
+    /// Ring nodes.
+    pub nrn: u32,
 }
 
 /// The propagation kernels on a `cudarc` context.
@@ -159,6 +185,9 @@ impl PropCuda {
             "geo_adj_node1",
             "geo_adj_tri",
             "geo_adj_node2",
+            "ring_tri",
+            "ring_adj_tri",
+            "ring_adj_node2",
             "zero_nodes_adj",
             "outputs_adj",
             "ulev_node_adj",
@@ -225,6 +254,20 @@ impl PropCuda {
         let (ik32, np32, ne32) = (ik as u32, g.np, g.ne);
         let mut states: Vec<CudaSlice<f64>> = Vec::with_capacity(nsub + 1);
         let mut ut = st.alloc_zeros::<f64>(ne * nth)?;
+        // the ring triangles of a grid with direction frames
+        let nr = g.nr as usize;
+        let mut utr = st.alloc_zeros::<f64>((3 * nr).max(1) * nth)?;
+        let mut utrb = st.alloc_zeros::<f64>((3 * nr).max(1) * nth)?;
+        let ring_tri = |u: &CudaSlice<f64>, utr: &mut CudaSlice<f64>, sub: u32| -> Result<()> {
+            if nr == 0 {
+                return Ok(());
+            }
+            let mut b = st.launch_builder(self.func("ring_tri"));
+            b.arg(u).arg(utr).arg(&g.ecos).arg(&g.esin).arg(&g.iter).arg(&g.ine);
+            b.arg(&g.rcoef).arg(&g.rccoef).arg(&g.rtri).arg(&g.rratio).arg(&g.rshift).arg(&g.rw).arg(&g.nr).arg(&ik32).arg(&sub);
+            unsafe { b.launch(Self::cfg(3 * nr * nth / 4)) }?;
+            Ok(())
+        };
         let mut a0 = st.alloc_zeros::<f64>(n)?;
         {
             let mut b = st.launch_builder(self.func("va_to_ac"));
@@ -238,10 +281,12 @@ impl PropCuda {
             let mut b = st.launch_builder(self.func("geo_tri"));
             b.arg(u).arg(&mut ut).arg(&g.coef).arg(&g.ccoef).arg(&g.ecos).arg(&g.esin).arg(&g.iter).arg(&g.ine).arg(&ne32).arg(&ik32).arg(&sub);
             unsafe { b.launch(Self::cfg(ne * nth / 4)) }?;
+            ring_tri(u, &mut utr, sub)?;
             let mut b = st.launch_builder(self.func("geo_node"));
             b.arg(u).arg(&mut next).arg(&ut);
             b.arg(&g.coef).arg(&g.ccoef).arg(&g.ecos).arg(&g.esin).arg(&g.dtk).arg(&g.iter).arg(&g.si_inv).arg(&g.mlo).arg(&g.mhi);
             b.arg(&g.start).arg(&g.slot).arg(&g.bidx).arg(&np32).arg(&ne32).arg(&ik32).arg(&sub);
+            b.arg(&g.ridx).arg(&utr).arg(&g.rstart).arg(&g.rslot).arg(&g.rcoef).arg(&g.rccoef).arg(&g.nr);
             b.arg(&g.bb0).arg(&g.bbn).arg(&g.clats).arg(&g.rd10).arg(&g.rd20).arg(&g.dtg);
             unsafe { b.launch(Self::cfg(np * nth / 4)) }?;
             states.push(next);
@@ -261,18 +306,32 @@ impl PropCuda {
             let mut b = st.launch_builder(self.func("geo_tri"));
             b.arg(u).arg(&mut ut).arg(&g.coef).arg(&g.ccoef).arg(&g.ecos).arg(&g.esin).arg(&g.iter).arg(&g.ine).arg(&ne32).arg(&ik32).arg(&sub);
             unsafe { b.launch(Self::cfg(ne * nth / 4)) }?;
+            ring_tri(u, &mut utr, sub)?;
             let mut b = st.launch_builder(self.func("geo_adj_node1"));
             b.arg(u).arg(&ut).arg(&acb).arg(&mut ub).arg(&mut stb);
             b.arg(&g.coef).arg(&g.ccoef).arg(&g.ecos).arg(&g.esin).arg(&g.dtk).arg(&g.iter).arg(&g.si_inv).arg(&g.mlo).arg(&g.mhi);
             b.arg(&g.start).arg(&g.slot).arg(&g.bidx).arg(&np32).arg(&ne32).arg(&ik32).arg(&sub);
+            b.arg(&g.ridx).arg(&utr).arg(&g.rstart).arg(&g.rslot).arg(&g.rcoef).arg(&g.rccoef).arg(&g.nr);
             unsafe { b.launch(Self::cfg(np * nth / 4)) }?;
             let mut b = st.launch_builder(self.func("geo_adj_tri"));
             b.arg(&stb).arg(&mut utb).arg(&g.coef).arg(&g.ccoef).arg(&g.ecos).arg(&g.esin).arg(&g.ine).arg(&ne32).arg(&ik32);
             unsafe { b.launch(Self::cfg(ne * nth / 4)) }?;
+            if nr > 0 {
+                let mut b = st.launch_builder(self.func("ring_adj_tri"));
+                b.arg(&stb).arg(&mut utrb).arg(&g.ecos).arg(&g.esin).arg(&g.ine);
+                b.arg(&g.rcoef).arg(&g.rccoef).arg(&g.rtri).arg(&g.rratio).arg(&g.rshift).arg(&g.rw).arg(&g.nr).arg(&ik32);
+                unsafe { b.launch(Self::cfg(3 * nr * nth / 4)) }?;
+            }
             let mut b = st.launch_builder(self.func("geo_adj_node2"));
             b.arg(&ub).arg(&utb).arg(&mut acb).arg(&g.coef).arg(&g.ccoef).arg(&g.ecos).arg(&g.esin).arg(&g.iter).arg(&g.start).arg(&g.slot);
             b.arg(&np32).arg(&ne32).arg(&ik32).arg(&sub);
             unsafe { b.launch(Self::cfg(np * nth / 4)) }?;
+            if nr > 0 {
+                let mut b = st.launch_builder(self.func("ring_adj_node2"));
+                b.arg(&utrb).arg(&mut acb).arg(&g.ecos).arg(&g.esin).arg(&g.iter).arg(&g.rnodes).arg(&g.rstart).arg(&g.rslot);
+                b.arg(&g.rcoef).arg(&g.rccoef).arg(&g.rtri).arg(&g.rratio).arg(&g.rshift).arg(&g.rw).arg(&g.nr).arg(&g.nrn).arg(&ik32).arg(&sub);
+                unsafe { b.launch(Self::cfg(g.nrn as usize * nth)) }?;
+            }
         }
         let mut b = st.launch_builder(self.func("va_to_ac_adj"));
         b.arg(&acb).arg(&vab).arg(&cg).arg(&g.clats).arg(&np32).arg(&ik32);

@@ -794,6 +794,118 @@ pub fn sref(p: &Ref1Params, a: &[f64], cg: &[f64], reflc: &[f64; 4], refld: &[i3
     s
 }
 
+/// Shoreline of a coastal node of an unstructured grid (`SET_UG_IOBP` of
+/// `w3triamd.F90` with `REF1`), from its `IOBPD` (bit `k` set for direction
+/// `k`, the directions of waves going towards the coast): `REFLD(1)`, the
+/// 1-based direction of the coast (that of the sum of those directions),
+/// and `REFLD(2)`, the shoreline type (0 sharp corner, 1 mild corner, 2
+/// straight coast) from their number. `REFLC(1)` is then `REFCOAST`.
+pub fn ug_shoreline(p: &Ref1Params, iobpd: u64) -> [i32; 2] {
+    let nth = p.nth;
+    let (mut cs, mut sn, mut nd) = (0.0, 0.0, 0.0);
+    for ith in 0..nth {
+        if (iobpd >> ith) & 1 == 1 {
+            cs += p.ecos[ith];
+            sn += p.esin[ith];
+            nd += 1.0;
+        }
+    }
+    let dth = TPI / nth as f64;
+    let dircoast = sn.atan2(cs);
+    let r1 = 1 + (nth as i64 + nint(dircoast / dth)).rem_euclid(nth as i64);
+    let r2 = 4 - nint(4.0 * nd / nth as f64).max(2);
+    [r1 as i32, r2 as i32]
+}
+
+/// `W3SREF` at a coastal node of an unstructured grid with
+/// `REFUNSTSOURCE < 0.5` (`REFPARS(3)`, the default), followed by what
+/// `W3SRCE` does with it: the spectrum `a` is replaced by its directions
+/// towards the coast (`IOBPD` set) unchanged and, in the others, `DTG VREF`,
+/// the specular or broad reflection of the energy going towards the coast,
+/// with `refld` from [`ug_shoreline`] and `reflc` (`REFLC(1)` = `REFCOAST`,
+/// `REFLC(3)` the slope of the Miche factor). `DTG` cancels with the `1 /
+/// DT` of `VREF`. Kept from the Fortran: `FMEANA` bounded by `SIG(1)` and
+/// the direction differences indexing `ECOS` as if `TH(1) = 0`, as [`sref`].
+pub fn sref_ug(p: &Ref1Params, a: &mut [f64], cg: &[f64], reflc: &[f64; 4], refld: [i32; 2], iobpd: u64) {
+    let (nk, nth) = (p.nk, p.nth);
+    let nthi = nth as i64;
+    let refpars = &p.refpars;
+    let sig = &p.sig;
+    let ecos = |i: i64| p.ecos[(i - 1) as usize];
+    let ai = |ith: i64, ik: usize| (ith - 1) as usize + (ik - 1) * nth;
+    let bit = |ith: i64| ((iobpd >> (ith - 1)) & 1) as f64;
+    let mut emeana = 0.0;
+    let mut fmeana = 0.0;
+    for ik in 1..=nk {
+        let mut eb = 0.0;
+        for ith in 1..=nthi {
+            eb += a[ai(ith, ik)];
+        }
+        eb = eb * p.dden[ik - 1] / cg[ik - 1];
+        emeana += eb;
+        fmeana += eb / sig[ik];
+    }
+    fmeana = TPIINV * (emeana / fmeana.max(1e-7));
+    fmeana = fmeana.max(sig[1]);
+    let ramp0 = if refpars[5] > 0.0 {
+        let slope = if reflc[2].is_nan() { 0.001 } else { reflc[2].max(0.001) };
+        let michefac = 0.0001 * GRAV * GRAV * slope.powi(5) / (emeana.max(1e-4) * fmeana.max(0.001).powi(4));
+        (0.07 * (michefac.log10() + 4.5) + 1.5 * michefac).max(0.005)
+    } else {
+        1.0
+    };
+    let mut vref = vec![0.0; nk * nth];
+    if reflc[0] > 0.0 {
+        let nrs = nint(refpars[7]) as i32;
+        let fac1 = 1.0 / (0.5 * nth as f64);
+        let fac2 = 1.57 / (0.5 * nth as f64);
+        let fac3 = 2.0 / p.ecos.iter().map(|c| c.abs().powi(nrs)).sum::<f64>();
+        let r1d = refld[0] as i64;
+        for ik in 1..=nk {
+            let ramp1 = if refpars[5] > 0.0 {
+                let ramp = (0.75 * TPI * fmeana / sig[ik]).max(1.0).powf(refpars[9]) * ramp0;
+                refpars[8].min(reflc[0] * ramp)
+            } else {
+                ramp0 * reflc[0]
+            };
+            // the energy not going towards the coast is put to zero
+            for ith in 1..=nthi {
+                a[ai(ith, ik)] *= bit(ith);
+            }
+            for ith in 1..=nthi {
+                let r2 = ramp1 * a[ai(ith, ik)];
+                if bit(ith) > 0.0 && r2 > 0.0 {
+                    // specular direction: th3 = pi + 2 n - th1
+                    let ith3 = 1 + (nthi / 2 + nthi + 2 * r1d - ith - 1) % nthi;
+                    for ith2 in 1..=nthi {
+                        let r3 = ecos(1 + (ith2 - r1d).abs() % nthi);
+                        if r3 < 0.0 {
+                            let r4 = ecos(1 + (ith2 - ith3).abs() % nthi) * (1.0 - bit(ith2));
+                            if r4 > 0.0 {
+                                let isp = ai(ith2, ik);
+                                match refld[1] {
+                                    0 => vref[isp] += r2 * fac1,
+                                    1 => vref[isp] += r2 * r4.abs() * fac2,
+                                    2 => vref[isp] += r2 * r4.powi(nrs) * fac3,
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // W3SRCE: SPEC = DTG VREF where IOBPD = 0 (zero there after W3SREF)
+    for ik in 1..=nk {
+        for ith in 1..=nthi {
+            if bit(ith) == 0.0 {
+                a[ai(ith, ik)] = vref[ai(ith, ik)];
+            }
+        }
+    }
+}
+
 /// `W3SREF` at sea point `isea` of a [`Ref1Geometry`], as `W3SRCE` calls
 /// it: `None` when it is not called ([`is_called`]), else `VREF`.
 pub fn sref_point(p: &Ref1Params, geo: &Ref1Geometry, isea: usize, a: &[f64], cg: &[f64], berg: f64) -> Option<Vec<f64>> {
@@ -810,6 +922,61 @@ mod tests {
 
     fn spec(nk: usize, nth: usize) -> Spectrum {
         Spectrum { nk, nth, freq1: 0.0339, xfr: 1.1, thoff: 0.0, dmin: 2.5 }
+    }
+
+    #[test]
+    fn ug_shoreline_of_a_straight_coast() {
+        // a coast with the sea to the north: waves going south reach it
+        // (IOBPD set where sin(theta) <= 0, as Geometry gives it)
+        let p = Ref1Params::with_refpars([0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 1.0, 2.0], &spec(3, 36));
+        let mut iobpd = 0u64;
+        for k in 0..36 {
+            if p.esin[k] <= 0.0 {
+                iobpd |= 1u64 << k;
+            }
+        }
+        let r = ug_shoreline(&p, iobpd);
+        // towards the coast: 270 degrees, direction 28 (1-based); straight
+        assert_eq!(r, [28, 2]);
+        // a sharp cape: waves from almost every direction
+        assert_eq!(ug_shoreline(&p, (1u64 << 36) - 1 - 1)[1], 0);
+    }
+
+    #[test]
+    fn ug_reflection_sends_back_a_fraction_of_the_incoming_energy() {
+        let (nk, nth) = (3, 36);
+        let p = Ref1Params::with_refpars([0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 1.0, 2.0], &spec(nk, nth));
+        let mut iobpd = 0u64;
+        for k in 0..nth {
+            if p.esin[k] <= 0.0 {
+                iobpd |= 1u64 << k;
+            }
+        }
+        let refld = ug_shoreline(&p, iobpd);
+        let cg = vec![10.0; nk];
+        // energy going south (270 degrees, index 27) in band 1, and some
+        // going north (seaward) that the reflection replaces
+        let mut a = vec![0.0; nk * nth];
+        a[nth + 27] = 1.0;
+        a[nth + 9] = 0.3;
+        let a0 = a.clone();
+        sref_ug(&p, &mut a, &cg, &[0.05, 0.0, 0.0, 0.0], refld, iobpd);
+        // the coastward directions are unchanged
+        for k in 0..nth {
+            if (iobpd >> k) & 1 == 1 {
+                assert_eq!(a[nth + k], a0[nth + k]);
+            }
+        }
+        // the seaward ones hold the reflection: 5 % of the incoming energy,
+        // peaked at the specular direction (90 degrees, index 9)
+        let back: f64 = (0..nth).filter(|&k| (iobpd >> k) & 1 == 0).map(|k| a[nth + k]).sum();
+        assert!((back / 0.05 - 1.0).abs() < 0.05, "{back}");
+        let kmax = (0..nth).max_by(|&i, &j| a[nth + i].partial_cmp(&a[nth + j]).unwrap()).unwrap();
+        assert!(kmax == 27 || kmax == 9, "{kmax}");
+        let seaward_max = (0..nth).filter(|&k| (iobpd >> k) & 1 == 0).max_by(|&i, &j| a[nth + i].partial_cmp(&a[nth + j]).unwrap()).unwrap();
+        assert_eq!(seaward_max, 9);
+        // the other bands stay empty
+        assert!(a[..nth].iter().chain(&a[2 * nth..]).all(|&v| v == 0.0));
     }
 
     const IRI: &str = "&REF1 REFCOAST = 0.05, REFCOSP_STRAIGHT = 4, REFFREQ = 1., REFICEBERG = 0.2,\n      REFMAP = 0., REFSLOPE = 0., REFSUBGRID = 0.1, REFRMAX = 0.5 /\n";

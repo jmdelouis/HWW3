@@ -16,25 +16,30 @@
 #             north across the pole, of the same packet from 0N 0E to the
 #             east, and of the first on the grid with the split at 60 deg,
 #             132 h each, hourly H_s in packet_<name>/;
+#   adjoint   dot-product tests of the CUDA C adjoint with the ring triangles
+#             (adj-prop: one whole propagation; adj-step: two whole steps
+#             with an idealised wind and the parameters of IRIGLOB-7M);
 #   regress   6 h of grid v5 K=4 with sources from the restart of M1, with
 #             this build and with the build of the branch before the frames
 #             ($BASE): the hourly H_s must be identical to the bit.
 #   sbatch --nice=100 --export=ALL,MODE=checkgeo scripts/hpx_frames_test_hpc.slurm
 #   sbatch --nice=100 --export=ALL,MODE=packet scripts/hpx_frames_test_hpc.slurm
 #   sbatch --nice=100 --export=ALL,MODE=regress scripts/hpx_frames_test_hpc.slurm
+#   sbatch --nice=100 --export=ALL,MODE="checkgeo packet regress" scripts/hpx_frames_test_hpc.slurm
 S=/scratch/jmdeloui/HWW3
 X=$S/src_hpx
 B=${BIN:-$S/target_hpx/release}
 BASE=${BASE:-$S/target_hpx_base/release}
 G=$X/grids/aqua128
-: ${MODE:?set MODE (checkgeo, packet or regress)}
+: ${MODE:?set MODE (checkgeo, packet, regress, or several)}
 source /etc/profile.d/modules.sh
 module load cuda/13.0.0
 export CUDA_PATH=$(dirname $(dirname $(which nvcc)))
 export RAYON_NUM_THREADS=$SLURM_CPUS_PER_TASK
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 cd $X || exit 1
-case $MODE in
+for M in $MODE; do
+case $M in
   checkgeo)
     for p in "" --f64; do
       $B/hww3-prop check-geo $G --restart $G/packet_70N.ww3 --start 20190101000000 --ik 9 $p || exit 1
@@ -56,6 +61,15 @@ case $MODE in
       $B/hww3-prop run $grid --restart $rst --start 20190101000000 --hours 132 --out $O | tail -3
       echo "packet $name: $SECONDS s"
     done ;;
+  adjoint)
+    # dot-product tests of the CUDA C adjoint with the ring triangles: the
+    # whole propagation of a step (adj-prop), then two whole steps with an
+    # idealised wind (turned into the frames) and the source parameters of
+    # IRIGLOB-7M (adj-step: spectra, BETAMAX, SDSC2, NLPROP, BJGAM)
+    [ -f $G/wind.ww3 ] || $B/hww3-pre ideal-wind $G --out $G/wind.ww3 --start 20190101000000 --hours 6 || exit 1
+    $B/hww3-prop adj-prop $G --restart $G/packet_70N.ww3 --start 20190101000000 || exit 1
+    $B/hww3-prop adj-step $G --restart $G/packet_70N.ww3 --start 20190101000000 --wind $G/wind.ww3 \
+      --sources $S/struct/agent_uq/runs/irilong/IRIGLOB-7M.params --steps 2 --k1 1 || exit 1 ;;
   regress)
     V=$S/grids/natl_v5k4
     W="--wind $S/m2/forcing/wind.ww3 --sources $S/m2/harness/src_8jan_full.bin.params"
@@ -70,3 +84,4 @@ case $MODE in
     done
     echo "regress: $n files, $d differ" ;;
 esac
+done

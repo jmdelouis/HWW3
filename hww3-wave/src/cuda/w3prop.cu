@@ -386,6 +386,15 @@ va_to_ac_adj(const double *acb, double *vab, const double *cg, const double *cla
     vab[(unsigned long long)ik * np * NTH + g] = acb[g] / cg[(ik + 1) * np + i] * clats[i];
 }
 
+// K+ of vertex p of the ring code c = 3 r + p for direction (cs, sn) (ring
+// triangles of a grid with direction frames, see the ring section below)
+__device__ __forceinline__ double ring_kp(const double *rcoef, const double *rccoef, uint ik, uint nr, uint c, double cs, double sn)
+{
+    uint p = c % 3;
+    const double *c12 = rcoef + ((unsigned long long)ik * 3 * nr + c) * 12;
+    return fmax(c12[p] * cs + c12[3 + p] * sn + rccoef[6 * c + p], 0.0);
+}
+
 // the triangle values of sub-step sub (as geo_tri_x4)
 extern "C" __global__ void __launch_bounds__(GB)
 geo_tri(const double *u, double *ut, const double *coef, const double *ccoef, const double *ecos, const double *esin,
@@ -413,7 +422,7 @@ geo_tri(const double *u, double *ut, const double *coef, const double *ccoef, co
 #define GEO_NODE_ARGS                                                                                                 \
     const double *coef, const double *ccoef, const double *ecos, const double *esin, const double *dtk,              \
         const uint *iter, const double *si_inv, const uint *mlo, const uint *mhi, const uint *start, const uint *slot, \
-        const uint *bidx, uint np, uint ne, uint ik, uint sub
+        const uint *bidx, uint np, uint ne, uint ik, uint sub, const uint *ridx, const double *utr, const uint *rstart,              const uint *rslot, const double *rcoef, const double *rccoef, uint nr
 
 // the node update of sub-step sub (as geo_node_x4); the boundary nodes take
 // the boundary spectrum interpolated at the end of the sub-step
@@ -438,6 +447,13 @@ geo_node(const double *u, double *out, const double *ut, GEO_NODE_ARGS, const do
             double kp = fmax(c12[p] * c + c12[3 + p] * s + ccoef[6 * t + p], 0.0);
             st += kp * (ui - ut[t * NTH + k]);
         }
+        // the ring triangles of a ring node, in its frame (utr from ring_tri)
+        uint jr = ridx[i];
+        if (jr != 0xffffffffu)
+            for (uint q = rstart[jr]; q < rstart[jr + 1]; q++) {
+                uint rc = rslot[q];
+                st += ring_kp(rcoef, rccoef, ik, nr, rc, c, s) * (ui - utr[rc * NTH + k]);
+            }
         double m = (double)(((k < 32 ? wlo : whi) >> (k % 32)) & 1u);
         uint it = iter[kk];
         double v = fmax(ui - dtk[kk] * sa * st, 0.0) * m;
@@ -472,6 +488,14 @@ geo_adj_node1(const double *u, const double *ut, const double *y, double *ub, do
             st += kp * (ui - ut[t * NTH + k]);
             ks += kp;
         }
+        uint jr = ridx[i];
+        if (jr != 0xffffffffu)
+            for (uint q = rstart[jr]; q < rstart[jr + 1]; q++) {
+                uint rc = rslot[q];
+                double kp = ring_kp(rcoef, rccoef, ik, nr, rc, c, s);
+                st += kp * (ui - utr[rc * NTH + k]);
+                ks += kp;
+            }
         double dt = dtk[kk];
         double m = (double)(((k < 32 ? wlo : whi) >> (k % 32)) & 1u);
         bool active = sub < iter[kk];
@@ -528,6 +552,98 @@ geo_adj_node2(const double *ub, const double *utb, double *acb, const double *co
             }
         acb[base + d] = acc;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Ring triangles of a grid with direction frames (hww3_wave::geom::Ring, as
+// the CubeCL kernel ring_tri_x4 of hww3_wave::prop; geo_node and
+// geo_adj_node1 add the ring codes of a ring node themselves): code
+// c = 3 r + p, vertex p of ring triangle r, in the frame of p. rcoef
+// [(ik 3 nr + c) 12 + j], rccoef [6 c + j], rtri, rratio, rshift, rw
+// [9 r + 3 p + q], rstart, rslot the ring codes around each ring node.
+// ---------------------------------------------------------------------------
+
+#define RING_ARGS                                                                                                   \
+    const double *rcoef, const double *rccoef, const uint *rtri, const double *rratio, const uint *rshift,            \
+        const double *rw, uint nr
+
+// the triangle values of the ring codes at sub-step sub (as ring_tri_x4)
+extern "C" __global__ void __launch_bounds__(GB)
+ring_tri(const double *u, double *utr, const double *ecos, const double *esin, const uint *iter, const uint *ine,
+         RING_ARGS, uint ik, uint sub)
+{
+    uint g = blockIdx.x * blockDim.x + threadIdx.x, nw = NTH / 4;
+    if (g >= 3 * nr * nw) return;
+    uint c = g / nw, k0 = (g - c * nw) * 4, r = c / 3, p = c - 3 * r, t = rtri[r], j = 9 * r + 3 * p;
+    const double *c12 = rcoef + ((unsigned long long)ik * 3 * nr + c) * 12, *c6 = rccoef + 6 * c;
+    uint rq[3] = {ine[3 * t] * NTH, ine[3 * t + 1] * NTH, ine[3 * t + 2] * NTH};
+    for (uint d = 0; d < 4; d++) {
+        uint k = k0 + d;
+        if (sub >= iter[ik * NTH + k]) continue;
+        double cs = ecos[k], sn = esin[k];
+        double k1 = c12[0] * cs + c12[3] * sn + c6[0], k2 = c12[1] * cs + c12[4] * sn + c6[1], k3 = c12[2] * cs + c12[5] * sn + c6[2];
+        double kn = fmin(k1, 0.0) + fmin(k2, 0.0) + fmin(k3, 0.0);
+        double nm = -1.0 / fmin(-fl(1.1754944e-38f), kn);
+        double fa[3] = {c12[6] * cs + c12[9] * sn + c6[3] + fmax(k1, 0.0), c12[7] * cs + c12[10] * sn + c6[4] + fmax(k2, 0.0),
+                        c12[8] * cs + c12[11] * sn + c6[5] + fmax(k3, 0.0)};
+        double acc = 0.0;
+        for (uint q = 0; q < 3; q++) {
+            uint s = rshift[j + q];
+            double w = rw[j + q];
+            acc += fa[q] * rratio[j + q] * ((1.0 - w) * u[rq[q] + (k + s) % NTH] + w * u[rq[q] + (k + s + 1) % NTH]);
+        }
+        utr[c * NTH + k] = nm * acc;
+    }
+}
+
+// adjoint, ring triangle pass: the cotangent of the ring triangle values
+// from that of the node sums of their vertex p
+extern "C" __global__ void __launch_bounds__(GB)
+ring_adj_tri(const double *stb, double *utrb, const double *ecos, const double *esin, const uint *ine, RING_ARGS, uint ik)
+{
+    uint g = blockIdx.x * blockDim.x + threadIdx.x, nw = NTH / 4;
+    if (g >= 3 * nr * nw) return;
+    uint c = g / nw, k0 = (g - c * nw) * 4, r = c / 3, p = c - 3 * r, i = ine[3 * rtri[r] + p];
+    for (uint d = 0; d < 4; d++) {
+        uint k = k0 + d;
+        utrb[c * NTH + k] = -ring_kp(rcoef, rccoef, ik, nr, c, ecos[k], esin[k]) * stb[i * NTH + k];
+    }
+}
+
+// adjoint, ring node pass: adds to the cotangent of u at each ring node q the
+// transpose of the turned reads of q by the ring codes of its triangles
+extern "C" __global__ void __launch_bounds__(GB)
+ring_adj_node2(const double *utrb, double *acb, const double *ecos, const double *esin, const uint *iter, const uint *rnodes,
+               const uint *rstart, const uint *rslot, RING_ARGS, uint nrn, uint ik, uint sub)
+{
+    uint g = blockIdx.x * blockDim.x + threadIdx.x;
+    if (g >= nrn * NTH) return;
+    uint jn = g / NTH, jd = g - jn * NTH, iq = rnodes[jn];
+    double acc = 0.0;
+    for (uint q = rstart[jn]; q < rstart[jn + 1]; q++) {
+        uint cm = rslot[q], r = cm / 3, m = cm - 3 * r;
+        for (uint p = 0; p < 3; p++) {
+            uint c = 3 * r + p, j = 9 * r + 3 * p + m, s = rshift[j];
+            double w = rw[j], ratio = rratio[j];
+            const double *c12 = rcoef + ((unsigned long long)ik * 3 * nr + c) * 12, *c6 = rccoef + 6 * c;
+            // directions k of the frame of p that read direction jd of q:
+            // (k + s) % NTH == jd with weight 1 - w, (k + s + 1) % NTH == jd with w
+            for (uint e = 0; e < 2; e++) {
+                double wt = e == 0 ? 1.0 - w : w;
+                if (wt == 0.0) continue;
+                uint k = (jd + 2 * NTH - s - e) % NTH;
+                if (sub >= iter[ik * NTH + k]) continue;
+                double cs = ecos[k], sn = esin[k];
+                double k1 = c12[0] * cs + c12[3] * sn + c6[0], k2 = c12[1] * cs + c12[4] * sn + c6[1], k3 = c12[2] * cs + c12[5] * sn + c6[2];
+                double kn = fmin(k1, 0.0) + fmin(k2, 0.0) + fmin(k3, 0.0);
+                double nm = -1.0 / fmin(-fl(1.1754944e-38f), kn);
+                double km = m == 0 ? k1 : (m == 1 ? k2 : k3);
+                double fa = c12[6 + m] * cs + c12[9 + m] * sn + c6[3 + m] + fmax(km, 0.0);
+                acc += nm * fa * ratio * wt * utrb[c * NTH + k];
+            }
+        }
+    }
+    acb[iq * NTH + jd] += acc;
 }
 
 // zero the cotangent of the listed nodes (the open boundary, the nodes the
