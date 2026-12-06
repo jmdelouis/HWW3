@@ -849,6 +849,11 @@ impl<F: Real> Model<F> {
             upload(&client, F::as_bytes(&w))
         };
         let upu = |v: &[u32]| client.create_from_slice(u32::as_bytes(v));
+        // HWW3_DEDICATED: the large work buffers of the propagation as
+        // dedicated allocations instead of pages of the pools (a measure of
+        // what the pools reserve beyond them)
+        let dedicated = std::env::var_os("HWW3_DEDICATED").is_some();
+        let emp = |b: usize| if dedicated { empty_buffer(&client, b) } else { client.empty(b) };
         // a device buffer of `n` zeros, without a host array of its size
         let zeros_dev = |n: usize| -> Handle {
             let h = empty_buffer(&client, n.max(1) * fb);
@@ -1158,9 +1163,9 @@ impl<F: Real> Model<F> {
             d_dw: upf(&dw),
             d_wn: upf(&wn),
             d_cg: upf(&cg),
-            d_gx: client.empty(nk * np * fb),
-            d_gy: client.empty(nk * np * fb),
-            d_coef: client.empty(nk * ne.max(1) * 12 * fb),
+            d_gx: emp(nk * np * fb),
+            d_gy: emp(nk * np * fb),
+            d_coef: emp(nk * ne.max(1) * 12 * fb),
             d_nflag: client.empty(np * 4),
             d_mlo: client.empty(np * 4),
             d_mhi: client.empty(np * 4),
@@ -1185,9 +1190,9 @@ impl<F: Real> Model<F> {
             d_iter: upu(&vec![1u32; nspec]),
             d_dtk: upf(&vec![cfg.dtg; nspec]),
             d_va: upva(&va),
-            d_ac: client.empty(np * nth * fb),
-            d_ac2: client.empty(np * nth * fb),
-            d_ut: client.empty(ne.max(1) * nth * fb),
+            d_ac: emp(np * nth * fb),
+            d_ac2: emp(np * nth * fb),
+            d_ut: emp(ne.max(1) * nth * fb),
             d_hs: client.empty(np * fb),
             d_t02: client.empty(np * fb),
             d_en: client.empty(np * fb),
@@ -1280,6 +1285,11 @@ impl<F: Real> Model<F> {
     fn dims(&self, n: usize) -> (CubeCount, CubeDim) {
         let b = self.cfg.block;
         (CubeCount::Static((n as u32).div_ceil(b).max(1), 1, 1), CubeDim::new_1d(b))
+    }
+
+    /// The memory the device holds for this client, pool by pool.
+    pub fn memory_report(&self) -> cubecl::MemoryReport {
+        self.client.memory_report(cubecl::MemoryScope::Device)
     }
 
     /// Wait for the launched kernels to finish.

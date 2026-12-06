@@ -22,6 +22,12 @@
 #           the sub-step counts);
 #   f64     HOURS64 h (default 3);
 #   tl      the f64 tangent along BETAMAX over HOURSTL h (default 1);
+#   prof64  f64 over HOURSPROF h from the restart of part f32 with --profile,
+#           and the memory of the device after the setup and the first step
+#           (HWW3_MEMREPORT: totals in the log, pools in prof64/memory_*.json);
+#   memded  f64 over 1 h from that restart with the large work buffers of
+#           the propagation as dedicated allocations (HWW3_DEDICATED), with
+#           the same report: what the pools reserve beyond the buffers;
 # each with its speed (s per model day), the peak of the GPU memory and the
 # hourly H_s checked for non-finite values; then
 #   regress grid v5 K=4 (DTMAX 600 s, fixed steps) against the build before
@@ -87,6 +93,14 @@ for part in $(echo ${PARTS:-f32 prof f64 tl regress adj} | tr "+" " "); do
       [ -f $O/rst_f32.ww3 ] || { echo "prof needs the restart of part f32"; continue; }
       IT=$(grep -o "continue with --itstep0 [0-9]*" $O/f32.log | awk '{print $4}')
       peak prof $B/hww3-prop run $G --restart $O/rst_f32.ww3 --itstep0 $IT $F --hours ${HOURSPROF:-2} --profile --out $O/prof ;;
+    prof64)
+      [ -f $O/rst_f32.ww3 ] || { echo "prof64 needs the restart of part f32"; continue; }
+      IT=$(grep -o "continue with --itstep0 [0-9]*" $O/f32.log | awk '{print $4}')
+      peak prof64 env HWW3_MEMREPORT=1 $B/hww3-prop run $G --restart $O/rst_f32.ww3 --itstep0 $IT $F --f64 --hours ${HOURSPROF:-2} --profile --out $O/prof64 ;;
+    memded)
+      [ -f $O/rst_f32.ww3 ] || { echo "memded needs the restart of part f32"; continue; }
+      IT=$(grep -o "continue with --itstep0 [0-9]*" $O/f32.log | awk '{print $4}')
+      peak memded env HWW3_MEMREPORT=1 HWW3_DEDICATED=1 $B/hww3-prop run $G --restart $O/rst_f32.ww3 --itstep0 $IT $F --f64 --hours 1 --out $O/memded ;;
     f64)
       peak f64 $B/hww3-prop run $G $IN --f64 --hours ${HOURS64:-3} --out $O/f64
       finite $O/f64 "hs_*" ;;

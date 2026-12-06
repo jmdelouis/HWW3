@@ -3798,3 +3798,73 @@ Checks:
   coastal nodes of grid v5 $K=4$ with the `&REF1` of IRI, the largest
   difference is 1.8e-10 of the largest value in single precision and 1.4e-10
   in double. The other nodes do not change.
+
+### The grid glob_hpx1024, its forcing and the GPU probe (6 December)
+
+**The grid.** Datarmor job 8023715 built `glob_hpx1024`:
+- 3,000,671 nodes: 1,959,415 at nside 512 and 1,041,256 at nside 1024;
+- 5,930,079 triangles, 652 components;
+- no open boundary;
+- an explicit step of at least 150 s away from the coast (`DTXY` 600 s, 4 sub-steps);
+- the spectrum and time steps of IRI, but `DTXY`.
+
+`hww3-pre frames` puts 2,161,749 nodes in the geographic frame, 413,121 in the north frame and 425,801 in the south frame.
+
+**Forcing.** Job 5831166 of `scripts/hpx_forcing_hpc.slurm` ran in 17 min on the CPU partition. It runs `hww3-pre remap` (`hww3_wave::remap`):
+- each node takes the field of the IRI grid that owns its place, by the ownership of `cal_obs_iri.py`;
+- the value is bilinear in that grid, and vectors are turned into the frame of the node.
+
+An IRI grid covers 2,996,073 of the nodes. The other 4,598 lie where the IRI grids have land and take the value of the nearest owned point. `scripts/hpx_forcing_check.py` checks the first time of the wind on 4,000 nodes:
+- the nodes of IRIGLOB-7M agree with an independent bilinear interpolation to 3e-4 m/s;
+- the nodes of ARC-15KM differ from their nearest owned point by 0.273 m/s RMS (0.255 m/s in the polar frames);
+- those of ANTARC-15KM differ by 0.169 m/s RMS (0.183 m/s in the polar frames).
+
+**The GPU probe** (`scripts/hpx_probe_hpc.slurm`, one A100 80 GB). The runs start from calm on 12 December 2018 00h. They use:
+- the forcing above;
+- the source parameters of the IRI namelists built for the grid;
+- the ice step of those namelists;
+- `REF1` on the unstructured grid: 73,841 coastal nodes, `REFCOAST` 0.05.
+
+| Job | Run | Model time | s per model day | GPU memory | Notes |
+|---|---|---|---|---|---|
+| 5831541 | f32, steps of 600 s | 6 h | 1,822 | 37.2 GB | `hww3-prop` did not read `DTMAX` of unstructured grids; restart of 15.6 GB written in 19.9 s |
+| 5831971 | f32, steps of 1,800 s (`DTMAX` 2,520 s) | 6 h | 1,727.5 | 37.2 GB | from calm: up to 311 source sub-steps per step in the young wind sea |
+| 5831971 | f32, `--profile`, from the restart at 06h | 2 h | 598.7 | 37.1 GB | sources 36.3 s (4.76 sub-steps per node and step), geographic 7.2 s, `ktp3` 4.0 s, forcing 1.1 s |
+| 5832296 | f64 | 3 h | 10,576.5 | 71.5 GB | the first 3 h from calm only; host memory 26.7 GB with the upload in chunks |
+| 5832296 | f64 tangent along `BETAMAX` | 1 h | does not fit | 74.8 GB, then the allocation of another 31.1 GB failed | |
+
+Without `--profile`, the device time is counted where the host waits for the device: in `iter`, where the sub-step counts are downloaded, and in `outputs`. `--profile` synchronises before timing each part.
+
+Per node, the f32 run at 598.7 s per model day costs about 1.2 times the IRI run (350 s per model day on 2,077,465 sea points). The sources take 73 % of it.
+
+The fixes found by the probe:
+- Unstructured grids now take the time steps of their `ww3_grid.nml`. With a `DTMAX` other than 600 s, they use the global steps of `W3WAVE`, two steps of 1,800 s per hour as in the IRI run; the 600 s steps had called the sources three times as often. The natl grids keep their fixed steps of 600 s.
+- The setup sends the spectra to the device in chunks of 64 M values. In one piece, the setup held the converted spectra, their copy in `create_from_slice` and the transfer at once, and job 5831971 ran out of memory at 131 GB of host memory.
+- The setup zeroes the tangent on the device.
+
+Checks in job 5832296:
+- Grid v5 $K=4$ (fixed steps of 600 s) is identical to the bit to the build before the direction frames: the 14 hourly files of 6 h of value, and the 8 files of 1 h of the f64 tangent along `BETAMAX`.
+- The dot products of two steps of `adj-step` on the aquaplanet, now with steps of 1,800 s: spectrum 4.5e-14, `BETAMAX` 1.5e-13, `SDSC2` 1.3e-13, `NLPROP` 2.4e-13; `BJGAM` is 0 on both sides, since there is no depth-induced breaking at 4,000 m.
+
+**The memory of the device.** The buffers on 3,000,671 nodes and 5,930,079 triangles, in GB, f64 / f32:
+
+| Buffer | Size | f64 | f32 |
+|---|---|---|---|
+| spectra `d_va` | NSPEC NSEA | 31.1 | 15.6 |
+| coefficients of the triangles `d_coef` | NK x triangles x 12 | 20.5 | 10.2 |
+| `d_ut` | triangles x NTH | 1.7 | 0.9 |
+| `d_wn`, `d_cg` | (NK + 2) NSEA each | 1.8 | 0.9 |
+| `d_gx`, `d_gy` | NK NSEA each | 1.7 | 0.9 |
+| `d_ac`, `d_ac2` | NTH NSEA each | 1.7 | 0.9 |
+| other (node arrays, source kernel, pools) | | 12.9 | 7.9 |
+| **value run, measured** | | **71.5** | **37.2** |
+| tangent `d_vad`, `d_dac`, `d_dac2`, `d_dut` | | 34.6 | 17.3 |
+| **tangent run** | | **about 106** | **about 55** |
+
+So the f64 tangent run needs about 106 GB, against 80 GB on the device. The ways to make it fit:
+- **The coefficients per frequency.** Compute `d_coef` for each frequency before its sweeps, as the sub-step counts already are, instead of holding all 36 frequencies. This saves 19.9 GB, leaving about 86 GB.
+  - Recovering what the pools reserve beyond the buffers, up to the 12.9 GB of "other", would bring it to 73–86 GB. `HWW3_DEDICATED` measures that part.
+  - A band at nside 1024 of at most 0.57 M nodes instead of 1.04 M would also bring it under 76 GB.
+- **f32 tangents** would take about 55 GB. They were rejected on grid v5: over 156 h along `BETAMAX`, the altimeter column of the Jacobian was 25.8 % off (cosine 0.967), $dJ/d\ln$ `BETAMAX` was 6.9 % off, and some nodes blew up.
+- **Single-precision storage with double-precision arithmetic** for the spectra, their tangent and the coefficients would take about 65 GB. It means refactoring every kernel.
+- **A grid at nside 512 everywhere** (about 2.22 M nodes) would still need about 78 GB.

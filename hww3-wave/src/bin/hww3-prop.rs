@@ -409,6 +409,18 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
     m.profile = a.flags.contains("--profile");
     m.sync();
     let setup = t0.elapsed().as_secs_f64();
+    // HWW3_MEMREPORT: the memory of the device after the setup and after
+    // the first step (totals here, pools in OUT/memory_<when>.json)
+    let memreport = std::env::var_os("HWW3_MEMREPORT").is_some();
+    let report = |m: &Model<F>, when: &str| -> Result<()> {
+        let r = m.memory_report();
+        println!("memory of the device {when}: {:?}", r.usage());
+        std::fs::write(out.join(format!("memory_{when}.json")), serde_json::to_string_pretty(&r)?)?;
+        Ok(())
+    };
+    if memreport {
+        report(&m, "setup")?;
+    }
     let start = m.time;
     let stop = match a.opts.get("--stop") {
         Some(s) => Time::parse(s)?,
@@ -467,6 +479,10 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
     while m.time < stop {
         if probe.is_empty() {
             m.step()?;
+            if memreport && steps == 0 {
+                m.sync();
+                report(&m, "step1")?;
+            }
         } else {
             use std::io::Write;
             let (parts, checks) = m.step_probed(&probe, check)?;
