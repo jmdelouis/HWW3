@@ -3473,3 +3473,37 @@ a trajectory that is not smooth there. They say nothing about a step of
 0.1 in ln p, whose effect saturates at centimetres. The screen leaves them
 out. A calibration driven by the adjoint alone would need another way to
 keep them out, since it has no derivative per row.
+
+### The tangents of iteration 1 and its step (6 December)
+
+Jean-Marc froze `BJGAM` at 1.00565 for iteration 1. The twelve tangents
+of `BETAMAX`, `SDSC2` and `NLPROP` at the point of the first step (jobs
+5766256 to 5788358, 35 to 38 min each) give J 265,226.4, the same as the
+value runs of that step. The spikes are much weaker at the lower
+`BETAMAX`:
+
+| window | altimeter blocks above 10, it0 → it1 | buoy H_s hours | T_m02 hours | largest derivative, it0 → it1 |
+|---|---|---|---|---|
+| 1 January | 457 → 177 | 0 → 23 | 3 → 45 | 5.6e9 → 1.5e7 m |
+| 9 January | 4,808 → 1,675 | 788 → 466 | 612 → 398 | 1.5e33 → 1.3e16 m |
+| 17 January | 482 → 251 | 215 → 75 | 102 → 62 | 2.0e31 → 4.2e9 m |
+| 25 January | 2,085 → 504 | 0 → 0 | 14 → 0 | 1.9e25 → 6.0e6 m |
+
+The merge of the four windows and `cal_gn.py --names BETAMAX+NLPROP+SDSC2`,
+from the ln p of the first step:
+
+| D | rows left out (altimeters / buoy H_s / T_m02) | `BETAMAX` | `NLPROP` | `SDSC2` | predicted J over the kept rows |
+|---|---|---|---|---|---|
+| 5 | 2,994 / 589 / 601 | ×0.904 | ×1.117 | ×0.989 | −3.8 % |
+| 10 | 2,607 / 564 / 505 | ×0.928 | ×1.036 | ×0.998 | −3.1 % |
+| 20 | 2,441 / 540 / 473 | ×0.946 | ×0.979 | ×0.989 | −2.3 % |
+
+The step of D = 10 brings `BETAMAX` to 1.22130 (×0.778 of $p_0$), `NLPROP`
+to ×0.923 and `SDSC2` to ×0.868, J over the kept rows from 258,620.8 to
+250,711.1 predicted. The gradient along `BETAMAX` has halved (+8.5e4
+against +1.7e5).
+
+`BETAMAX` goes down at every D. `NLPROP` changes sign with D, so its move
+is set by the rows just below the screen rather than by the formal error
+(standard deviation of ln p 0.0046). Its value runs (`TAG=it2`) decide
+it.

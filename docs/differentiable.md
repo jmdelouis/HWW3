@@ -1484,7 +1484,11 @@ The data, on hpc:
   gradients come from the spikes, one growing mode. The adjoint gives
   0.0945 times the tangent for all three, because the tangent run and the
   adjoint's value passes follow trajectories that differ by round-off,
-  and by up to 2 cm at the spike nodes.
+  and by up to 2 cm at the spike nodes. At the point of the first step the
+  spikes are much weaker (2,607 altimeter blocks above 10 against 7,832,
+  at most 1.3e16 m against 1.5e33 m). The second step (`BETAMAX` 1.22130,
+  `NLPROP` ×0.923, `SDSC2` ×0.868, J −3.1 % predicted) waits for its
+  value runs.
 
 The tools are ready on CPU:
 - `cal_obs_iri.py` applies the operators of `cal_obs.py` on the three
