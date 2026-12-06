@@ -33,6 +33,7 @@ documented and the CI builds the documentation with warnings as errors.
 | `grid` | no | HWW3 grid reader (`Grid`, `Spectrum`), lon/lat box cut |
 | `geom` | no | `Geometry`: normals, `PDLIB_SI`, boundary flags, velocities, `ITER`; `Geometry::with_frames` and `Ring`, the triangles of a grid with direction frames whose nodes lie in different frames |
 | `frames` | no | `Frames`: the direction frame of each node of a grid that contains a pole (geographic below 45°, rotated pole beyond), `make`, `read`, `write`, `coords`, `gamma` |
+| `remap` | no | `Remap`, `SrcGrid`, `KdTree`: the forcing of an unstructured grid from the forcing files of the grids of a `ww3_multi` run at their sea points, each node taking the field of the grid that owns its place (the ownership of `scripts/cal_obs_iri.py`), bilinear in that grid |
 | `spec` | no | `Spec` (spectral grid of `W3GRID`), `wavnu3`, `node_wavenumbers` |
 | `ww3io` | no | `Restart` (`read`, `write`, `calm`), `FieldFile`, `FieldWriter`, `NestFile`, `NestWriter`, `SeqFile`, `Time` |
 | `reference` | no | `step`: `PDLIB_W3XYPFSN2` on the CPU in double precision |
@@ -78,6 +79,10 @@ For grids with direction frames:
   heading; `--background HS`, an isotropic sea state under it).
 - `hww3-prop check-geo --ik K` checks one geographic step of frequency K
   against `cpu::geo_step_frames` when the grid has frames.
+- `hww3-pre remap GRID_DIR --field wind|current|ice --grids D1,D2,D3
+  --files F1,F2,F3 --out FILE.ww3 [--owner OWNER.u8]` writes the forcing of
+  the grid from the forcing files of the IRI grids at their sea points
+  (`hww3_wave::remap`), with vectors turned into the frames of the nodes.
 
 For `REF1` on unstructured grids:
 - `hww3-prop run --ref1-ug` runs it after the source terms, with the
@@ -96,6 +101,8 @@ For `REF1` on unstructured grids:
 | `aquaplanet_bathy.py` | a global bathymetry of uniform depth, for the aquaplanet of `configs/aqua128_hpc.json` |
 | `hpx_frames_test_hpc.slurm` | GPU tests of the direction frames and of `REF1` on unstructured grids (geographic step against the CPU, `check-ref1`, bit-for-bit regression on grid v5, dot products, swell packets across the pole) |
 | `hpx_packet_check.py` | scores of the swell-packet runs: energy, centroid against the great circle, peak, width, heading |
+| `hpx_forcing_hpc.slurm` | the inputs of a run on a global HEALPix grid on the CPU partition: direction frames, the source parameters of the IRI namelists, and the forcing of the IRI run remapped onto the nodes (`hww3-pre remap`), then `hpx_forcing_check.py` |
+| `hpx_forcing_check.py` | independent check of the remapped wind on a sample of nodes: bilinear interpolation in the regular IRI grid, nearest owned point of the polar grids, vectors back from the frames of the nodes |
 | `natl_extract.sh`, `extract_zoom.py` | plotting subsets of a grid |
 | `plot_levels.py`, `plot_cells_tris.py`, `plot_mesh.py` | grid figures |
 | `build_ww3.pbs` / `build_ww3_hpc.slurm` | build WW3 and its dependencies (Datarmor / hpc) |

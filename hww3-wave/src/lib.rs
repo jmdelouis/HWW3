@@ -57,6 +57,7 @@ pub mod prnc;
 pub mod pro3;
 pub mod ref1;
 pub mod reference;
+pub mod remap;
 pub mod sources;
 pub mod spec;
 pub mod structgrid;

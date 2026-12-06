@@ -88,6 +88,23 @@
 //!     every node also holds an isotropic sea state of H_s = HS (a Gaussian
 //!     in frequency around 0.1 Hz, 0.02 Hz wide, over a floor of 1e-6 of its
 //!     peak), so that no bin of any spectrum is zero.
+//! hww3-pre remap <grid dir> --field wind|current|ice --grids D1,D2,... --files F1,F2,...
+//!     --out FILE.ww3 [--start YYYYMMDDHHMMSS] [--stop YYYYMMDDHHMMSS] [--owner OWNER.u8]
+//!     The forcing of the grid taken from the forcing files of the grids of a
+//!     ww3_multi run at their sea points (the forcing_long files of the IRI
+//!     run, as hww3-pre field-struct writes them; hww3_wave::remap). D1 is
+//!     the grid directory of the UQ scheme of the regular grid, the others
+//!     those of the polar grids; F1, F2, ... their files in the same order,
+//!     '-' for a grid without one (ice 0 where that grid owns the place).
+//!     Each node takes the field of the grid that owns its place, as in
+//!     scripts/cal_obs_iri.py, interpolated bilinearly in that grid; vectors,
+//!     in geographic components in the files, are turned into the frame of
+//!     each node on a grid with direction frames (hww3-pre frames first).
+//!     --owner writes the owner of each node (the index of its grid in
+//!     --grids, plus 128 when no grid lies within its spacing). The times
+//!     written are those of the window, with the last time before --start
+//!     and the first after --stop when these fall between two times of the
+//!     files, so that the run can interpolate over the whole window.
 //! ```
 
 use anyhow::{bail, Context, Result};
@@ -882,6 +899,188 @@ fn frames(a: &Args) -> Result<()> {
     Ok(())
 }
 
+/// The positions of the nodes of a grid directory (geographic, on a grid
+/// with direction frames) and the angle of the frame of each node.
+fn node_positions(dir: &Path) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+    let raw = dir.join("raw");
+    let rd = |n: &str| -> Result<Vec<f64>> {
+        let b = std::fs::read(raw.join(n)).with_context(|| format!("read {}", raw.join(n).display()))?;
+        Ok(b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect())
+    };
+    if raw.join("angle.f64").exists() {
+        Ok((rd("lon_geo.f64")?, rd("lat_geo.f64")?, rd("angle.f64")?))
+    } else {
+        let lon = rd("lon.f64")?;
+        let n = lon.len();
+        Ok((lon, rd("lat.f64")?, vec![0.0; n]))
+    }
+}
+
+fn remap(a: &Args) -> Result<()> {
+    use hww3_wave::remap::{unit, How, Remap, SrcGrid};
+    let dir = PathBuf::from(a.pos.first().context("remap needs the grid directory")?);
+    let field = a.opts.get("--field").context("remap needs --field wind|current|ice")?.as_str();
+    let id = match field {
+        "wind" => "WND",
+        "current" => "CUR",
+        "ice" => "ICE",
+        f => bail!("remap: field {f} (wind, current or ice)"),
+    };
+    let gdirs: Vec<&str> = a.opts.get("--grids").context("remap needs --grids")?.split(',').collect();
+    let files: Vec<&str> = a.opts.get("--files").context("remap needs --files")?.split(',').collect();
+    anyhow::ensure!(gdirs.len() == files.len(), "{} grids for {} files", gdirs.len(), files.len());
+    let out = PathBuf::from(a.opts.get("--out").context("remap needs --out")?);
+    let start = a.opts.get("--start").map(|s| Time::parse(s)).transpose()?;
+    let stop = a.opts.get("--stop").map(|s| Time::parse(s)).transpose()?;
+    let t0 = Instant::now();
+    let (lon, lat, angle) = node_positions(&dir)?;
+    let n = lon.len();
+    let rotated = angle.iter().any(|&v| v != 0.0);
+    let grids: Vec<SrcGrid> = gdirs.iter().map(|d| SrcGrid::read(Path::new(d))).collect::<Result<_>>()?;
+    let nodes: Vec<[f64; 3]> = lon.iter().zip(&lat).map(|(&x, &y)| unit(x, y)).collect();
+    let r = Remap::build(&grids, &nodes);
+    println!(
+        "remap {field}: {n} nodes{}; {:.1} s to build",
+        if rotated { " with direction frames" } else { "" },
+        t0.elapsed().as_secs_f64()
+    );
+    for (gi, g) in grids.iter().enumerate() {
+        let own = r.owner.iter().filter(|&&o| o as usize == gi).count();
+        let far = r.owner.iter().zip(&r.far).filter(|(&o, &f)| o as usize == gi && f).count();
+        let near = r.owner.iter().zip(&r.how).filter(|(&o, &h)| o as usize == gi && h == How::Nearest).count();
+        let mut d: Vec<f64> = r.owner.iter().zip(&r.dist).filter(|(&o, _)| o as usize == gi).map(|(_, &d)| d).collect();
+        d.sort_by(|x, y| x.total_cmp(y));
+        let q = |f: f64| if d.is_empty() { f64::NAN } else { d[((d.len() - 1) as f64 * f) as usize] };
+        println!(
+            "  {} ({} x {}, {} sea points, {} owned{}): {own} nodes, {far} with no grid within its spacing, {near} from the nearest owned point; distance to the nearest owned point in spacings: median {:.2}, 99 % {:.2}, max {:.2}; file {}",
+            g.name,
+            g.nx,
+            g.ny,
+            g.sea.len(),
+            r.owned[gi].iter().filter(|&&o| o).count(),
+            if gi == 0 { format!(", {} active points covered by a polar grid", r.covered) } else { String::new() },
+            q(0.5),
+            q(0.99),
+            q(1.0),
+            files[gi]
+        );
+    }
+    if let Some(o) = a.opts.get("--owner") {
+        let b: Vec<u8> = r.owner.iter().zip(&r.far).map(|(&o, &f)| o + if f { 128 } else { 0 }).collect();
+        std::fs::write(o, b).with_context(|| format!("write {o}"))?;
+    }
+    let mut ff: Vec<Option<FieldFile>> = vec![];
+    for (gi, f) in files.iter().enumerate() {
+        if *f == "-" {
+            anyhow::ensure!(id == "ICE", "remap {field}: every grid needs a file");
+            ff.push(None);
+            continue;
+        }
+        let x = FieldFile::open(Path::new(f))?;
+        anyhow::ensure!(x.id == id, "{f}: field {} for {id}", x.id);
+        anyhow::ensure!(x.nx * x.ny == grids[gi].sea.len(), "{f}: {} x {} values for {} sea points of {}", x.nx, x.ny, grids[gi].sea.len(), grids[gi].name);
+        ff.push(Some(x));
+    }
+    anyhow::ensure!(ff.iter().any(|f| f.is_some()), "remap: no file");
+    let nfield = if id == "ICE" { 1 } else { 2 };
+    let mut fw = FieldWriter::create(&out, id, n, 1, UNGTYPE)?;
+    let (mut nw, mut first, mut last): (usize, Option<Time>, Option<Time>) = (0, None, None);
+    // the times of the window, with the last one before --start and the first
+    // one after --stop when those fall between two times of the files, so
+    // that the run can interpolate in time over the whole window (the
+    // currents are daily)
+    let mut prev: Option<(Time, Vec<Option<Vec<Vec<f32>>>>)> = None;
+    loop {
+        let mut t: Option<Time> = None;
+        let mut vals: Vec<Option<Vec<Vec<f32>>>> = vec![];
+        let mut end = false;
+        for (gi, f) in ff.iter_mut().enumerate() {
+            match f {
+                None => vals.push(None),
+                Some(f) => match f.next()? {
+                    None => {
+                        end = true;
+                        vals.push(None);
+                    }
+                    Some((ti, v)) => {
+                        if let Some(t) = t {
+                            anyhow::ensure!(t == ti, "{}: time {ti} where the others are at {t}", files[gi]);
+                        }
+                        t = Some(ti);
+                        vals.push(Some(v));
+                    }
+                },
+            }
+        }
+        if end {
+            anyhow::ensure!(vals.iter().zip(&ff).all(|(v, f)| v.is_none() || f.is_none()), "remap: the files end at different times");
+            break;
+        }
+        let t = t.unwrap();
+        if start.is_some_and(|s| t < s) {
+            prev = Some((t, vals));
+            continue;
+        }
+        let mut todo = vec![];
+        if nw == 0 {
+            if let (Some(s), Some(p)) = (start, prev.take()) {
+                if t > s {
+                    todo.push(p);
+                }
+            }
+        }
+        let lastw = todo.last().map(|p| p.0).or(last);
+        let past = stop.filter(|&e| t > e);
+        match past {
+            Some(e) => {
+                if lastw.map_or(true, |l| l < e) {
+                    todo.push((t, vals));
+                }
+            }
+            None => todo.push((t, vals)),
+        }
+        for (tw, vw) in todo {
+            let mut f: Vec<Vec<f32>> = (0..nfield)
+                .map(|c| {
+                    let src: Vec<Option<&[f32]>> = vw.iter().map(|v| v.as_ref().map(|v| v[c].as_slice())).collect();
+                    r.apply(&src)
+                })
+                .collect();
+            if rotated && nfield == 2 {
+                for i in 0..n {
+                    let (u, v) = rotate_vector(f[0][i] as f64, f[1][i] as f64, angle[i]);
+                    f[0][i] = u as f32;
+                    f[1][i] = v as f32;
+                }
+            }
+            if nw == 0 {
+                for (c, x) in f.iter().enumerate() {
+                    let (mn, mx) = x.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+                    let mean = x.iter().map(|&v| v as f64).sum::<f64>() / n as f64;
+                    println!("  {tw} component {c}: min {mn:.4}, mean {mean:.4}, max {mx:.4}");
+                }
+            }
+            fw.write(tw, &f)?;
+            first.get_or_insert(tw);
+            last = Some(tw);
+            nw += 1;
+        }
+        if past.is_some() {
+            break;
+        }
+    }
+    anyhow::ensure!(nw > 0, "remap {field}: no time of the files in the window");
+    fw.finish()?;
+    println!(
+        "{nw} times ({} to {}) written to {} in {:.1} s",
+        first.map_or("-".to_string(), |t| t.to_string()),
+        last.map_or("-".to_string(), |t| t.to_string()),
+        out.display(),
+        t0.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let a = parse()?;
     match a.cmd.as_str() {
@@ -896,6 +1095,7 @@ fn main() -> Result<()> {
         "restart-struct" => restart_struct(&a),
         "restart-uq" => restart_uq(&a),
         "field-struct" => field_struct(&a),
+        "remap" => remap(&a),
         other => bail!("unknown command {other}"),
     }
 }
