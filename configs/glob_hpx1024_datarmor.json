@@ -1,16 +1,15 @@
 {
-  "name": "glob_hpx4096",
+  "name": "glob_hpx1024",
   "domain": {
     "lon_min": -180.0,
     "lon_max": 180.0,
     "lat_min": -90.0,
-    "lat_max": 90.0,
-    "edge": "coast"
+    "lat_max": 90.0
   },
   "ellipsoid": "wgs84",
   "nside_min": 512,
-  "nside_max": 4096,
-  "max_level_span": 3,
+  "nside_max": 1024,
+  "max_level_span": 1,
   "refine_bathy": {
     "wl": 100.0,
     "slp": 10.0,
@@ -27,7 +26,7 @@
   "keep_largest_component": true,
   "keep_components_at": [[18.0, 35.0], [34.0, 43.0], [36.5, 46.0], [28.0, 40.75], [19.0, 57.0]],
   "bathy": "../data/gebco/global/meta.json",
-  "output_dir": "../grids/glob_hpx4096",
+  "output_dir": "../grids/glob_hpx1024",
   "quality": {
     "min_angle_deg": 20.0,
     "max_angle_deg": 130.0,

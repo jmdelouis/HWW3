@@ -4,13 +4,12 @@
     "lon_min": -180.0,
     "lon_max": 180.0,
     "lat_min": -90.0,
-    "lat_max": 90.0,
-    "edge": "coast"
+    "lat_max": 90.0
   },
   "ellipsoid": "wgs84",
   "nside_min": 512,
-  "nside_max": 1024,
-  "max_level_span": 1,
+  "nside_max": 4096,
+  "max_level_span": 3,
   "refine_bathy": {
     "wl": 100.0,
     "slp": 10.0,

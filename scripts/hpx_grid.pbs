@@ -2,11 +2,12 @@
 #PBS -N hww3_hpxgrid
 #PBS -q omp
 #PBS -l select=1:ncpus=28:mem=120g
-#PBS -l walltime=04:00:00
+#PBS -l walltime=08:00:00
 #PBS -j oe
 #PBS -o /home1/scratch/jmdeloui/HWW3/logs/hpx_grid.log
 # Build the global HEALPix grid on Datarmor (PBS), from the global GEBCO.
 #   qsub -v CFG=configs/glob_hpx_datarmor.json,GRID=grids/glob_hpx scripts/hpx_grid.pbs
+# (nside 512 to 4096; configs/glob_hpx1024_datarmor.json with GRID=grids/glob_hpx1024 for 512 to 1024)
 # Reads GEBCO_2024.nc from datawork (GEBCO), writes only under $R (scratch):
 # data/gebco/global (raw f32 of the whole GEBCO, 15 GB), the grid in $GRID
 # and its summary ${GRID}_summary.json. The crate is built from
