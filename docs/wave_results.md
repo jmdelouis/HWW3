@@ -3882,3 +3882,13 @@ Jean-Marc chose this way (A1), with `glob_hpx1024` unchanged:
 - The large work buffers are dedicated allocations.
 
 The coefficients are the same values as when all frequencies were kept, so the results should not change to the bit.
+
+Job 5832509 checked the change:
+- **f64 tangent.** It now fits on `glob_hpx1024`: 75.15 GB in use, 75.26 GB reserved, and a peak of 73,469 MiB of the 81,920 MiB of the device.
+- **Speed.** It runs at 3,629.4 s per model day from the restart at 06h (sources 127.3 s, geographic 12.9 s, `ktp3` 9.1 s for two steps of 1,800 s). A window of 36 h therefore takes about 1.5 h, and runs as two jobs: the second continues from the state the first writes at mid-window (`--state-out`, `--state-in`).
+- **f32 memory.** The f32 run peaks at 20.1 GB instead of 37.2 GB.
+- **Identical to the bit:**
+  - grid v5 $K=4$ against the build before the frames, in value (14 files) and f64 tangent (8 files);
+  - `glob_hpx1024` in f32 against the build before the change;
+  - the aquaplanet in f64 tangent against the build before the change.
+- **Adjoint.** The dot products of `adj-step` on the aquaplanet are unchanged: 4.5e-14 to 2.4e-13, and `BJGAM` 0 on both sides.
