@@ -429,6 +429,85 @@ pub fn geo_freq(g: &GeoFreq, va: &mut [f32], nth: usize) -> Vec<u32> {
     iters
 }
 
+/// One geographic step `dt` of every direction of frequency `ik` of a grid
+/// with direction frames, in double precision, without currents nor open
+/// boundary: `ac` (`[np nth]`) is `AC = VA CLATS / CG` of each node in its
+/// own frame. The triangles of one frame are as [`geo_freq`]; vertex `p` of a
+/// ring triangle ([`crate::geom::Ring`]) takes its part in its own frame,
+/// from the velocities and the turned values (`ratio` times the direction
+/// interpolation) of the other vertices. All directions take `it`
+/// sub-steps of `dt / it` (`Geometry::max_iter` for the step of the
+/// geometry); returns `it`.
+pub fn geo_step_frames(geo: &crate::geom::Geometry, ik: usize, ac: &mut [f64], dt: f64, it: u32) -> u32 {
+    let (np, ne, nth) = (geo.np, geo.ne, geo.nth);
+    let thr = f32::MIN_POSITIVE as f64;
+    let dts = dt / it as f64;
+    let cx = &geo.cx[ik * np..(ik + 1) * np];
+    let cy = &geo.cy[ik * np..(ik + 1) * np];
+    // K, NM and FLALL of a triangle for one direction, from the velocities
+    // (vx, vy) of its vertices and its normals n6
+    let tri_k = |vx: [f64; 3], vy: [f64; 3], n6: &[f64]| -> ([f64; 3], f64, [f64; 3]) {
+        let (l0, l1) = ((vx[0] + vx[1] + vx[2]) / 6.0, (vy[0] + vy[1] + vy[2]) / 6.0);
+        let k = [l0 * n6[0] + l1 * n6[1], l0 * n6[2] + l1 * n6[3], l0 * n6[4] + l1 * n6[5]];
+        let nm = -1.0 / (-thr).min(k.iter().map(|&x| x.min(0.0)).sum::<f64>());
+        let kp = [k[0].max(0.0), k[1].max(0.0), k[2].max(0.0)];
+        let dotn = |i: usize, q: usize| vx[i] * n6[2 * q] + vy[i] * n6[2 * q + 1];
+        let (fl11, fl12) = (dotn(1, 0), dotn(2, 0));
+        let (fl21, fl22) = (dotn(2, 1), dotn(0, 1));
+        let (fl31, fl32) = (dotn(0, 2), dotn(1, 2));
+        let (fl111, fl112) = (2.0 * fl11 + fl12, 2.0 * fl12 + fl11);
+        let (fl211, fl212) = (2.0 * fl21 + fl22, 2.0 * fl22 + fl21);
+        let (fl311, fl312) = (2.0 * fl31 + fl32, 2.0 * fl32 + fl31);
+        (kp, nm, [(fl311 + fl212) / 6.0 + kp[0], (fl111 + fl312) / 6.0 + kp[1], (fl211 + fl112) / 6.0 + kp[2]])
+    };
+    for _ in 0..it {
+        let u = ac.to_vec();
+        let mut st = vec![0f64; np * nth];
+        for e in 0..ne {
+            if geo.ring.as_ref().is_some_and(|rg| rg.of_tri[e] != u32::MAX) {
+                continue;
+            }
+            let ni = [geo.ine[3 * e] as usize, geo.ine[3 * e + 1] as usize, geo.ine[3 * e + 2] as usize];
+            let n6 = &geo.ien[6 * e..6 * e + 6];
+            for k in 0..nth {
+                let vx = ni.map(|i| cx[i] * geo.ecos[k]);
+                let vy = ni.map(|i| cy[i] * geo.esin[k]);
+                let (kp, nm, fl) = tri_k(vx, vy, n6);
+                let ut = nm * (fl[0] * u[ni[0] * nth + k] + fl[1] * u[ni[1] * nth + k] + fl[2] * u[ni[2] * nth + k]);
+                for q in 0..3 {
+                    st[ni[q] * nth + k] += kp[q] * (u[ni[q] * nth + k] - ut);
+                }
+            }
+        }
+        if let Some(rg) = &geo.ring {
+            for (r, &e) in rg.tris.iter().enumerate() {
+                let e = e as usize;
+                let ni = [geo.ine[3 * e] as usize, geo.ine[3 * e + 1] as usize, geo.ine[3 * e + 2] as usize];
+                for p in 0..3 {
+                    let n6 = &rg.ien[18 * r + 6 * p..18 * r + 6 * p + 6];
+                    let rat = [0, 1, 2].map(|q| rg.ratio[9 * r + 3 * p + q]);
+                    for k in 0..nth {
+                        let vx = [0, 1, 2].map(|q| cx[ni[q]] / rat[q] * geo.ecos[k]);
+                        let vy = [0, 1, 2].map(|q| cy[ni[q]] * geo.esin[k]);
+                        let (kp, nm, fl) = tri_k(vx, vy, n6);
+                        let uq = [0, 1, 2].map(|q| rat[q] * rg.read(r, p, q, &u[ni[q] * nth..(ni[q] + 1) * nth], k));
+                        let ut = nm * (fl[0] * uq[0] + fl[1] * uq[1] + fl[2] * uq[2]);
+                        st[ni[p] * nth + k] += kp[p] * (u[ni[p] * nth + k] - ut);
+                    }
+                }
+            }
+        }
+        for i in 0..np {
+            let dtsi = dts / geo.si[i];
+            for k in 0..nth {
+                let m = geo.m(i, k);
+                ac[i * nth + k] = (u[i * nth + k] - dtsi * st[i * nth + k] * (1 - geo.iobpa[i]) as f64).max(0.0) * m;
+            }
+        }
+    }
+    it
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

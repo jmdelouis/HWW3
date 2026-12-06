@@ -368,7 +368,9 @@ fn node_value_d<F: Float>(ui: F, st: F, dt: F, sa: F, m: F, active: bool, bnd: b
 
 /// [`crate::prop::geo_node_x4()`] with its tangent: `u`, `ut` the values and
 /// `du`, `dut` their tangents (from [`crate::prop::geo_tri_x4()`] applied to
-/// each), written to `out` and `dout`.
+/// each), written to `out` and `dout`. A ring node adds `strg` and `dstrg`,
+/// [`crate::prop::ring_node_x4()`] of the values and of the tangents (from
+/// [`crate::prop::ring_tri_x4()`] of each), as the value kernel does.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
 pub fn geo_node_x4_tl<F: Float>(
@@ -389,6 +391,9 @@ pub fn geo_node_x4_tl<F: Float>(
     mhi: &[u32],
     start: &[u32],
     slot: &[u32],
+    ridx: &[u32],
+    strg: &[F],
+    dstrg: &[F],
     bidx: &[u32],
     bb0: &[F],
     bbn: &[F],
@@ -463,6 +468,19 @@ pub fn geo_node_x4_tl<F: Float>(
             ds2 += k2p * (du2 - dut[r + 2]);
             ds3 += k3p * (du3 - dut[r + 3]);
         }
+        // the ring triangles of a ring node: crate::prop::ring_node_x4 of the
+        // values and of the tangents
+        let jr = ridx[i];
+        let inr = jr != 0xffff_ffffu32;
+        let rb = select(inr, jr as usize, 0usize) * nth + k0;
+        st0 = select(inr, st0 + strg[rb], st0);
+        st1 = select(inr, st1 + strg[rb + 1], st1);
+        st2 = select(inr, st2 + strg[rb + 2], st2);
+        st3 = select(inr, st3 + strg[rb + 3], st3);
+        ds0 = select(inr, ds0 + dstrg[rb], ds0);
+        ds1 = select(inr, ds1 + dstrg[rb + 1], ds1);
+        ds2 = select(inr, ds2 + dstrg[rb + 2], ds2);
+        ds3 = select(inr, ds3 + dstrg[rb + 3], ds3);
         let wlo = mlo[i];
         let whi = mhi[i];
         let sa = si_inv[i] * (one - F::cast_from((whi >> 31u32) & 1u32));

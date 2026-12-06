@@ -1,0 +1,72 @@
+#!/bin/bash
+#SBATCH -J hww3_frames
+#SBATCH -p gpu
+#SBATCH --gres=gpu:a100:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=48G
+#SBATCH -t 00:45:00
+#SBATCH -o /scratch/jmdeloui/HWW3/src_hpx/logs/frames_%j.log
+# Tests of the direction frames (hww3_wave::frames) on the GPU, in
+# /scratch/jmdeloui/HWW3/src_hpx (grids/aqua128: the nside-128 aquaplanet of
+# configs/aqua128_hpc.json with hww3-pre frames, split 45):
+#   checkgeo  one geographic step of the band of the packet on the GPU
+#             against the CPU reference cpu::geo_step_frames (f32 and f64);
+#   packet    propagation only (no wind, no sources) of a swell packet
+#             (0.08 Hz, H_s 3 m, 3 deg wide and spread) from 70N 0E to the
+#             north across the pole, of the same packet from 0N 0E to the
+#             east, and of the first on the grid with the split at 60 deg,
+#             132 h each, hourly H_s in packet_<name>/;
+#   regress   6 h of grid v5 K=4 with sources from the restart of M1, with
+#             this build and with the build of the branch before the frames
+#             ($BASE): the hourly H_s must be identical to the bit.
+#   sbatch --nice=100 --export=ALL,MODE=checkgeo scripts/hpx_frames_test_hpc.slurm
+#   sbatch --nice=100 --export=ALL,MODE=packet scripts/hpx_frames_test_hpc.slurm
+#   sbatch --nice=100 --export=ALL,MODE=regress scripts/hpx_frames_test_hpc.slurm
+S=/scratch/jmdeloui/HWW3
+X=$S/src_hpx
+B=${BIN:-$S/target_hpx/release}
+BASE=${BASE:-$S/target_hpx_base/release}
+G=$X/grids/aqua128
+: ${MODE:?set MODE (checkgeo, packet or regress)}
+source /etc/profile.d/modules.sh
+module load cuda/13.0.0
+export CUDA_PATH=$(dirname $(dirname $(which nvcc)))
+export RAYON_NUM_THREADS=$SLURM_CPUS_PER_TASK
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
+cd $X || exit 1
+case $MODE in
+  checkgeo)
+    for p in "" --f64; do
+      $B/hww3-prop check-geo $G --restart $G/packet_70N.ww3 --start 20190101000000 --ik 9 $p || exit 1
+    done ;;
+  packet)
+    [ -f $G/packet_eq.ww3 ] || $B/hww3-pre packet $G --out $G/packet_eq.ww3 --lon 0 --lat 0 --dir 0 --freq 0.08 --hs 3 --width 3 --spread 3
+    G60=$X/grids/aqua128_s60
+    if [ ! -f $G60/raw/frame.u8 ]; then
+      rm -rf ${G60:?}; mkdir -p $G60/raw; cp $G/ww3_grid.nml $G60/
+      for f in depth.f64 tri.u32 obc.u32 lon_geo.f64 lat_geo.f64; do [ -f $G/raw/$f ] && cp $G/raw/$f $G60/raw/; done
+      mv $G60/raw/lon_geo.f64 $G60/raw/lon.f64; mv $G60/raw/lat_geo.f64 $G60/raw/lat.f64
+      $B/hww3-pre frames $G60 --split 60 || exit 1
+      $B/hww3-pre packet $G60 --out $G60/packet_70N.ww3 --lon 0 --lat 70 --dir 90 --freq 0.08 --hs 3 --width 3 --spread 3
+    fi
+    for r in "70N $G" "eq $G" "70N_s60 $G60"; do
+      set -- $r; name=$1; grid=$2; rst=$grid/packet_${name%_s60}.ww3
+      O=$X/packet_$name; rm -rf ${O:?}; mkdir -p $O
+      SECONDS=0
+      $B/hww3-prop run $grid --restart $rst --start 20190101000000 --hours 132 --out $O | tail -3
+      echo "packet $name: $SECONDS s"
+    done ;;
+  regress)
+    V=$S/grids/natl_v5k4
+    W="--wind $S/m2/forcing/wind.ww3 --sources $S/m2/harness/src_8jan_full.bin.params"
+    for b in new base; do
+      bin=$B; [ $b = base ] && bin=$BASE
+      O=$X/regress_$b; rm -rf ${O:?}; mkdir -p $O
+      $bin/hww3-prop run $V --restart $S/m1/v5k4/restart001.ww3 $W --hours 6 --out $O | tail -2
+    done
+    n=0; d=0
+    for f in $X/regress_new/hs_*.f32 $X/regress_new/t02_*.f32; do
+      n=$((n + 1)); cmp -s $f $X/regress_base/$(basename $f) || { d=$((d + 1)); echo "differs: $(basename $f)"; }
+    done
+    echo "regress: $n files, $d differ" ;;
+esac

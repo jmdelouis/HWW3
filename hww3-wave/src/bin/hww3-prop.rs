@@ -194,6 +194,22 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+/// The geometry of a grid, with its direction frames when it has them
+/// (`hww3-pre frames`, [`hww3_wave::frames`]).
+fn geometry(dir: &Path, grid: &Grid) -> Result<Geometry> {
+    let fr = hww3_wave::frames::Frames::read(dir)?;
+    Ok(Geometry::with_frames(grid, fr.as_ref()))
+}
+
+/// Refuse a grid with direction frames (the paths without the ring triangles).
+#[allow(dead_code)]
+fn no_frames(dir: &Path) -> Result<()> {
+    if hww3_wave::frames::Frames::read(dir)?.is_some() {
+        bail!("{}: this command does not handle direction frames yet", dir.display());
+    }
+    Ok(())
+}
+
 struct Args {
     cmd: String,
     grid: PathBuf,
@@ -1736,6 +1752,10 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let grid = Grid::read(&a.grid)?;
+    if let Some(fr) = hww3_wave::frames::Frames::read(&a.grid)? {
+        let c = fr.counts();
+        println!("direction frames: geographic / north / south nodes {} / {} / {}", c[0], c[1], c[2]);
+    }
     match a.cmd.as_str() {
         "restart-hs" => restart_hs(&grid, &a),
         "run" => {
@@ -1744,7 +1764,7 @@ fn main() -> Result<()> {
                 return if a.flags.contains("--f64") { run::<f64>(&grid, None, &a) } else { run::<f32>(&grid, None, &a) };
             }
             let t = Instant::now();
-            let geo = Geometry::new(&grid);
+            let geo = geometry(&a.grid, &grid)?;
             println!("geometry: {} nodes, {} triangles, {:.1} s", geo.np, geo.ne, t.elapsed().as_secs_f64());
             if a.flags.contains("--f64") {
                 run::<f64>(&grid, Some(&geo), &a)
@@ -1760,7 +1780,7 @@ fn main() -> Result<()> {
             }
         }
         "check-geo" => {
-            let geo = Geometry::new(&grid);
+            let geo = geometry(&a.grid, &grid)?;
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
             let opt = |k: &str| a.opts.get(k).map(PathBuf::from);
@@ -1777,7 +1797,11 @@ fn main() -> Result<()> {
             };
             let mut m = Model::<f32>::new(client, &grid, &geo, &inp, Config::default())?;
             m.prepare()?;
-            for ik in [0usize, m.nk / 2, m.nk - 1] {
+            let iks: Vec<usize> = match a.opts.get("--ik") {
+                Some(v) => v.split(',').map(|x| x.parse()).collect::<std::result::Result<_, _>>()?,
+                None => vec![0usize, m.nk / 2, m.nk - 1],
+            };
+            for ik in iks {
                 let t = Instant::now();
                 let (rel, rms, bad) = m.check_geo(&geo, ik);
                 println!(
@@ -1788,7 +1812,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         "adj-geo" => {
-            let geo = Geometry::new(&grid);
+            let geo = geometry(&a.grid, &grid)?;
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
             let opt = |k: &str| a.opts.get(k).map(PathBuf::from);
@@ -1821,7 +1845,8 @@ fn main() -> Result<()> {
         #[cfg(feature = "cuda-c")]
         "adj-grad" => {
             use hww3_wave::sources::{NPAR, P_BBETA, P_BU_NK, P_SDBC2, P_SDSC2, P_SNLC1};
-            let geo = Geometry::new(&grid);
+            no_frames(&a.grid)?;
+            let geo = geometry(&a.grid, &grid)?;
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
             let opt = |k: &str| a.opts.get(k).map(PathBuf::from);
@@ -1887,6 +1912,7 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "cuda-c")]
         "adj-step" => {
+            no_frames(&a.grid)?;
             let geo = (!hww3_wave::uqgrid::UqSetup::is_uq_dir(&a.grid)).then(|| Geometry::new(&grid));
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
@@ -1926,6 +1952,7 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "cuda-c")]
         "adj-prop" => {
+            no_frames(&a.grid)?;
             let geo = (!hww3_wave::uqgrid::UqSetup::is_uq_dir(&a.grid)).then(|| Geometry::new(&grid));
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
@@ -1949,11 +1976,11 @@ fn main() -> Result<()> {
             Ok(())
         }
         "check-ktp3" => {
-            let geo = Geometry::new(&grid);
+            let geo = geometry(&a.grid, &grid)?;
             check_ktp3::<f32>(&grid, &geo, &a)
         }
         "check-steps" => {
-            let geo = Geometry::new(&grid);
+            let geo = geometry(&a.grid, &grid)?;
             check_steps(&grid, &geo, &a)
         }
         other => bail!("unknown command {other}"),

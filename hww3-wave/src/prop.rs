@@ -186,7 +186,8 @@ pub fn cur_coef<F: Float>(ux: &[F], uy: &[F], ine: &[u32], ien: &[F], ccoef: &mu
 /// default; `FLAG_INTERIOR | FLAG_WET`: the interior nodes only), for
 /// every frequency in one launch: unit `g = (ik nth/4 + grp) lanes + lane`
 /// handles frequency `ik`, directions `4 grp .. 4 grp + 3` and nodes
-/// `lane, lane + lanes, ...`.
+/// `lane, lane + lanes, ...`, written in rows of `stride` lanes (`lanes`, or
+/// more for the lanes of [`ring_iter`]).
 #[cube(launch_unchecked)]
 pub fn iter_partial<F: Float>(
     coef: &[F],
@@ -203,6 +204,7 @@ pub fn iter_partial<F: Float>(
     ne: usize,
     nk: usize,
     lanes: usize,
+    stride: usize,
     #[comptime] nth: usize,
 ) {
     let g = ABSOLUTE_POS;
@@ -258,11 +260,11 @@ pub fn iter_partial<F: Float>(
             }
             i += lanes;
         }
-        let base = (ik * nth + k0) * lanes + lane;
+        let base = (ik * nth + k0) * stride + lane;
         partial[base] = m0;
-        partial[base + lanes] = m1;
-        partial[base + 2 * lanes] = m2;
-        partial[base + 3 * lanes] = m3;
+        partial[base + stride] = m1;
+        partial[base + 2 * stride] = m2;
+        partial[base + 3 * stride] = m3;
     }
 }
 
@@ -397,7 +399,11 @@ pub(crate) fn node_value<F: Float>(
 }
 
 /// Phase 2: gather `Σ_T K+_iT (U_i - Ũ_T)` and update; open-boundary nodes
-/// take the boundary spectrum interpolated at the end of the sub-step.
+/// take the boundary spectrum interpolated at the end of the sub-step. With
+/// direction frames `start`, `slot` are the main fan and a ring node `i`
+/// (`ridx[i] != u32::MAX`) adds `strg[ridx[i] nth + k]` from
+/// [`ring_node_x4`]; without them `ridx` is all `u32::MAX` (`strg` at least
+/// `nth` values) and the result is unchanged.
 #[cube(launch_unchecked)]
 pub fn geo_node_x4<F: Float>(
     u: &[F],
@@ -414,6 +420,8 @@ pub fn geo_node_x4<F: Float>(
     mhi: &[u32],
     start: &[u32],
     slot: &[u32],
+    ridx: &[u32],
+    strg: &[F],
     bidx: &[u32],
     bb0: &[F],
     bbn: &[F],
@@ -472,6 +480,14 @@ pub fn geo_node_x4<F: Float>(
             st2 += max(a * c2 + bb * s2 + d, zero) * (u2 - ut[r + 2]);
             st3 += max(a * c3 + bb * s3 + d, zero) * (u3 - ut[r + 3]);
         }
+        // the ring triangles of a ring node (ring_node_x4), in its frame
+        let jr = ridx[i];
+        let inr = jr != 0xffff_ffffu32;
+        let rb = select(inr, jr as usize, 0usize) * nth + k0;
+        st0 = select(inr, st0 + strg[rb], st0);
+        st1 = select(inr, st1 + strg[rb + 1], st1);
+        st2 = select(inr, st2 + strg[rb + 2], st2);
+        st3 = select(inr, st3 + strg[rb + 3], st3);
         let wlo = mlo[i];
         let whi = mhi[i];
         let sa = si_inv[i] * (one - F::cast_from((whi >> 31u32) & 1u32));
@@ -497,6 +513,458 @@ pub fn geo_node_x4<F: Float>(
             u3, st3, dtk[kk + 3], sa, mask_bit::<F>(wlo, whi, k0 + 3), sub < iter[kk + 3], bnd,
             bb0[boff + 3], bbn[boff + 3], clat, iter[kk + 3], sub, rd10, rd20, dtg,
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ring triangles of a grid with direction frames (crate::frames,
+// crate::geom::Ring): vertex p of ring triangle r (code c = 3 r + p) takes
+// its part in its own frame, from the velocities and the turned values of
+// the other vertices. Ring arrays: rtri (nr), rien (18 nr), rarea (3 nr),
+// rratio, rshift, rw, rcosg, rsing, rclatis (9 nr, index 9 r + 3 p + q).
+// ---------------------------------------------------------------------------
+
+/// [`tri_coef`] for each code `c = 3 r + p` of the ring triangles, in the
+/// frame of `p` (`gx_q / ratio_pq`, normals of that frame): `rcoef[(ik 3 nr
+/// + c) 12 ..]`.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+pub fn ring_coef<F: Float>(gx: &[F], gy: &[F], ine: &[u32], rtri: &[u32], rien: &[F], rratio: &[F], rcoef: &mut [F], np: usize, nr: usize, ik: usize) {
+    let g = ABSOLUTE_POS;
+    if g < 3 * nr {
+        let r = g / 3;
+        let p = g - 3 * r;
+        let t = rtri[r] as usize;
+        let two = F::new(2.0f32);
+        let sixth = F::new(1.0f32) / F::new(6.0f32);
+        let off = ik * np;
+        let n1 = ine[3 * t] as usize;
+        let n2 = ine[3 * t + 1] as usize;
+        let n3 = ine[3 * t + 2] as usize;
+        let j = 9 * r + 3 * p;
+        let x1 = gx[off + n1] / rratio[j];
+        let x2 = gx[off + n2] / rratio[j + 1];
+        let x3 = gx[off + n3] / rratio[j + 2];
+        let y1 = gy[off + n1];
+        let y2 = gy[off + n2];
+        let y3 = gy[off + n3];
+        let e = 18 * r + 6 * p;
+        let e1x = rien[e];
+        let e1y = rien[e + 1];
+        let e2x = rien[e + 2];
+        let e2y = rien[e + 3];
+        let e3x = rien[e + 4];
+        let e3y = rien[e + 5];
+        let sx = (x1 + x2 + x3) * sixth;
+        let sy = (y1 + y2 + y3) * sixth;
+        let b = (ik * 3 * nr + g) * 12;
+        rcoef[b] = sx * e1x;
+        rcoef[b + 1] = sx * e2x;
+        rcoef[b + 2] = sx * e3x;
+        rcoef[b + 3] = sy * e1y;
+        rcoef[b + 4] = sy * e2y;
+        rcoef[b + 5] = sy * e3y;
+        rcoef[b + 6] = (two * x1 * e3x + x2 * e3x + two * x1 * e2x + x3 * e2x) * sixth;
+        rcoef[b + 7] = (two * x2 * e1x + x3 * e1x + two * x2 * e3x + x1 * e3x) * sixth;
+        rcoef[b + 8] = (two * x3 * e2x + x1 * e2x + two * x3 * e1x + x2 * e1x) * sixth;
+        rcoef[b + 9] = (two * y1 * e3y + y2 * e3y + two * y1 * e2y + y3 * e2y) * sixth;
+        rcoef[b + 10] = (two * y2 * e1y + y3 * e1y + two * y2 * e3y + y1 * e3y) * sixth;
+        rcoef[b + 11] = (two * y3 * e2y + y1 * e2y + two * y3 * e1y + y2 * e1y) * sixth;
+    }
+}
+
+/// [`cur_coef`] for each code `c` of the ring triangles, in the frame of
+/// `p`: the currents `(cx, cy)` (m/s, frame of each node) of the vertices
+/// turned into that frame, divided by `cos φ` there: `rccoef[c 6 ..]`.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+pub fn ring_cur_coef<F: Float>(
+    cx: &[F],
+    cy: &[F],
+    nflag: &[u32],
+    ine: &[u32],
+    rtri: &[u32],
+    rien: &[F],
+    rcosg: &[F],
+    rsing: &[F],
+    rclatis: &[F],
+    rccoef: &mut [F],
+    facx_: f32,
+    nr: usize,
+) {
+    let facx = F::cast_from(facx_);
+    let g = ABSOLUTE_POS;
+    if g < 3 * nr {
+        let r = g / 3;
+        let p = g - 3 * r;
+        let t = rtri[r] as usize;
+        let two = F::new(2.0f32);
+        let sixth = F::new(1.0f32) / F::new(6.0f32);
+        let j = 9 * r + 3 * p;
+        let n1 = ine[3 * t] as usize;
+        let n2 = ine[3 * t + 1] as usize;
+        let n3 = ine[3 * t + 2] as usize;
+        let f1 = nflag[n1];
+        let f2 = nflag[n2];
+        let f3 = nflag[n3];
+        let on1 = F::cast_from(((f1 >> 3u32) & 1u32) * ((f1 >> 1u32) & 1u32));
+        let on2 = F::cast_from(((f2 >> 3u32) & 1u32) * ((f2 >> 1u32) & 1u32));
+        let on3 = F::cast_from(((f3 >> 3u32) & 1u32) * ((f3 >> 1u32) & 1u32));
+        let ux1 = facx * (cx[n1] * rcosg[j] + cy[n1] * rsing[j]) * rclatis[j] * on1;
+        let uy1 = facx * (cy[n1] * rcosg[j] - cx[n1] * rsing[j]) * on1;
+        let ux2 = facx * (cx[n2] * rcosg[j + 1] + cy[n2] * rsing[j + 1]) * rclatis[j + 1] * on2;
+        let uy2 = facx * (cy[n2] * rcosg[j + 1] - cx[n2] * rsing[j + 1]) * on2;
+        let ux3 = facx * (cx[n3] * rcosg[j + 2] + cy[n3] * rsing[j + 2]) * rclatis[j + 2] * on3;
+        let uy3 = facx * (cy[n3] * rcosg[j + 2] - cx[n3] * rsing[j + 2]) * on3;
+        let e = 18 * r + 6 * p;
+        let e1x = rien[e];
+        let e1y = rien[e + 1];
+        let e2x = rien[e + 2];
+        let e2y = rien[e + 3];
+        let e3x = rien[e + 4];
+        let e3y = rien[e + 5];
+        let sx = (ux1 + ux2 + ux3) * sixth;
+        let sy = (uy1 + uy2 + uy3) * sixth;
+        let c1n2 = ux1 * e2x + uy1 * e2y;
+        let c1n3 = ux1 * e3x + uy1 * e3y;
+        let c2n1 = ux2 * e1x + uy2 * e1y;
+        let c2n3 = ux2 * e3x + uy2 * e3y;
+        let c3n1 = ux3 * e1x + uy3 * e1y;
+        let c3n2 = ux3 * e2x + uy3 * e2y;
+        let b = g * 6;
+        rccoef[b] = sx * e1x + sy * e1y;
+        rccoef[b + 1] = sx * e2x + sy * e2y;
+        rccoef[b + 2] = sx * e3x + sy * e3y;
+        rccoef[b + 3] = (two * c1n3 + c2n3 + two * c1n2 + c3n2) * sixth;
+        rccoef[b + 4] = (two * c2n1 + c3n1 + two * c2n3 + c1n3) * sixth;
+        rccoef[b + 5] = (two * c3n2 + c1n2 + two * c3n1 + c2n1) * sixth;
+    }
+}
+
+/// Value of direction `k` of the frame of `p` from the row `r0` (`nth`
+/// values) of a vertex: `ratio ((1 - w) u[(k + s) % nth] + w u[(k + s + 1) % nth])`.
+#[cube]
+pub(crate) fn ring_read<F: Float>(u: &[F], r0: usize, k: usize, s: usize, w: F, ratio: F, #[comptime] nth: usize) -> F {
+    let one = F::new(1.0f32);
+    ratio * ((one - w) * u[r0 + (k + s) % nth] + w * u[r0 + (k + s + 1) % nth])
+}
+
+/// [`geo_tri_x4`] for each code `c` of the ring triangles, in the frame of
+/// `p`, from the turned values of the vertices: `utr[c nth + k]`.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+pub fn ring_tri_x4<F: Float>(
+    u: &[F],
+    utr: &mut [F],
+    rcoef: &[F],
+    rccoef: &[F],
+    ecos: &[F],
+    esin: &[F],
+    iter: &[u32],
+    ine: &[u32],
+    rtri: &[u32],
+    rratio: &[F],
+    rshift: &[u32],
+    rw: &[F],
+    nr: usize,
+    ik: usize,
+    sub: u32,
+    #[comptime] nth: usize,
+) {
+    let g = ABSOLUTE_POS;
+    let nw = nth / 4;
+    if g < 3 * nr * nw {
+        let c = g / nw;
+        let k0 = (g - c * nw) * 4;
+        let r = c / 3;
+        let p = c - 3 * r;
+        let t = rtri[r] as usize;
+        let zero = F::new(0.0f32);
+        let one = F::new(1.0f32);
+        let thr = F::new(1.1754944e-38f32);
+        let b = (ik * 3 * nr + c) * 12;
+        let a1 = rcoef[b];
+        let a2 = rcoef[b + 1];
+        let a3 = rcoef[b + 2];
+        let b1 = rcoef[b + 3];
+        let b2 = rcoef[b + 4];
+        let b3 = rcoef[b + 5];
+        let ca1 = rcoef[b + 6];
+        let ca2 = rcoef[b + 7];
+        let ca3 = rcoef[b + 8];
+        let cb1 = rcoef[b + 9];
+        let cb2 = rcoef[b + 10];
+        let cb3 = rcoef[b + 11];
+        let d1 = rccoef[c * 6];
+        let d2 = rccoef[c * 6 + 1];
+        let d3 = rccoef[c * 6 + 2];
+        let e1 = rccoef[c * 6 + 3];
+        let e2 = rccoef[c * 6 + 4];
+        let e3 = rccoef[c * 6 + 5];
+        let j = 9 * r + 3 * p;
+        let r1 = ine[3 * t] as usize * nth;
+        let r2 = ine[3 * t + 1] as usize * nth;
+        let r3 = ine[3 * t + 2] as usize * nth;
+        let s1 = rshift[j] as usize;
+        let s2 = rshift[j + 1] as usize;
+        let s3 = rshift[j + 2] as usize;
+        let w1 = rw[j];
+        let w2 = rw[j + 1];
+        let w3 = rw[j + 2];
+        let q1 = rratio[j];
+        let q2 = rratio[j + 1];
+        let q3 = rratio[j + 2];
+        for d in 0..4usize {
+            let k = k0 + d;
+            if sub < iter[ik * nth + k] {
+                let cs = ecos[k];
+                let sn = esin[k];
+                let k1 = a1 * cs + b1 * sn + d1;
+                let k2 = a2 * cs + b2 * sn + d2;
+                let k3 = a3 * cs + b3 * sn + d3;
+                let kn = min(k1, zero) + min(k2, zero) + min(k3, zero);
+                let nm = -one / min(-thr, kn);
+                let fa1 = ca1 * cs + cb1 * sn + e1 + max(k1, zero);
+                let fa2 = ca2 * cs + cb2 * sn + e2 + max(k2, zero);
+                let fa3 = ca3 * cs + cb3 * sn + e3 + max(k3, zero);
+                let u1 = ring_read::<F>(u, r1, k, s1, w1, q1, nth);
+                let u2 = ring_read::<F>(u, r2, k, s2, w2, q2, nth);
+                let u3 = ring_read::<F>(u, r3, k, s3, w3, q3, nth);
+                utr[c * nth + k] = nm * (fa1 * u1 + fa2 * u2 + fa3 * u3);
+            }
+        }
+    }
+}
+
+/// The ring part of [`geo_node_x4`] for each ring node `j` (node
+/// `rnodes[j]`): `st[j nth + k] = Σ K+_p (U_i - Ũ_c)` over its ring codes.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+pub fn ring_node_x4<F: Float>(
+    u: &[F],
+    utr: &[F],
+    rcoef: &[F],
+    rccoef: &[F],
+    ecos: &[F],
+    esin: &[F],
+    rnodes: &[u32],
+    rstart: &[u32],
+    rslot: &[u32],
+    st: &mut [F],
+    nrn: usize,
+    nr: usize,
+    ik: usize,
+    #[comptime] nth: usize,
+) {
+    let g = ABSOLUTE_POS;
+    let nw = nth / 4;
+    if g < nrn * nw {
+        let jn = g / nw;
+        let k0 = (g - jn * nw) * 4;
+        let i = rnodes[jn] as usize;
+        let base = i * nth + k0;
+        let zero = F::new(0.0f32);
+        let c0 = ecos[k0];
+        let c1 = ecos[k0 + 1];
+        let c2 = ecos[k0 + 2];
+        let c3 = ecos[k0 + 3];
+        let s0 = esin[k0];
+        let s1 = esin[k0 + 1];
+        let s2 = esin[k0 + 2];
+        let s3 = esin[k0 + 3];
+        let u0 = u[base];
+        let u1 = u[base + 1];
+        let u2 = u[base + 2];
+        let u3 = u[base + 3];
+        let mut st0 = zero;
+        let mut st1 = zero;
+        let mut st2 = zero;
+        let mut st3 = zero;
+        let q0 = rstart[jn] as usize;
+        let q1 = rstart[jn + 1] as usize;
+        for q in q0..q1 {
+            let c = rslot[q] as usize;
+            let p = c % 3;
+            let b = (ik * 3 * nr + c) * 12 + p;
+            let a = rcoef[b];
+            let bb = rcoef[b + 3];
+            let d = rccoef[c * 6 + p];
+            let rr = c * nth + k0;
+            st0 += max(a * c0 + bb * s0 + d, zero) * (u0 - utr[rr]);
+            st1 += max(a * c1 + bb * s1 + d, zero) * (u1 - utr[rr + 1]);
+            st2 += max(a * c2 + bb * s2 + d, zero) * (u2 - utr[rr + 2]);
+            st3 += max(a * c3 + bb * s3 + d, zero) * (u3 - utr[rr + 3]);
+        }
+        let o = jn * nth + k0;
+        st[o] = st0;
+        st[o + 1] = st1;
+        st[o + 2] = st2;
+        st[o + 3] = st3;
+    }
+}
+
+/// Partial minima of [`iter_partial`] at the ring nodes, with their whole
+/// fan: the main fan with the main coefficients and the ring codes with
+/// theirs; written at lanes `lanes .. lanes + rlanes` of the rows of
+/// `stride` lanes.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+pub fn ring_iter<F: Float>(
+    coef: &[F],
+    ccoef: &[F],
+    rcoef: &[F],
+    rccoef: &[F],
+    ecos: &[F],
+    esin: &[F],
+    si: &[F],
+    nflag: &[u32],
+    start: &[u32],
+    slot: &[u32],
+    rnodes: &[u32],
+    rstart: &[u32],
+    rslot: &[u32],
+    partial: &mut [F],
+    need: u32,
+    nrn: usize,
+    ne: usize,
+    nr: usize,
+    nk: usize,
+    lanes: usize,
+    rlanes: usize,
+    stride: usize,
+    #[comptime] nth: usize,
+) {
+    let g = ABSOLUTE_POS;
+    let nw = nth / 4;
+    if g < nk * nw * rlanes {
+        let qq = g / rlanes;
+        let lane = g - qq * rlanes;
+        let ik = qq / nw;
+        let grp = qq - ik * nw;
+        let k0 = grp * 4;
+        let zero = F::new(0.0f32);
+        let tiny = F::new(1.0e-9f32);
+        let big = F::new(1.0e11f32);
+        let c0 = ecos[k0];
+        let c1 = ecos[k0 + 1];
+        let c2 = ecos[k0 + 2];
+        let c3 = ecos[k0 + 3];
+        let s0 = esin[k0];
+        let s1 = esin[k0 + 1];
+        let s2 = esin[k0 + 2];
+        let s3 = esin[k0 + 3];
+        let mut m0 = big;
+        let mut m1 = big;
+        let mut m2 = big;
+        let mut m3 = big;
+        let cb = ik * ne * 12;
+        let mut jn = lane;
+        while jn < nrn {
+            let i = rnodes[jn] as usize;
+            if (nflag[i] & need) == need {
+                let mut k0s = zero;
+                let mut k1s = zero;
+                let mut k2s = zero;
+                let mut k3s = zero;
+                for q in start[i] as usize..start[i + 1] as usize {
+                    let code = slot[q] as usize;
+                    let t = code / 3;
+                    let p = code - 3 * t;
+                    let a = coef[cb + t * 12 + p];
+                    let bb = coef[cb + t * 12 + 3 + p];
+                    let d = ccoef[t * 6 + p];
+                    k0s += max(a * c0 + bb * s0 + d, zero);
+                    k1s += max(a * c1 + bb * s1 + d, zero);
+                    k2s += max(a * c2 + bb * s2 + d, zero);
+                    k3s += max(a * c3 + bb * s3 + d, zero);
+                }
+                for q in rstart[jn] as usize..rstart[jn + 1] as usize {
+                    let c = rslot[q] as usize;
+                    let p = c % 3;
+                    let b = (ik * 3 * nr + c) * 12 + p;
+                    let a = rcoef[b];
+                    let bb = rcoef[b + 3];
+                    let d = rccoef[c * 6 + p];
+                    k0s += max(a * c0 + bb * s0 + d, zero);
+                    k1s += max(a * c1 + bb * s1 + d, zero);
+                    k2s += max(a * c2 + bb * s2 + d, zero);
+                    k3s += max(a * c3 + bb * s3 + d, zero);
+                }
+                let s = si[i];
+                m0 = min(m0, s / max(tiny, k0s));
+                m1 = min(m1, s / max(tiny, k1s));
+                m2 = min(m2, s / max(tiny, k2s));
+                m3 = min(m3, s / max(tiny, k3s));
+            }
+            jn += rlanes;
+        }
+        let base = (ik * nth + k0) * stride + lanes + lane;
+        partial[base] = m0;
+        partial[base + stride] = m1;
+        partial[base + 2 * stride] = m2;
+        partial[base + 3 * stride] = m3;
+    }
+}
+
+/// The ring part of [`gradient`] for each ring node `j`: `(Σ gx lat, Σ gy,
+/// Σ 2 area)` over its ring codes, in the frame of the node, into
+/// `rgrad[3 j ..]`. `comp` 2: the scalar `px`; 0 or 1: the x or y component
+/// of the vector `(px, py)` turned into the frame of the node.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+pub fn ring_gradient<F: Float>(
+    px: &[F],
+    py: &[F],
+    ine: &[u32],
+    rtri: &[u32],
+    rien: &[F],
+    rarea: &[F],
+    rclatis: &[F],
+    rcosg: &[F],
+    rsing: &[F],
+    rstart: &[u32],
+    rslot: &[u32],
+    rgrad: &mut [F],
+    comp: u32,
+    fact_: f32,
+    nrn: usize,
+) {
+    let fact = F::cast_from(fact_);
+    let jn = ABSOLUTE_POS;
+    if jn < nrn {
+        let zero = F::new(0.0f32);
+        let two = F::new(2.0f32);
+        let third = F::new(1.0f32) / F::new(3.0f32);
+        let mut sx = zero;
+        let mut sy = zero;
+        let mut w = zero;
+        for q in rstart[jn] as usize..rstart[jn + 1] as usize {
+            let c = rslot[q] as usize;
+            let r = c / 3;
+            let p = c - 3 * r;
+            let t = rtri[r] as usize;
+            let j = 9 * r + 3 * p;
+            let e = 18 * r + 6 * p;
+            let mut gx = zero;
+            let mut gy = zero;
+            for m in 0..3usize {
+                let n = ine[3 * t + m] as usize;
+                let x = px[n];
+                let y = py[n];
+                let vx = x * rcosg[j + m] + y * rsing[j + m];
+                let vy = y * rcosg[j + m] - x * rsing[j + m];
+                let v = select(comp == 2u32, x, select(comp == 0u32, vx, vy)) * fact;
+                gx += v * rien[e + 2 * m];
+                gy += v * rien[e + 2 * m + 1];
+            }
+            let lat = third * (rclatis[j] + rclatis[j + 1] + rclatis[j + 2]);
+            sx += gx * lat;
+            sy += gy;
+            w += two * rarea[3 * r + p];
+        }
+        rgrad[3 * jn] = sx;
+        rgrad[3 * jn + 1] = sy;
+        rgrad[3 * jn + 2] = w;
     }
 }
 
@@ -559,6 +1027,8 @@ pub fn apply_boundary<F: Float>(
 /// `UG_GRADIENTS` as a gather: area-weighted mean over the triangles around
 /// each node of the gradient of the linear interpolant, in units per metre
 /// (`fact = 1 / (DERA RADIUS)`, x scaled by the triangle mean of `1 / CLATS`).
+/// With direction frames `start`, `slot` are the main fan and a ring node adds
+/// `rgrad[3 ridx[i] ..]` from [`ring_gradient`].
 #[cube(launch_unchecked)]
 pub fn gradient<F: Float>(
     param: &[F],
@@ -570,6 +1040,8 @@ pub fn gradient<F: Float>(
     clatis: &[F],
     start: &[u32],
     slot: &[u32],
+    ridx: &[u32],
+    rgrad: &[F],
     fact_: f32,
     np: usize,
 ) {
@@ -599,6 +1071,13 @@ pub fn gradient<F: Float>(
             sy += gy;
             w += two * tria[t];
         }
+        // the ring triangles of a ring node (ring_gradient)
+        let jr = ridx[i];
+        let inr = jr != 0xffff_ffffu32;
+        let rb = select(inr, jr as usize, 0usize) * 3;
+        sx = select(inr, sx + rgrad[rb], sx);
+        sy = select(inr, sy + rgrad[rb + 1], sy);
+        w = select(inr, w + rgrad[rb + 2], w);
         dx[i] = sx / w;
         dy[i] = sy / w;
     }

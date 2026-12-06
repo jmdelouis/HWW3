@@ -313,6 +313,30 @@ pub struct Timers {
 /// Lower bounds of the wind classes of [`Timers::substep_nodes`] (m/s).
 pub const SUBSTEP_U10: [f64; 5] = [0.0, 5.0, 10.0, 15.0, 21.0];
 
+/// Device arrays of the ring triangles of a grid with direction frames
+/// ([`crate::frames`], [`crate::geom::Ring`]) and their buffers.
+struct RingDev {
+    nr: usize,
+    nrn: usize,
+    rlanes: usize,
+    d_rtri: Handle,
+    d_rien: Handle,
+    d_rarea: Handle,
+    d_rratio: Handle,
+    d_rshift: Handle,
+    d_rw: Handle,
+    d_rcosg: Handle,
+    d_rsing: Handle,
+    d_rclatis: Handle,
+    d_rnodes: Handle,
+    d_rstart: Handle,
+    d_rslot: Handle,
+    d_rcoef: Handle,
+    d_rccoef: Handle,
+    d_utr: Handle,
+    d_dutr: Handle,
+}
+
 /// Tangent state of a run with [`Config::tangent`]: the tangent of the
 /// spectrum and of its propagated form, the tangent inputs of the source
 /// kernel and the tangent outputs.
@@ -496,6 +520,18 @@ pub struct Model<F: Real> {
     d_tria: Handle,
     d_start: Handle,
     d_slot: Handle,
+    /// Ring triangles of a grid with direction frames.
+    rg: Option<RingDev>,
+    /// Ring index of each node (`u32::MAX` outside the ring, all without frames).
+    d_ridx: Handle,
+    /// Ring parts of the node update ([`prop::ring_node_x4`]) of the values
+    /// and of the tangents (`nth` values without frames).
+    d_strg: Handle,
+    d_dstrg: Handle,
+    /// Ring parts of the gradients ([`prop::ring_gradient`]).
+    d_rgrad: Handle,
+    /// Lanes per row of `d_partial`: `cfg.lanes` plus those of the ring nodes.
+    pstride: usize,
     d_si: Handle,
     d_si_inv: Handle,
     d_clats: Handle,
@@ -738,6 +774,37 @@ impl<F: Real> Model<F> {
             upload(&client, F::as_bytes(&w))
         };
         let upu = |v: &[u32]| client.create_from_slice(u32::as_bytes(v));
+        // the ring triangles of a grid with direction frames; the kernels
+        // take the main fan (without them) in d_start, d_slot
+        let rg = geo.ring.as_ref().map(|r| {
+            let (nr, nrn) = (r.tris.len(), r.nodes.len());
+            RingDev {
+                nr,
+                nrn,
+                rlanes: nrn.clamp(1, 64),
+                d_rtri: upu(&r.tris),
+                d_rien: upd(&r.ien),
+                d_rarea: upd(&r.area),
+                d_rratio: upd(&r.ratio),
+                d_rshift: upu(&r.shift),
+                d_rw: upd(&r.w),
+                d_rcosg: upd(&r.cosg),
+                d_rsing: upd(&r.sing),
+                d_rclatis: upd(&r.clatis),
+                d_rnodes: upu(&r.nodes),
+                d_rstart: upu(&r.start),
+                d_rslot: upu(&r.slot),
+                d_rcoef: client.empty(nk * 3 * nr * 12 * fb),
+                d_rccoef: upf(&vec![0.0; 3 * nr * 6]),
+                d_utr: client.empty(3 * nr * nth * fb),
+                d_dutr: upf(&vec![0.0; 3 * nr * nth]),
+            }
+        });
+        let ridx: Vec<u32> = geo.ring.as_ref().map_or(vec![u32::MAX; np], |r| r.idx.clone());
+        let nrn1 = geo.ring.as_ref().map_or(1, |r| r.nodes.len().max(1));
+        let pstride = cfg.lanes + rg.as_ref().map_or(0, |r| r.rlanes);
+        let mut slot_main = geo.slot_main.clone();
+        slot_main.resize(3 * ne, 0);
         // the spectra of the restart, times `init_factor` in double precision
         let upva = |v: &[f32]| {
             let w: Vec<F> = v.iter().map(|&x| <F as crate::backend::Scalar>::of_f64(x as f64 * cfg.init_factor)).collect();
@@ -937,8 +1004,14 @@ impl<F: Real> Model<F> {
             d_ine: if ne > 0 { upu(&geo.ine) } else { upu(&[0]) },
             d_ien: if ne > 0 { upd(&geo.ien) } else { upd(&[0.0]) },
             d_tria: if ne > 0 { upd(&geo.tria) } else { upd(&[0.0]) },
-            d_start: upu(&geo.start),
-            d_slot: if ne > 0 { upu(&geo.slot) } else { upu(&[0]) },
+            d_start: upu(&geo.start_main),
+            d_slot: if ne > 0 { upu(&slot_main) } else { upu(&[0]) },
+            rg,
+            d_ridx: upu(&ridx),
+            d_strg: upf(&vec![0.0; nrn1 * nth]),
+            d_dstrg: upf(&vec![0.0; nrn1 * nth]),
+            d_rgrad: upf(&vec![0.0; 3 * nrn1]),
+            pstride,
             d_si: upd(&geo.si),
             d_si_inv: upd(&si_inv),
             d_clats: upf(&clats),
@@ -980,7 +1053,7 @@ impl<F: Real> Model<F> {
             d_dcydx: upf(&vec![0.0; np]),
             d_dcydy: upf(&vec![0.0; np]),
             d_ccoef: upf(&vec![0.0; ne.max(1) * 6]),
-            d_partial: client.empty(nspec * cfg.lanes * fb),
+            d_partial: client.empty(nspec * pstride * fb),
             d_iter: upu(&vec![1u32; nspec]),
             d_dtk: upf(&vec![cfg.dtg; nspec]),
             d_va: upva(&va),
@@ -1274,20 +1347,74 @@ impl<F: Real> Model<F> {
                 );
             }
         }
+        if let Some(r) = self.rg.as_ref() {
+            let (c, d) = self.dims(3 * r.nr);
+            for ik in 0..nk {
+                unsafe {
+                    prop::ring_coef::launch_unchecked::<F>(
+                        &self.client,
+                        c.clone(),
+                        d,
+                        bf(&self.d_gx, nk * np),
+                        bf(&self.d_gy, nk * np),
+                        bf(&self.d_ine, 3 * ne),
+                        bf(&r.d_rtri, r.nr),
+                        bf(&r.d_rien, 18 * r.nr),
+                        bf(&r.d_rratio, 9 * r.nr),
+                        bf(&r.d_rcoef, nk * 3 * r.nr * 12),
+                        np,
+                        r.nr,
+                        ik,
+                    );
+                }
+            }
+        }
         let dw = self.d_dw.clone();
         let (dx, dy) = (self.d_dddx.clone(), self.d_dddy.clone());
-        self.gradient(&dw, &dx, &dy);
+        self.gradient(&dw, &dw, 2, &dx, &dy);
     }
 
-    fn gradient(&self, p: &Handle, dx: &Handle, dy: &Handle) {
+    /// `UG_GRADIENTS` of the scalar `p` (`comp` 2) or of component `comp`
+    /// (0: x, 1: y) of the vector `(p, q)`, into `dx`, `dy`; at the ring
+    /// nodes of a grid with direction frames, with their ring triangles in
+    /// their own frame (the vector turned into it).
+    fn gradient(&self, p: &Handle, q: &Handle, comp: u32, dx: &Handle, dy: &Handle) {
         let (np, ne) = (self.np, self.ne);
+        let fact = 1.0 / (DERA * RADIUS);
+        let par = if comp == 1 { q } else { p };
+        if let Some(r) = self.rg.as_ref() {
+            let (c, d) = self.dims(r.nrn);
+            unsafe {
+                prop::ring_gradient::launch_unchecked::<F>(
+                    &self.client,
+                    c,
+                    d,
+                    bf(p, np),
+                    bf(q, np),
+                    bf(&self.d_ine, 3 * ne),
+                    bf(&r.d_rtri, r.nr),
+                    bf(&r.d_rien, 18 * r.nr),
+                    bf(&r.d_rarea, 3 * r.nr),
+                    bf(&r.d_rclatis, 9 * r.nr),
+                    bf(&r.d_rcosg, 9 * r.nr),
+                    bf(&r.d_rsing, 9 * r.nr),
+                    bf(&r.d_rstart, r.nrn + 1),
+                    bf(&r.d_rslot, 3 * r.nr),
+                    bf(&self.d_rgrad, 3 * r.nrn),
+                    comp,
+                    fact,
+                    r.nrn,
+                );
+            }
+        }
+        let nrn1 = self.rg.as_ref().map_or(1, |r| r.nrn.max(1));
         let (c, d) = self.dims(np);
         unsafe {
             prop::gradient::launch_unchecked::<F>(
                 &self.client,
                 c,
                 d,
-                bf(p, np),
+                bf(par, np),
                 bf(dx, np),
                 bf(dy, np),
                 bf(&self.d_ine, 3 * ne),
@@ -1296,7 +1423,9 @@ impl<F: Real> Model<F> {
                 bf(&self.d_clatis, np),
                 bf(&self.d_start, np + 1),
                 bf(&self.d_slot, 3 * ne),
-                1.0 / (DERA * RADIUS),
+                bf(&self.d_ridx, np),
+                bf(&self.d_rgrad, 3 * nrn1),
+                fact,
                 np,
             );
         }
@@ -1455,8 +1584,8 @@ impl<F: Real> Model<F> {
         }
         let (cx, cy) = (self.d_cx.clone(), self.d_cy.clone());
         let (a, b, c2, d2) = (self.d_dcxdx.clone(), self.d_dcxdy.clone(), self.d_dcydx.clone(), self.d_dcydy.clone());
-        self.gradient(&cx, &a, &b);
-        self.gradient(&cy, &c2, &d2);
+        self.gradient(&cx, &cy, 0, &a, &b);
+        self.gradient(&cx, &cy, 1, &c2, &d2);
         let (c, d) = self.dims(ne);
         unsafe {
             prop::cur_coef::launch_unchecked::<F>(
@@ -1470,6 +1599,28 @@ impl<F: Real> Model<F> {
                 bf(&self.d_ccoef, ne * 6),
                 ne,
             );
+        }
+        if let Some(r) = self.rg.as_ref() {
+            let (c, d) = self.dims(3 * r.nr);
+            unsafe {
+                prop::ring_cur_coef::launch_unchecked::<F>(
+                    &self.client,
+                    c,
+                    d,
+                    bf(&self.d_cx, np),
+                    bf(&self.d_cy, np),
+                    bf(&self.d_nflag, np),
+                    bf(&self.d_ine, 3 * ne),
+                    bf(&r.d_rtri, r.nr),
+                    bf(&r.d_rien, 18 * r.nr),
+                    bf(&r.d_rcosg, 9 * r.nr),
+                    bf(&r.d_rsing, 9 * r.nr),
+                    bf(&r.d_rclatis, 9 * r.nr),
+                    bf(&r.d_rccoef, 18 * r.nr),
+                    facx,
+                    r.nr,
+                );
+            }
         }
     }
 
@@ -1984,6 +2135,66 @@ impl<F: Real> Model<F> {
     // Propagation
     // -----------------------------------------------------------------------
 
+    /// Ring nodes (at least one, the size of the dummy ring buffers).
+    fn nrn1(&self) -> usize {
+        self.rg.as_ref().map_or(1, |r| r.nrn.max(1))
+    }
+
+    /// The ring part of a geographic sub-step of a grid with direction
+    /// frames: [`prop::ring_tri_x4`] of `u` into `utr`, then
+    /// [`prop::ring_node_x4`] into `st` (read by the node update).
+    fn ring_sub(&self, u: &Handle, utr: &Handle, st: &Handle, ik: usize, sub: u32) {
+        let Some(r) = self.rg.as_ref() else { return };
+        let (np, ne, nk, nth) = (self.np, self.ne, self.nk, self.nth);
+        let (nspec, n) = (nk * nth, np * nth);
+        let (c, d) = self.dims(3 * r.nr * (nth / 4));
+        unsafe {
+            prop::ring_tri_x4::launch_unchecked::<F>(
+                &self.client,
+                c,
+                d,
+                bf(u, n),
+                bf(utr, 3 * r.nr * nth),
+                bf(&r.d_rcoef, nk * 3 * r.nr * 12),
+                bf(&r.d_rccoef, 18 * r.nr),
+                bf(&self.d_ecos, nth),
+                bf(&self.d_esin, nth),
+                bf(&self.d_iter, nspec),
+                bf(&self.d_ine, 3 * ne),
+                bf(&r.d_rtri, r.nr),
+                bf(&r.d_rratio, 9 * r.nr),
+                bf(&r.d_rshift, 9 * r.nr),
+                bf(&r.d_rw, 9 * r.nr),
+                r.nr,
+                ik,
+                sub,
+                nth,
+            );
+        }
+        let (c, d) = self.dims(r.nrn * (nth / 4));
+        unsafe {
+            prop::ring_node_x4::launch_unchecked::<F>(
+                &self.client,
+                c,
+                d,
+                bf(u, n),
+                bf(utr, 3 * r.nr * nth),
+                bf(&r.d_rcoef, nk * 3 * r.nr * 12),
+                bf(&r.d_rccoef, 18 * r.nr),
+                bf(&self.d_ecos, nth),
+                bf(&self.d_esin, nth),
+                bf(&r.d_rnodes, r.nrn),
+                bf(&r.d_rstart, r.nrn + 1),
+                bf(&r.d_rslot, 3 * r.nr),
+                bf(st, r.nrn * nth),
+                r.nrn,
+                r.nr,
+                ik,
+                nth,
+            );
+        }
+    }
+
     /// `ITER(ik, ith)` of every component (device), and its copy on the host.
     pub fn compute_iter(&mut self) {
         if let Some(u) = self.uq.as_ref() {
@@ -1993,6 +2204,8 @@ impl<F: Real> Model<F> {
         }
         let (np, ne, nk, nth) = (self.np, self.ne, self.nk, self.nth);
         let lanes = self.cfg.lanes;
+        let stride = self.pstride;
+        let need = if self.cfg.bccfl { prop::FLAG_WET } else { prop::FLAG_INTERIOR | prop::FLAG_WET };
         let n = nk * (nth / 4) * lanes;
         let (c, d) = self.dims(n);
         {
@@ -2009,12 +2222,47 @@ impl<F: Real> Model<F> {
                     bf(&self.d_nflag, np),
                     bf(&self.d_start, np + 1),
                     bf(&self.d_slot, 3 * ne),
-                    bf(&self.d_partial, nk * nth * lanes),
-                    if self.cfg.bccfl { prop::FLAG_WET } else { prop::FLAG_INTERIOR | prop::FLAG_WET },
+                    bf(&self.d_partial, nk * nth * stride),
+                    need,
                     np,
                     ne,
                     nk,
                     lanes,
+                    stride,
+                    nth,
+                );
+            }
+        }
+        // the ring nodes with their whole fan, in the lanes after `lanes`
+        if let Some(r) = self.rg.as_ref() {
+            let (c, d) = self.dims(nk * (nth / 4) * r.rlanes);
+            unsafe {
+                prop::ring_iter::launch_unchecked::<F>(
+                    &self.client,
+                    c,
+                    d,
+                    bf(&self.d_coef, nk * ne * 12),
+                    bf(&self.d_ccoef, ne * 6),
+                    bf(&r.d_rcoef, nk * 3 * r.nr * 12),
+                    bf(&r.d_rccoef, 18 * r.nr),
+                    bf(&self.d_ecos, nth),
+                    bf(&self.d_esin, nth),
+                    bf(&self.d_si, np),
+                    bf(&self.d_nflag, np),
+                    bf(&self.d_start, np + 1),
+                    bf(&self.d_slot, 3 * ne),
+                    bf(&r.d_rnodes, r.nrn),
+                    bf(&r.d_rstart, r.nrn + 1),
+                    bf(&r.d_rslot, 3 * r.nr),
+                    bf(&self.d_partial, nk * nth * stride),
+                    need,
+                    r.nrn,
+                    ne,
+                    r.nr,
+                    nk,
+                    lanes,
+                    r.rlanes,
+                    stride,
                     nth,
                 );
             }
@@ -2025,15 +2273,28 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c,
                 d,
-                bf(&self.d_partial, nk * nth * lanes),
+                bf(&self.d_partial, nk * nth * stride),
                 bf(&self.d_iter, nk * nth),
                 bf(&self.d_dtk, nk * nth),
                 self.cfg.dtg,
-                lanes,
+                stride,
                 nk * nth,
             );
         }
         self.iter_host = self.download_u32(&self.d_iter);
+        if self.rg.is_some() {
+            // a ring node reads other directions of its neighbours at the
+            // same sub-step: every direction of a frequency takes the largest
+            for ik in 0..nk {
+                let m = self.max_iter(ik);
+                self.iter_host[ik * nth..(ik + 1) * nth].iter_mut().for_each(|it| *it = m);
+            }
+            // DT / ITER in the precision of the model, as iter_finish
+            let dt = sca::<F>(self.cfg.dtg);
+            let dtk: Vec<F> = self.iter_host.iter().map(|&it| dt / <F as crate::backend::Scalar>::of_f64(it as f64)).collect();
+            self.d_iter = self.client.create_from_slice(u32::as_bytes(&self.iter_host));
+            self.d_dtk = upload(&self.client, F::as_bytes(&dtk));
+        }
     }
 
     /// Frequency sweeps of frequency `ik` in the current step: `max_θ ITER`.
@@ -2311,6 +2572,9 @@ impl<F: Real> Model<F> {
                     sub,
                     nth,
                 );
+                if let Some(r) = self.rg.as_ref() {
+                    self.ring_sub(&self.d_ac, &r.d_utr, &self.d_strg, ik, sub);
+                }
                 prop::geo_node_x4::launch_unchecked::<F>(
                     &self.client,
                     cn.clone(),
@@ -2329,6 +2593,8 @@ impl<F: Real> Model<F> {
                     bf(&self.d_mhi, np),
                     bf(&self.d_start, np + 1),
                     bf(&self.d_slot, 3 * ne),
+                    bf(&self.d_ridx, np),
+                    bf(&self.d_strg, self.nrn1() * nth),
                     bf(&self.d_bidx, np),
                     bf(&self.d_bb0, nb1 * nspec),
                     bf(&self.d_bbn, nb1 * nspec),
@@ -2424,6 +2690,10 @@ impl<F: Real> Model<F> {
                         nth,
                     );
                 }
+                if let Some(r) = self.rg.as_ref() {
+                    self.ring_sub(&self.d_ac, &r.d_utr, &self.d_strg, ik, sub);
+                    self.ring_sub(&tl.d_dac, &r.d_dutr, &self.d_dstrg, ik, sub);
+                }
                 prop_tl::geo_node_x4_tl::launch_unchecked::<F>(
                     &self.client,
                     cn.clone(),
@@ -2445,6 +2715,9 @@ impl<F: Real> Model<F> {
                     bf(&self.d_mhi, np),
                     bf(&self.d_start, np + 1),
                     bf(&self.d_slot, 3 * ne),
+                    bf(&self.d_ridx, np),
+                    bf(&self.d_strg, self.nrn1() * nth),
+                    bf(&self.d_dstrg, self.nrn1() * nth),
                     bf(&self.d_bidx, np),
                     bf(&self.d_bb0, nb1 * nspec),
                     bf(&self.d_bbn, nb1 * nspec),
@@ -3044,6 +3317,9 @@ impl<F: Real> Model<F> {
     /// ([`crate::burn_m4::geo_burn`]).
     pub fn adj_geo_check(&mut self, ik: usize, reps: usize, only: &str) -> Result<serde_json::Value> {
         use crate::adjoint::{dot, geo_adj_node1, geo_adj_node2, geo_adj_tri, Lcg};
+        if self.rg.is_some() {
+            anyhow::bail!("adj-geo: the CubeCL adjoint prototype has no ring triangles (grid with direction frames)");
+        }
         use cubecl::prelude::CubeElement;
         let (np, ne, nk, nth) = (self.np, self.ne, self.nk, self.nth);
         let nspec = nk * nth;
@@ -3116,6 +3392,8 @@ impl<F: Real> Model<F> {
                     bf(&self.d_mhi, np),
                     bf(&self.d_start, np + 1),
                     bf(&self.d_slot, 3 * ne),
+                    bf(&self.d_ridx, np),
+                    bf(&self.d_strg, self.nrn1() * nth),
                     bf(&self.d_bidx, np),
                     bf(&self.d_bb0, nb1 * nspec),
                     bf(&self.d_bbn, nb1 * nspec),
@@ -3157,6 +3435,9 @@ impl<F: Real> Model<F> {
                     bf(&self.d_mhi, np),
                     bf(&self.d_start, np + 1),
                     bf(&self.d_slot, 3 * ne),
+                    bf(&self.d_ridx, np),
+                    bf(&self.d_strg, self.nrn1() * nth),
+                    bf(&self.d_dstrg, self.nrn1() * nth),
                     bf(&self.d_bidx, np),
                     bf(&self.d_bb0, nb1 * nspec),
                     bf(&self.d_bbn, nb1 * nspec),
@@ -3351,6 +3632,25 @@ impl<F: Real> Model<F> {
         }
         let (rd10, rd20) = self.boundary_rd();
         let cg = self.cg[(ik + 1) * np..(ik + 2) * np].to_vec();
+        if geo.ring.is_some() {
+            // a grid with direction frames: against cpu::geo_step_frames
+            // (no currents, no open boundary), with the ITER of the GPU
+            let mut ac: Vec<f64> = (0..np * nth).map(|j| va[j] as f64 * clats[j / nth] as f64 / cg[j / nth] as f64).collect();
+            crate::cpu::geo_step_frames(geo, ik, &mut ac, self.cfg.dtg as f64, self.max_iter(ik));
+            let cpu: Vec<f64> = (0..np * nth).map(|j| (ac[j] * cg[j / nth] as f64 / clats[j / nth] as f64).max(0.0)).collect();
+            self.geographic(ik);
+            let all = self.download_f64(&self.d_va);
+            let gpu = &all[ik * np * nth..(ik + 1) * np * nth];
+            let vmax = cpu.iter().cloned().fold(0f64, f64::max).max(1e-300);
+            let (mut dmax, mut d2, mut v2) = (0f64, 0f64, 0f64);
+            for j in 0..np * nth {
+                let d = gpu[j] - cpu[j];
+                dmax = dmax.max(d.abs());
+                d2 += d * d;
+                v2 += cpu[j] * cpu[j];
+            }
+            return (dmax / vmax, (d2 / v2.max(1e-300)).sqrt(), 0);
+        }
         let g = crate::cpu::GeoFreq {
             ine: &geo.ine,
             ien: &geo.ien,

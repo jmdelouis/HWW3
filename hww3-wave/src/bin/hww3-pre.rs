@@ -64,6 +64,24 @@
 //!     westerlies and trade winds of amplitude U (default 10 m/s) with
 //!     waves of 3 lows around the globe moving east at 15° per day, turned
 //!     into the rotated frame of a rotated mesh.
+//! hww3-pre frames <grid dir> [--split 45]
+//!     Direction frames for a grid that contains a pole (hww3_wave::frames):
+//!     the nodes beyond --split degrees of latitude take the rotated frame
+//!     of their hemisphere. Writes raw/frame.u8, raw/lon_geo.f64,
+//!     raw/lat_geo.f64, raw/angle.f64 and the coordinates in the frames as
+//!     raw/lon.f64, raw/lat.f64, then prints the ring triangles and ITER.
+//!     prnc and ideal-wind then interpolate at the geographic positions and
+//!     turn vectors into the frame of each node.
+//! hww3-pre packet <grid dir> --out RST.ww3 [--lon 0] [--lat 70] [--dir 90]
+//!     [--freq 0.08] [--hs 3] [--width 3] [--spread 3]
+//!     A cold restart holding a swell packet, for propagation tests: in the
+//!     frequency band nearest --freq, H_s = hs exp(-d² / 2 width²) with d the
+//!     great-circle distance (degrees) from (lon, lat), and the directional
+//!     distribution exp(-(θ - dir)² / 2 spread²) around the geographic
+//!     direction --dir (degrees, counter-clockwise from east, 90 to the
+//!     north), turned into the frame of each node on a grid with direction
+//!     frames. VA = E D CG / DDEN, so that the H_s of the model is the
+//!     prescribed one.
 //! ```
 
 use anyhow::{bail, Context, Result};
@@ -712,9 +730,113 @@ fn restart_struct(a: &Args) -> Result<()> {
     Ok(())
 }
 
+/// `hww3-pre packet`: see the header.
+fn packet(a: &Args) -> Result<()> {
+    use hww3_wave::spec::{node_wavenumbers, Spec};
+    use hww3_wave::ww3io::Restart;
+    let dir = PathBuf::from(a.pos.first().context("packet <grid dir>")?);
+    let out = PathBuf::from(a.opts.get("--out").context("--out")?);
+    let num = |k: &str, d: f64| -> Result<f64> { a.opts.get(k).map_or(Ok(d), |v| v.parse().with_context(|| k.to_string())) };
+    let (lon0, lat0, dir0) = (num("--lon", 0.0)?, num("--lat", 70.0)?, num("--dir", 90.0)?);
+    let (freq, hs, width, spread) = (num("--freq", 0.08)?, num("--hs", 3.0)?, num("--width", 3.0)?, num("--spread", 3.0)?);
+    let g = Grid::read(&dir)?;
+    let fr = hww3_wave::frames::Frames::read(&dir)?;
+    let (lon, lat, ang) = match &fr {
+        Some(f) => (f.lon_geo.clone(), f.lat_geo.clone(), f.angle.clone()),
+        None => (g.lon.clone(), g.lat.clone(), vec![0.0; g.lon.len()]),
+    };
+    let sp = Spec::new(g.spec.nk, g.spec.nth, g.spec.freq1 as f32, g.spec.xfr as f32, g.spec.thoff as f32);
+    let (nk, nth, np) = (sp.nk, sp.nth, g.lon.len());
+    let k0 = (0..nk)
+        .min_by(|&i, &j| {
+            let fi = g.spec.freq1 * g.spec.xfr.powi(i as i32);
+            let fj = g.spec.freq1 * g.spec.xfr.powi(j as i32);
+            (fi - freq).abs().partial_cmp(&(fj - freq).abs()).unwrap()
+        })
+        .unwrap();
+    let rad = std::f64::consts::PI / 180.0;
+    let unit = |lo: f64, la: f64| [(la * rad).cos() * (lo * rad).cos(), (la * rad).cos() * (lo * rad).sin(), (la * rad).sin()];
+    let c0 = unit(lon0, lat0);
+    let nspec = nk * nth;
+    let mut rs = Restart::calm(np, nspec);
+    let (mut wn, mut cg) = (vec![0f32; nk + 2], vec![0f32; nk + 2]);
+    let mut n_in = 0usize;
+    for i in 0..np {
+        let c = unit(lon[i], lat[i]);
+        let d = (c[0] * c0[0] + c[1] * c0[1] + c[2] * c0[2]).clamp(-1.0, 1.0).acos() / rad;
+        let h = hs * (-0.5 * (d / width).powi(2)).exp();
+        if h < 1e-3 {
+            continue;
+        }
+        n_in += 1;
+        node_wavenumbers(&sp, g.depth[i] as f32, -g.depth[i] as f32, g.spec.dmin as f32, &mut wn, &mut cg);
+        let e = (h / 4.0).powi(2);
+        // weights of the directions of the node's frame: direction θ of the
+        // frame is θ - a geographic
+        let w: Vec<f64> = (0..nth)
+            .map(|k| {
+                let th = (k as f64 + g.spec.thoff) * 360.0 / nth as f64 - ang[i];
+                let dd = (th - dir0 + 540.0).rem_euclid(360.0) - 180.0;
+                (-0.5 * (dd / spread).powi(2)).exp()
+            })
+            .collect();
+        let sw: f64 = w.iter().sum();
+        for k in 0..nth {
+            rs.va[i * nspec + k0 * nth + k] = (e * w[k] / sw * cg[k0 + 1] as f64 / sp.dden[k0] as f64) as f32;
+        }
+    }
+    rs.gname = "packet".into();
+    rs.write(&out)?;
+    println!(
+        "{}: packet of H_s {hs} m at ({lon0}, {lat0}), width {width} deg, band {} ({:.4} Hz), direction {dir0} deg, spread {spread} deg, {} nodes",
+        out.display(),
+        k0,
+        g.spec.freq1 * g.spec.xfr.powi(k0 as i32),
+        n_in
+    );
+    Ok(())
+}
+
+/// `hww3-pre frames`: see the header.
+fn frames(a: &Args) -> Result<()> {
+    use hww3_wave::frames::{Frames, SPLIT_DEG};
+    let dir = PathBuf::from(a.pos.first().context("frames <grid dir>")?);
+    let split: f64 = match a.opts.get("--split") {
+        Some(s) => s.parse().context("--split")?,
+        None => SPLIT_DEG,
+    };
+    if Frames::read(&dir)?.is_some() {
+        bail!("{} has direction frames already", dir.display());
+    }
+    let t0 = Instant::now();
+    let g = Grid::read(&dir)?;
+    let (fr, x, y) = Frames::make(&g.lon, &g.lat, split);
+    fr.write(&dir, &x, &y)?;
+    let gf = Grid { lon: x, lat: y, ..g };
+    let geo = hww3_wave::geom::Geometry::with_frames(&gf, Some(&fr));
+    let c = fr.counts();
+    let (nr, nn) = geo.ring.as_ref().map_or((0, 0), |r| (r.tris.len(), r.nodes.len()));
+    let iters: Vec<u32> = (0..geo.nk).map(|ik| geo.max_iter(ik)).collect();
+    println!(
+        "{}: split {split} deg, nodes geographic / north / south {} / {} / {}, {} ring triangles of {}, {} ring nodes, ITER per 600 s by frequency {:?}, {:.1} s",
+        dir.display(),
+        c[0],
+        c[1],
+        c[2],
+        nr,
+        geo.ne,
+        nn,
+        iters,
+        t0.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let a = parse()?;
     match a.cmd.as_str() {
+        "frames" => frames(&a),
+        "packet" => packet(&a),
         "prnc" => prnc(&a),
         "cmp-fields" => cmp_fields(&a),
         "bounc" => bounc(&a),

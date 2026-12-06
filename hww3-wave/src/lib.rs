@@ -47,6 +47,7 @@ pub mod bounc;
 pub mod couple;
 pub mod cpu;
 pub mod dia_adj;
+pub mod frames;
 pub mod geom;
 pub mod grid;
 pub mod harness;
