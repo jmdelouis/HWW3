@@ -3157,6 +3157,29 @@ the region, such as BETAMAX as a function of the wind, would be the
 next direction. The windows start from restarts made with the initial
 parameters, so they test the response over 36\,h, not the swell from
 distant storms.
+\item To repeat this work on a global HEALPix grid, the propagation now
+handles both poles (commits \texttt{51c2278} to \texttt{84ddb3f}). The
+mesh covers the whole sphere, with no cut. Each node works in its own
+frame of directions: the geographic frame below $45^\circ$ of latitude,
+and beyond it a frame whose pole is moved to the equator, as the polar
+grids of IRI already use. Every node then lies within $45^\circ$ of its
+frame's equator. In the ring of triangles at $\pm45^\circ$, a node reads
+its neighbours' spectra turned into its own frame, by linear
+interpolation between two direction bins, so the scheme stays positive.
+The tangent and the adjoint follow the same rule. A swell packet
+launched northwards from $70^\circ$N crosses the pole on an ocean-only
+sphere and arrives due south at $68.5^\circ$N on the opposite meridian,
+with its energy kept to 0.14\,\% and its centre within 0.63 cells of
+the great circle. Moving the frame boundary to $60^\circ$ changes $H_s$
+by 0.42\,\% at most. The tangent and adjoint agree to $10^{-12}$ through
+the ring, and a grid without frames is unchanged to the bit. The
+shoreline reflection REF1, which IRI uses, is ported to unstructured
+grids, and its GPU kernel matches the transcription of WW3 to
+$2\times10^{-10}$. Two global grids are being built: one from
+nside 512 offshore to nside 1024 at the coasts, for the calibration and
+the comparison with IRI, and one down to nside 4096 (\SI{1.6}{km}) at the
+coasts, for forward runs only, since its tangent in double precision
+would need about 95\,GB, more than one A100 holds.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
