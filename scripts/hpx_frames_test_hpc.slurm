@@ -27,6 +27,8 @@
 #             the aquaplanet;
 #   adjdiag3  one step of adj-step on the aquaplanet with HWW3_NANCOUNT, with the
 #             wind from the restart time and from an hour before;
+#   adjdiag4  adj-step from a smooth sea state, and INIT tangent runs from the
+#             packet and from the smooth state;
 #   aimed     the equatorial packet aimed at (20E, 0N), whose rays meet 20 deg
 #             ahead as those of the polar packet at the pole, 132 h;
 #   ref1      the shoreline reflection of unstructured grids (--ref1-ug) on the
@@ -142,6 +144,21 @@ case $M in
     for w in wind wind_early; do
       echo "== $w"
       HWW3_NANCOUNT=1 $B/hww3-prop adj-step $G --restart $G/packet_bg2.ww3 --start 20190101000000 --wind $G/$w.ww3 --sources $G/iri.params         --steps 1 --k1 1 2>&1 | grep -E "nonfinite|^[A-Z]|^spectrum|direction" | head -30
+    done ;;
+  adjdiag4)
+    # the NaN of the tangent of the source terms at frequency 0 near the
+    # packet when the whole spectrum is perturbed: a delta-like packet (3 m in
+    # one 10 deg bin) against a smooth sea state
+    #  A adj-step (2 steps) from a smooth isotropic sea state of 1 m everywhere, no packet
+    #  B a tangent run of 1 h along the spectra themselves (INIT) from the packet over the background
+    #  C the same from the smooth sea state
+    $B/hww3-pre packet $G --out $G/smooth1m.ww3 --hs 0 --background 1.0 || exit 1
+    echo "== A"
+    HWW3_NANCOUNT=srce $B/hww3-prop adj-step $G --restart $G/smooth1m.ww3 --start 20190101000000 --wind $G/wind.ww3 --sources $G/iri.params       --steps 2 --k1 1 2>&1 | grep -E "nonfinite|^[A-Z]|^spectrum|direction" | head -30
+    for r in packet_bg2 smooth1m; do
+      echo "== INIT tangent from $r"
+      O=$X/diag_init_$r; rm -rf ${O:?}; mkdir -p $O
+      HWW3_NANCOUNT=1 $B/hww3-prop run $G --restart $G/$r.ww3 --start 20190101000000 --wind $G/wind.ww3 --sources $G/iri.params         --hours 1 --tangent INIT --f64 --out $O 2>&1 | grep -E "nonfinite|^Error" | head -14
     done ;;
   aimed)
     # the equatorial packet aimed at (20E, 0N): its rays meet there 20 deg
