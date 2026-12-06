@@ -25,6 +25,8 @@
 #   adjdiag   variants of adj-step that locate a NaN (see the mode);
 #   adjdiag2  adj-step of grid v5 K=4 given frames at 45 deg, and one step of
 #             the aquaplanet;
+#   adjdiag3  one step of adj-step on the aquaplanet with HWW3_NANCOUNT, with the
+#             wind from the restart time and from an hour before;
 #   aimed     the equatorial packet aimed at (20E, 0N), whose rays meet 20 deg
 #             ahead as those of the polar packet at the pole, 132 h;
 #   ref1      the shoreline reflection of unstructured grids (--ref1-ug) on the
@@ -131,6 +133,16 @@ case $M in
     echo "== aquaplanet, tangent run of 1 h along BETAMAX with the counts of non-finite values after each part"
     O=$X/diag_tl; rm -rf ${O:?}; mkdir -p $O
     HWW3_NANCOUNT=1 $B/hww3-prop run $G --restart $G/packet_bg2.ww3 --start 20190101000000 --wind $G/wind.ww3 --sources $G/iri.params       --hours 1 --tangent BETAMAX --f64 --out $O 2>&1 | grep -E "nonfinite|^Error" | head -20 ;;
+  adjdiag3)
+    # adj-step of one step on the aquaplanet with the counts of non-finite
+    # values after each part of the tangent steps (HWW3_NANCOUNT), with the
+    # idealised wind starting at the restart time, then with one starting an
+    # hour before it (as the winds of the other tests do)
+    [ -f $G/wind_early.ww3 ] || $B/hww3-pre ideal-wind $G --out $G/wind_early.ww3 --start 20181231230000 --hours 8 || exit 1
+    for w in wind wind_early; do
+      echo "== $w"
+      HWW3_NANCOUNT=1 $B/hww3-prop adj-step $G --restart $G/packet_bg2.ww3 --start 20190101000000 --wind $G/$w.ww3 --sources $G/iri.params         --steps 1 --k1 1 2>&1 | grep -E "nonfinite|^[A-Z]|^spectrum|direction" | head -30
+    done ;;
   aimed)
     # the equatorial packet aimed at (20E, 0N): its rays meet there 20 deg
     # after the start, as those of the polar packet meet at the pole
