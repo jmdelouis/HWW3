@@ -7,9 +7,9 @@
 //! The coastal nodes (`IOBP = 0`, wet) come with `REFLD(1)` (`rd1`, 1-based
 //! direction of the coast), `REFLD(2)` (`rd2`, shoreline type) and their
 //! `IOBPD` (`mlo`, `mhi`: bits of the directions towards the coast) from
-//! [`crate::ref1::ug_shoreline`]. [`ref1_ug_mean`] gives the mean energy and
+//! [`crate::ref1::ug_shoreline`]. [`ref1_ug_mean()`] gives the mean energy and
 //! frequency of each node (`EMEANA`, `FMEANA`, from all its frequencies,
-//! before any change) and their tangents; [`ref1_ug_band`] then rewrites one
+//! before any change) and their tangents; [`ref1_ug_band()`] then rewrites one
 //! frequency of one node per unit: the directions towards the coast keep
 //! their values, the others take the reflection of the energy going towards
 //! the coast (`DTG VREF`). A node is skipped when it is not a sea point
@@ -27,7 +27,7 @@
 
 use cubecl::prelude::*;
 
-/// Index of [`ref1_ug_band`]'s scalars in `p`.
+/// Index of [`ref1_ug_band()`]'s scalars in `p`.
 pub const P_REFCOAST: usize = 0;
 /// See [`P_REFCOAST`].
 pub const P_SLOPE: usize = 1;

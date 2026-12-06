@@ -187,7 +187,7 @@ pub fn cur_coef<F: Float>(ux: &[F], uy: &[F], ine: &[u32], ien: &[F], ccoef: &mu
 /// every frequency in one launch: unit `g = (ik nth/4 + grp) lanes + lane`
 /// handles frequency `ik`, directions `4 grp .. 4 grp + 3` and nodes
 /// `lane, lane + lanes, ...`, written in rows of `stride` lanes (`lanes`, or
-/// more for the lanes of [`ring_iter`]).
+/// more for the lanes of [`ring_iter()`]).
 #[cube(launch_unchecked)]
 pub fn iter_partial<F: Float>(
     coef: &[F],
@@ -402,7 +402,7 @@ pub(crate) fn node_value<F: Float>(
 /// take the boundary spectrum interpolated at the end of the sub-step. With
 /// direction frames `start`, `slot` are the main fan and a ring node `i`
 /// (`ridx[i] != u32::MAX`) adds `strg[ridx[i] nth + k]` from
-/// [`ring_node_x4`]; without them `ridx` is all `u32::MAX` (`strg` at least
+/// [`ring_node_x4()`]; without them `ridx` is all `u32::MAX` (`strg` at least
 /// `nth` values) and the result is unchanged.
 #[cube(launch_unchecked)]
 pub fn geo_node_x4<F: Float>(
@@ -524,7 +524,7 @@ pub fn geo_node_x4<F: Float>(
 // rratio, rshift, rw, rcosg, rsing, rclatis (9 nr, index 9 r + 3 p + q).
 // ---------------------------------------------------------------------------
 
-/// [`tri_coef`] for each code `c = 3 r + p` of the ring triangles, in the
+/// [`tri_coef()`] for each code `c = 3 r + p` of the ring triangles, in the
 /// frame of `p` (`gx_q / ratio_pq`, normals of that frame): `rcoef[(ik 3 nr
 /// + c) 12 ..]`.
 #[cube(launch_unchecked)]
@@ -573,7 +573,7 @@ pub fn ring_coef<F: Float>(gx: &[F], gy: &[F], ine: &[u32], rtri: &[u32], rien: 
     }
 }
 
-/// [`cur_coef`] for each code `c` of the ring triangles, in the frame of
+/// [`cur_coef()`] for each code `c` of the ring triangles, in the frame of
 /// `p`: the currents `(cx, cy)` (m/s, frame of each node) of the vertices
 /// turned into that frame, divided by `cos φ` there: `rccoef[c 6 ..]`.
 #[cube(launch_unchecked)]
@@ -649,7 +649,7 @@ pub(crate) fn ring_read<F: Float>(u: &[F], r0: usize, k: usize, s: usize, w: F, 
     ratio * ((one - w) * u[r0 + (k + s) % nth] + w * u[r0 + (k + s + 1) % nth])
 }
 
-/// [`geo_tri_x4`] for each code `c` of the ring triangles, in the frame of
+/// [`geo_tri_x4()`] for each code `c` of the ring triangles, in the frame of
 /// `p`, from the turned values of the vertices: `utr[c nth + k]`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
@@ -736,7 +736,7 @@ pub fn ring_tri_x4<F: Float>(
     }
 }
 
-/// The ring part of [`geo_node_x4`] for each ring node `j` (node
+/// The ring part of [`geo_node_x4()`] for each ring node `j` (node
 /// `rnodes[j]`): `st[j nth + k] = Σ K+_p (U_i - Ũ_c)` over its ring codes.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
@@ -803,7 +803,7 @@ pub fn ring_node_x4<F: Float>(
     }
 }
 
-/// Partial minima of [`iter_partial`] at the ring nodes, with their whole
+/// Partial minima of [`iter_partial()`] at the ring nodes, with their whole
 /// fan: the main fan with the main coefficients and the ring codes with
 /// theirs; written at lanes `lanes .. lanes + rlanes` of the rows of
 /// `stride` lanes.
@@ -906,7 +906,7 @@ pub fn ring_iter<F: Float>(
     }
 }
 
-/// The ring part of [`gradient`] for each ring node `j`: `(Σ gx lat, Σ gy,
+/// The ring part of [`gradient()`] for each ring node `j`: `(Σ gx lat, Σ gy,
 /// Σ 2 area)` over its ring codes, in the frame of the node, into
 /// `rgrad[3 j ..]`. `comp` 2: the scalar `px`; 0 or 1: the x or y component
 /// of the vector `(px, py)` turned into the frame of the node.
@@ -1028,7 +1028,7 @@ pub fn apply_boundary<F: Float>(
 /// each node of the gradient of the linear interpolant, in units per metre
 /// (`fact = 1 / (DERA RADIUS)`, x scaled by the triangle mean of `1 / CLATS`).
 /// With direction frames `start`, `slot` are the main fan and a ring node adds
-/// `rgrad[3 ridx[i] ..]` from [`ring_gradient`].
+/// `rgrad[3 ridx[i] ..]` from [`ring_gradient()`].
 #[cube(launch_unchecked)]
 pub fn gradient<F: Float>(
     param: &[F],
