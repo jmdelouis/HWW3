@@ -3118,6 +3118,23 @@ therefore describe one branch of a non-smooth trajectory, not the
 model's response to a step of 0.1 in $\ln p$, which is the reason to
 leave them out of the step. BJGAM is held at 1.00565 for the second
 iteration.
+\item The second Gauss--Newton step lowers the cost by a further
+3.3\,\% (commits \texttt{4f1eae3} and \texttt{ef09388}). At the lower
+BETAMAX the growing derivatives are much weaker: the screen leaves out
+2\,607 altimeter blocks instead of 7\,832, and the largest derivative
+falls from $10^{33}$ to $10^{16}$\,m. The step multiplies BETAMAX by
+0.928 (to 1.2213), NLPROP by 1.036 and SDSC2 by 0.998, so that NLPROP
+and SDSC2 stand at 0.923 and 0.868 of their initial values. The move of
+NLPROP changes sign with the screen level, and the value runs decide it.
+The cost of the four windows falls from 265\,226 to 256\,386, 17.1\,\%
+below the initial parameters (3.1\,\% predicted on the rows kept,
+3.3\,\% obtained). The altimeter bias falls to $+0.04$ to $+0.09$\,m,
+while the buoy bias goes to $-0.17$ to $-0.01$\,m. Each step lowers
+$H_s$ by the same amount against both data sets, so the model stays
+about \SI{0.15}{m} higher relative to the altimeters than to the buoys.
+With 149\,058 altimeter blocks against 27\,360 buoy hours, the cost
+keeps pulling $H_s$ down at the buoys' expense. The gain per step falls
+from 14\,\% to 3\,\%, and a third step would likely give about 1\,\%.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
