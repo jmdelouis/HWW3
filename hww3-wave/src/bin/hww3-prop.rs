@@ -1953,7 +1953,7 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "cuda-c")]
         "adj-step" => {
-            let geo = (!hww3_wave::uqgrid::UqSetup::is_uq_dir(&a.grid)).then(|| Geometry::new(&grid));
+            let geo = if hww3_wave::uqgrid::UqSetup::is_uq_dir(&a.grid) { None } else { Some(geometry(&a.grid, &grid)?) };
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
             let opt = |k: &str| a.opts.get(k).map(PathBuf::from);
@@ -1992,7 +1992,7 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "cuda-c")]
         "adj-prop" => {
-            let geo = (!hww3_wave::uqgrid::UqSetup::is_uq_dir(&a.grid)).then(|| Geometry::new(&grid));
+            let geo = if hww3_wave::uqgrid::UqSetup::is_uq_dir(&a.grid) { None } else { Some(geometry(&a.grid, &grid)?) };
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
             let opt = |k: &str| a.opts.get(k).map(PathBuf::from);

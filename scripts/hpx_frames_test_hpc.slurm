@@ -29,6 +29,9 @@
 #             wind from the restart time and from an hour before;
 #   adjdiag4  adj-step from a smooth sea state, and INIT tangent runs from the
 #             packet and from the smooth state;
+#   adjfinal  the dot-product tests with the geometry of the frames: adj-prop
+#             and adj-step on the aquaplanet, adj-step on grid v5 with frames
+#             at 45 deg and without;
 #   aimed     the equatorial packet aimed at (20E, 0N), whose rays meet 20 deg
 #             ahead as those of the polar packet at the pole, 132 h;
 #   ref1      the shoreline reflection of unstructured grids (--ref1-ug) on the
@@ -159,6 +162,21 @@ case $M in
       echo "== INIT tangent from $r"
       O=$X/diag_init_$r; rm -rf ${O:?}; mkdir -p $O
       HWW3_NANCOUNT=1 $B/hww3-prop run $G --restart $G/$r.ww3 --start 20190101000000 --wind $G/wind.ww3 --sources $G/iri.params         --hours 1 --tangent INIT --f64 --out $O 2>&1 | grep -E "nonfinite|^Error" | head -14
+    done ;;
+  adjfinal)
+    # the dot-product tests with the geometry of the frames in adj-prop and
+    # adj-step (they built it without the frames before): the aquaplanet
+    # (adj-prop from the packet, adj-step from the smooth 1 m sea state),
+    # grid v5 K=4 given frames at 45 deg, and grid v5 K=4 as it is
+    [ -f $G/smooth1m.ww3 ] || $B/hww3-pre packet $G --out $G/smooth1m.ww3 --hs 0 --background 1.0 || exit 1
+    echo "== aquaplanet adj-prop"
+    $B/hww3-prop adj-prop $G --restart $G/packet_70N.ww3 --start 20190101000000 2>&1 | grep -E "ring|frames|theta|^k |geo|propagate|^[A-Z]" | head -12
+    echo "== aquaplanet adj-step from the smooth sea state"
+    HWW3_NANCOUNT=srce $B/hww3-prop adj-step $G --restart $G/smooth1m.ww3 --start 20190101000000 --wind $G/wind.ww3 --sources $G/iri.params       --steps 2 --k1 1 2>&1 | grep -E "nonfinite|^[A-Z]|^spectrum|direction" | head -20
+    V=$S/grids/natl_v5k4; VF=$X/grids/natl_v5k4_f45
+    for g in $VF $V; do
+      echo "== adj-step $g"
+      $B/hww3-prop adj-step $g --restart $S/m1/v5k4/restart001.ww3 --wind $S/m2/forcing/wind.ww3         --sources $S/m2/harness/src_8jan_full.bin.params --steps 2 --k1 1 2>&1 | grep -E "frames|^[A-Z]|^spectrum|direction" | head -12
     done ;;
   aimed)
     # the equatorial packet aimed at (20E, 0N): its rays meet there 20 deg
