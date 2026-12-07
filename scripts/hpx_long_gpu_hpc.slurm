@@ -34,6 +34,15 @@
 # windows, of the February validation, of the forward runs on glob_hpx (29
 # January) and the end. The others are deleted once the next part has read
 # them.
+#
+# The forward runs of February on glob_hpx use the same parts: GRID=glob_hpx,
+# L=a directory holding rst_20190129.ww3 with its .icef.f64 and .itstep
+# (scripts/hpx_restart_hpc.slurm, or links to them), SEG0=20190129,
+# OUTFROM=20190201, KEEP=20190129+20190301 (the dates of KEEP separated by
+# spaces or by +, which --export allows; scripts/hpx_long_chain.sh with
+# START=20190129). The parameters BETAMAX, FSDSC2, FNLPROP, FBJGAM, BETAU of
+# scripts/hpx_window_hpc.slurm and the options EXTRA are passed to the run
+# when set (none by default: the parameters of GRID/iri.params).
 S=/scratch/jmdeloui/HWW3
 G=${GRID:-$S/src_hpx/grids/glob_hpx1024}
 B=${BIN:-$S/target_hpx/release}
@@ -46,6 +55,7 @@ STOP=${STOP:-20190301}
 OUTH=${OUTH:-3}
 OUTFROM=${OUTFROM:-20190101}
 KEEP=${KEEP:-"20190101 20190109 20190117 20190125 20190129 20190202 20190210 20190218 20190226 20190301"}
+KEEP=$(echo $KEEP | tr + ' ')
 PY=$S/pyenv/bin/python
 SEG1=$(date -u -d "$SEG0 +$DAYS days" +%Y%m%d)
 [ $SEG1 -gt $STOP ] && SEG1=$STOP
@@ -57,6 +67,10 @@ export RAYON_NUM_THREADS=$SLURM_CPUS_PER_TASK
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 mkdir -p $O
 F="--wind $FO/wind.ww3 --current $FO/current.ww3 --ice $FO/ice.ww3 --sources $G/iri.params --ice-ref $N --ref1-ug"
+PAR="${BETAMAX:+--betamax $BETAMAX}"
+[ -n "$FSDSC2$FNLPROP$FBJGAM" ] && PAR="$PAR --scale-par SDSC2:${FSDSC2:-1}+NLPROP:${FNLPROP:-1}+BJGAM:${FBJGAM:-1}"
+[ -n "$BETAU" ] && PAR="$PAR --betau $(echo $BETAU | tr / ,) ${BETAU_GRID:+--betau-grid $BETAU_GRID}"
+F="$F $PAR ${EXTRA:-}"
 PREV=$L/rst_$SEG0.ww3
 if [ -f $PREV ]; then
   RS="--restart $PREV --itstep0 $(cat $L/rst_$SEG0.itstep)"
@@ -66,7 +80,7 @@ elif [ $SEG0 = 20181212 ]; then
 else
   echo "no restart $PREV"; exit 1
 fi
-echo "== part $SEG0 to $SEG1 ($RS)"
+echo "== part $SEG0 to $SEG1 on $(basename $G) ($RS)${PAR:+; $PAR}${EXTRA:+; $EXTRA}"
 SECONDS=0
 $B/hww3-prop run $G $RS $F --stop ${SEG1}000000 --out $O/out --out-from ${OUTFROM}000000 --out-every $OUTH \
   --restart-out $L/rst_$SEG1.ww3 > $O/run.log 2>&1
