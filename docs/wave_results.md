@@ -3932,3 +3932,43 @@ A test on the login node gave these results:
 - **Operators.** On fields of the GPU probe renamed to the hours of the window of 1 January (a test of the mechanics only), the operators hold 31,069 altimeter blocks (IRI: 31,196) and 301 buoys (IRI: 292). 16 of the 19 buoys of the exclusion list have data in the window and are left out.
 - **Seeds.** $dJ/d\ln$ `BETAMAX` from the seeds equals the value from the tangent to 1.9e-16.
 - **Time.** The build takes 16 s, the cost and derivatives 6 s, the seeds 11 s.
+
+### The wind correction WCOR (7 December)
+
+The IRI runs correct the wind of ERA5 with `WCOR` (`W3UWND`: $U + (U - 21)\cdot 0.5$ where $U \ge$ 21 m/s; `WCOR1` = 21, `WCOR2` = 0.5 in the IRI namelists). The grid directories of the UQ scheme carry these values in their namelists, so the coupled IRI runs of `hww3-prop multi` apply them. On an unstructured grid, `hww3-prop run` applies `WCOR` only with `--wcor`, and the remapped forcing is the uncorrected wind of the IRI forcing files. So the probes of `glob_hpx1024` above ran without it; their speeds and memory are unaffected. The scripts of the chain, the windows and the probe now read `WCOR1` and `WCOR2` from the IRI namelists and pass them with `--wcor`.
+
+### glob_hpx on hpc, its forcing and the restart of 29 January (7 December)
+
+**Copy and forcing.** The grid `glob_hpx` was copied from Datarmor to hpc (507 MB without the mesh file; 17 files with identical checksums). Job 5856078 of `scripts/hpx_forcing_hpc.slurm` wrote its frames and its forcing over the forward runs only (29 January to 1 March: 31.9 GB, against about 78 GB for the whole period), in 842 s with 3.2 GB of memory:
+- 2,537,608 nodes in the geographic frame, 581,949 in the north frame, 443,574 in the south frame;
+- an IRI grid covers 3,550,594 of the 3,563,131 nodes;
+- on 4,000 nodes, the wind of IRIGLOB-7M agrees with an independent bilinear interpolation to 2e-4 m/s, and that of ARC-15KM and ANTARC-15KM differs from the nearest owned point by 0.236 and 0.194 m/s RMS.
+
+**The restart transfer.** The forward runs of February on `glob_hpx` start from the restart of the f32 chain of `glob_hpx1024` at 29 January, carried onto the new grid by `hww3-pre restart-remap` (`hww3_wave::regrid`):
+- a node at the same HEALPix pixel as a node of the old grid takes its values unchanged;
+- another node takes the barycentric interpolation in the old triangle that contains it, solved in the gnomonic projection about the node, over the corners of the mask (ice or dry) of the corner of largest weight;
+- a node outside the old mesh takes the values of the nearest old node.
+
+The spectra are turned into the frame of the new node as the ring reads its neighbours' spectra. Levels, ice, u* and the floe diameters of IS2 take the same weights, and the masks are those of the corner of largest weight.
+
+Job 5856079 (`scripts/hpx_restart_hpc.slurm`, `TEST=1`, 58 s, 34.6 GB of memory) tested it on the restart of the GPU probe (12 December 06h):
+- **Onto `glob_hpx1024` itself.** The file is identical to the bit after its header record.
+- **Onto `glob_hpx`.** 2,828,934 nodes come from the same pixel, 584,901 from a triangle and 149,296 from the nearest old node; the transfer took 8 s. The largest relative error of the energy of a node against the weighted energies of its corners is 6.6e-15.
+
+`scripts/hpx_restart_check.py` compared 20,064 sampled nodes with their nearest old node:
+
+| Nodes | Count | Distance to the old node (median) | \|ΔH_s\| median / p99 | Mean direction, \|Δ\| median / p99 |
+|---|---|---|---|---|
+| same pixel | 15,821 | 0 | identical to the bit | identical |
+| interpolated, same frame | 4,179 | 2.41 km | 0.0018 / 0.149 m | 0.30° / 7.15° |
+| interpolated, another frame (within 0.5° of ±45°) | 64 | 2.89 km | 0.015 / 0.389 m | 2.17° / 10.49° |
+
+At the 25 nodes of the last row with H_s above 0.5 m, a turn of the wrong sign would give twice the angle between the frames, 92.8° in the median (8.6° at least).
+
+The new grid reaches waters the old grid does not have: 10,443 nodes lie more than 10 km from any old node, 5,714 more than 25 km and 2,788 more than 100 km. They take the values of that distant node. The farthest are:
+- in the Gulf of Ob and Gydan Bay: 265, 247 and 186 km;
+- in the Canadian Arctic: 148, 115 and 100 km;
+- at the mouth of the Amazon: 101 km;
+- in Puget Sound: 95 km.
+
+Most of these are under ice in winter, and the ice field resets the masks at its first update. The scores of February start three days after the start of the runs.
