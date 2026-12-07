@@ -3892,3 +3892,43 @@ Job 5832509 checked the change:
   - `glob_hpx1024` in f32 against the build before the change;
   - the aquaplanet in f64 tangent against the build before the change.
 - **Adjoint.** The dot products of `adj-step` on the aquaplanet are unchanged: 4.5e-14 to 2.4e-13, and `BJGAM` 0 on both sides.
+
+### The grid glob_hpx (7 December)
+
+Datarmor job 8023716 built `glob_hpx` (nside 512 to 4096) on 6 December, in `grids/glob_hpx` (mesh of 485 MB):
+- 3,563,131 nodes: 1,932,723 at nside 512, 1,005,175 at 1024, 540,113 at 2048 and 85,120 at 4096;
+- 6,931,908 triangles and 199,216 boundary edges;
+- no non-manifold, inconsistent or negative element; angles from 20.0° to 130°, 8,742 of them above 120°.
+
+The largest explicit step at the lowest frequency (0.0339 Hz), per nside:
+
+| nside | smallest, s | median, s |
+|---|---|---|
+| 512 | 258 | 466 |
+| 1024 | 122 | 232 |
+| 2048 | 58.9 | 197 |
+| 4096 | 141 | 180 |
+
+The smallest of all, 58.9 s, is at a node of nside 2048 at 85.31° W, 73.13° N. The grid builder leaves the coastal nodes out of this criterion. Counting them, the smallest step is 12.65 s, at a coastal node of nside 4096 in 99 m of water at 20.94° E, 69.88° N (near Tromsø). The model, like WW3 with `UGBCCFL = T`, counts every wet node in the sub-step counts. So at the lowest frequency a global step of 1,800 s takes 143 sub-steps on `glob_hpx`, against 37 on `glob_hpx1024` (49.7 s at its worst coastal node, at 170.27° E, 72.05° S).
+
+### The windows and the observation operators on one grid (7 December)
+
+`scripts/hpx_window_hpc.slurm` runs one window of the calibration on `glob_hpx1024` in double precision, as `scripts/cal_iri_window_hpc.slurm` does on the IRI grids:
+- it starts from the restart of the f32 chain at the start of the window, with its `ITSTEP` and floe diameters;
+- the window has 12 h without observations, then 24 h of cost;
+- the outputs cover the cost window only.
+
+Each tangent runs as two jobs. Part a runs the first 18 h and writes the state at its end (`--state-out`, about 64 GB). Part b continues from that state (`--state-in`), deletes it, and computes the derivatives of the cost along every complete tangent of the window. The value runs (`MODE=value`) are one job of about 55 min. They are not needed at the first iteration: the cost takes its values from the first complete tangent run, since an f64 tangent run writes the values too. `scripts/hpx_window_lines.sh` prints the `sbatch` lines of whole windows, each part b after its part a.
+
+`scripts/cal_obs_iri.py` now also takes the directory of one unstructured grid in place of the configuration of `multi`:
+- the list of nodes is every node of the grid, at its geographic position, and every node is owned;
+- the spacing of a node is the mean distance to its four nearest nodes: 6.37 to 24.48 km on `glob_hpx1024`, median 12.78 km;
+- the fields and seeds are read and written in the run directory itself.
+
+The cost is that of the IRI windows: the exclusion list `configs/buoy_exclude_iri.csv` and the Huber loss at 1.5 observation errors.
+
+A test on the login node gave these results:
+- **IRI unchanged.** The cost of the IRI window of 1 January at $p_0$, with the new script, is identical to the bit to the one before (J = 68,167.819).
+- **Operators.** On fields of the GPU probe renamed to the hours of the window of 1 January (a test of the mechanics only), the operators hold 31,069 altimeter blocks (IRI: 31,196) and 301 buoys (IRI: 292). 16 of the 19 buoys of the exclusion list have data in the window and are left out.
+- **Seeds.** $dJ/d\ln$ `BETAMAX` from the seeds equals the value from the tangent to 1.9e-16.
+- **Time.** The build takes 16 s, the cost and derivatives 6 s, the seeds 11 s.

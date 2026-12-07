@@ -4,6 +4,14 @@ operators, cost and seeds of scripts/cal_obs.py on the sea points of the
 three grids taken as one list of nodes, each observation matched to the grid
 that owns its place.
 
+The same on one unstructured grid (the global HEALPix grids of
+scripts/hpx_window_hpc.slurm): CONF is then the grid directory, whose nodes
+make the list (raw/lon_geo.f64 and lat_geo.f64 with direction frames, else
+raw/lon.f64 and lat.f64), each node owned, its spacing the mean distance to
+its four nearest nodes; the runs are directories of hww3-prop run (--out,
+with --out64), RUN_DIR/hs_, t02_YYYYMMDDHH.f64 on every node in their order,
+and the seeds are written likewise in OUT_DIR.
+
 Ownership: a polar grid owns its active sea points (MAPSTA = 1, not its
 boundary points); IRIGLOB-7M owns its active sea points that no active point
 of a polar grid covers (none within the spacing of that polar grid), the
@@ -51,7 +59,7 @@ usage:
     python scripts/cal_obs_iri.py eval OP.npz CONF RUN_DIR [NAME:DIR ...] [--json OUT] [--npz OUT] [--sigma SA+SB+ST]
     python scripts/cal_obs_iri.py seed OP.npz CONF RUN_DIR OUT_DIR [--sigma SA+SB+ST]
 CONF is the configuration of multi (the names and directories of the grids,
-the regular grid first); START and END are YYYYMMDDHH, the first and last
+the regular grid first), or the directory of one unstructured grid; START and END are YYYYMMDDHH, the first and last
 hours of the cost window. The L3 files are found under the --l3 directory
 by the times in their names (or in their time variable), whatever the
 product (NRT or MY) and the layout of the directories.
@@ -82,11 +90,15 @@ GRIDS = []
 class Grid:
     """One grid of the configuration: its sea points (raw/sea_ij.u32), their
     longitude, latitude, MAPSTA and the spacing of the grid there, and its
-    place in the list of nodes."""
+    place in the list of nodes. SUB is the subdirectory of its fields in the
+    runs (its name; none for the one grid of an unstructured CONF)."""
 
     def __init__(self, name, d, offset):
-        self.name, self.dir, self.offset = name, d, offset
+        self.name, self.dir, self.offset, self.sub = name, d, offset, name
         r = os.path.join(d, "raw")
+        if not os.path.exists(os.path.join(r, "sea_ij.u32")):
+            self.unstructured(r)
+            return
         self.sea = np.fromfile(os.path.join(r, "sea_ij.u32"), "<u4").astype(np.int64)
         self.n = self.sea.size
         self.lon = np.fromfile(os.path.join(r, "lon.f64"), "<f8")
@@ -100,10 +112,29 @@ class Grid:
         d5, _ = tree.query(co.xyz(self.lon, self.lat), k=5)
         self.spacing = d5[:, 1:].mean(1)
 
+    def unstructured(self, r):
+        """An unstructured grid: every node, in its order, owned (the model
+        writes UNDEF where a node is dry or under ice); geographic positions
+        (lon_geo, lat_geo of hww3-pre frames, else lon, lat)."""
+        geo = os.path.exists(os.path.join(r, "lon_geo.f64"))
+        self.lon = np.fromfile(os.path.join(r, "lon_geo.f64" if geo else "lon.f64"), "<f8")
+        self.lat = np.fromfile(os.path.join(r, "lat_geo.f64" if geo else "lat.f64"), "<f8")
+        self.lon = np.where(self.lon > 180, self.lon - 360, self.lon)
+        self.n = self.lon.size
+        self.sea = np.arange(self.n)
+        self.mapsta = np.ones(self.n, int)
+        self.sub = ""
+        d5, _ = cKDTree(co.xyz(self.lon, self.lat)).query(co.xyz(self.lon, self.lat), k=5)
+        self.spacing = d5[:, 1:].mean(1)
+
 
 def load_grids(conf):
-    """The grids of the configuration CONF of multi, in order."""
+    """The grids of the configuration CONF of multi, in order, or the one
+    grid of the directory CONF of an unstructured grid."""
     global GRIDS
+    if os.path.isdir(conf):
+        GRIDS = [Grid(os.path.basename(os.path.normpath(conf)), conf, 0)]
+        return GRIDS
     c = json.load(open(conf))
     GRIDS, off = [], 0
     for g in c["grids"]:
@@ -119,13 +150,16 @@ def _field_all(d, name, tag):
     for g in GRIDS:
         v = None
         for ext, dt in ((".f64", "<f8"), (".f32", "<f4")):
-            p = os.path.join(d, g.name, "%s_%s%s" % (name, tag, ext))
+            p = os.path.join(d, g.sub, "%s_%s%s" % (name, tag, ext))
             if os.path.exists(p):
                 v = np.fromfile(p, dt).astype(np.float64)
                 break
         if v is None:
-            raise FileNotFoundError(os.path.join(d, g.name, "%s_%s" % (name, tag)))
-        v = v[g.sea]
+            raise FileNotFoundError(os.path.join(d, g.sub, "%s_%s" % (name, tag)))
+        if g.sub:
+            v = v[g.sea]
+        elif v.size != g.n:
+            raise ValueError("%s: %d values for the %d nodes of %s" % (p, v.size, g.n, g.dir))
         # the undefined value of hww3-prop only (a tangent may be below -900)
         v[np.abs(v + 999.9) < UNDEF_TOL] = np.nan
         parts.append(v)
@@ -143,9 +177,9 @@ def field_iri(d, name, tag, idx=None):
 
 def run_end_iri(d):
     """Last hour of a run: its last hourly H_s file of the regular grid."""
-    tags = sorted(os.path.basename(p)[3:13] for p in glob.glob(os.path.join(d, GRIDS[0].name, "hs_*.f*")))
+    tags = sorted(os.path.basename(p)[3:13] for p in glob.glob(os.path.join(d, GRIDS[0].sub, "hs_*.f*")))
     if not tags:
-        raise FileNotFoundError("%s/%s: no hourly H_s" % (d, GRIDS[0].name))
+        raise FileNotFoundError("%s: no hourly H_s" % os.path.join(d, GRIDS[0].sub))
     return datetime.datetime.strptime(tags[-1], "%Y%m%d%H")
 
 
@@ -263,9 +297,12 @@ def build(op, conf, rdir, start, end, l3, bdir, min_hours=24, exclude=None, hube
     tm = np.array([(t - co.EPOCH).total_seconds() for t in times])
     lon, lat, gid, spacing, owned, ncov = nodes_of(grids)
     nn = len(lon)
-    print("window %s to %s: %d hours; %s; %d points of %s covered by the polar grids"
+    print("window %s to %s: %d hours; %s%s"
           % (start, end, len(tags), ", ".join("%s %d sea points (%d owned)" % (g.name, g.n, int(owned[g.offset:g.offset + g.n].sum()))
-                                                for g in grids), ncov, grids[0].name), flush=True)
+                                                for g in grids),
+             "; %d points of %s covered by the polar grids" % (ncov, grids[0].name) if len(grids) > 1 else
+             "; spacing %.2f to %.2f km (median %.2f)" % tuple(2 * np.arcsin(np.array([spacing.min(), spacing.max(), np.median(spacing)]) / 2)
+                                                         * vb.EARTH_KM)), flush=True)
     defined = np.zeros((len(tags), nn), bool)
     for i, tag in enumerate(tags):
         defined[i] = np.isfinite(field_iri(rdir, "hs", tag))
@@ -389,11 +426,11 @@ def seed(op, conf, rdir, outdir, sigma):
     tmp = os.path.join(outdir, "_all")
     co.seed(op, rdir, tmp, sigma)
     for g in grids:
-        os.makedirs(os.path.join(outdir, g.name), exist_ok=True)
+        os.makedirs(os.path.join(outdir, g.sub), exist_ok=True)
     for f in sorted(glob.glob(os.path.join(tmp, "*.f64"))):
         v = np.fromfile(f, "<f8")
         for g in grids:
-            v[g.offset:g.offset + g.n].astype("<f8").tofile(os.path.join(outdir, g.name, os.path.basename(f)))
+            v[g.offset:g.offset + g.n].astype("<f8").tofile(os.path.join(outdir, g.sub, os.path.basename(f)))
     shutil.rmtree(tmp)
     print("seeds of %s written for %s" % (outdir, ", ".join(g.name for g in grids)))
 
