@@ -2092,7 +2092,7 @@ impl<F: Real> Model<F> {
     /// The state of the run after its last step, in double precision, in
     /// the directory `dir`, so that another job continues the run bit for
     /// bit ([`Model::read_state`]):
-    /// - the checkpoint of the adjoint ([`Snap`]: time, `ITSTEP`, the
+    /// - the checkpoint of the adjoint (`Snap`: time, `ITSTEP`, the
     ///   forcing records held and the positions in their files, depths,
     ///   levels, masks, ice, floe diameters, wavenumbers and group speeds),
     ///   with its times in `state.json` and its arrays in raw files;
