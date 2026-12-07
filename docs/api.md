@@ -33,6 +33,7 @@ documented and the CI builds the documentation with warnings as errors.
 | `grid` | no | HWW3 grid reader (`Grid`, `Spectrum`), lon/lat box cut |
 | `geom` | no | `Geometry`: normals, `PDLIB_SI`, boundary flags, velocities, `ITER`; `Geometry::with_frames` and `Ring`, the triangles of a grid with direction frames whose nodes lie in different frames |
 | `frames` | no | `Frames`: the direction frame of each node of a grid that contains a pole (geographic below 45°, rotated pole beyond), `make`, `read`, `write`, `coords`, `gamma` |
+| `regrid` | no | `UGrid`, `NodeMap`, `transfer`: a restart of one unstructured grid carried onto another. Each node takes the values of the old node at the same HEALPix pixel, else the barycentric interpolation in the old triangle that contains it (over the corners of one mask), else those of the nearest old node. The spectra are turned into the frame of the new node as `geom::Ring` reads them, and the floe diameters of IS2 follow (`hww3-pre restart-remap`) |
 | `remap` | no | `Remap`, `SrcGrid`, `KdTree`: the forcing of an unstructured grid from the forcing files of the grids of a `ww3_multi` run at their sea points, each node taking the field of the grid that owns its place (the ownership of `scripts/cal_obs_iri.py`), bilinear in that grid |
 | `spec` | no | `Spec` (spectral grid of `W3GRID`), `wavnu3`, `node_wavenumbers` |
 | `ww3io` | no | `Restart` (`read`, `write`, `calm`), `FieldFile`, `FieldWriter`, `NestFile`, `NestWriter`, `SeqFile`, `Time` |
@@ -83,6 +84,10 @@ For grids with direction frames:
   --files F1,F2,F3 --out FILE.ww3 [--owner OWNER.u8]` writes the forcing of
   the grid from the forcing files of the IRI grids at their sea points
   (`hww3_wave::remap`), with vectors turned into the frames of the nodes.
+- `hww3-pre restart-remap GRID_DIR --from OLD_GRID_DIR --restart IN.ww3
+  --out OUT.ww3 [--icef-in IN.icef.f64]` carries a restart, and the floe
+  diameters written beside it, from one unstructured grid onto another
+  (`hww3_wave::regrid`), the spectra turned into the frames of the nodes.
 
 For `REF1` on unstructured grids:
 - `hww3-prop run --ref1-ug` runs it after the source terms, with the
@@ -106,6 +111,7 @@ For `REF1` on unstructured grids:
 | `hpx_probe_hpc.slurm` | GPU probe of a global HEALPix grid before its chain: f32, f64 and f64 tangent runs from calm with the IRI forcing, ice step and `REF1`, their speed, GPU memory peak and non-finite values, the time to write a restart; then the dot products of `adj-step` on the aquaplanet |
 | `hpx_long_gpu_hpc.slurm`, `hpx_long_chain.sh` | the f32 chain on a global HEALPix grid from calm on 12 December 2018 to 1 March 2019, in parts of 4 days. Each part starts from the restart, `ITSTEP` and floe diameters of the previous one (`run --restart-out`, `--itstep0`, `--icef-in`) and writes H_s and T_m02 every 3 h from 1 January (`--out-from`, `--out-every`). The restarts at the starts of the windows are kept. `hpx_long_chain.sh` prints the dependent `sbatch` lines |
 | `hpx_window_hpc.slurm`, `hpx_window_lines.sh` | one window of the calibration on a global HEALPix grid in double precision, from the restart of its f32 chain: the value run, or the tangent along one parameter in two jobs, the second continuing from the state the first writes after 18 h (`--state-out`, `--state-in`), then the cost and its derivatives (`cal_obs_iri.py` with the grid directory). `hpx_window_lines.sh` prints the `sbatch` lines of whole windows |
+| `hpx_restart_hpc.slurm`, `hpx_restart_check.py` | the restart of the f32 chain on `glob_hpx1024` at 29 January carried onto `glob_hpx` (`hww3-pre restart-remap`, CPU partition), with its floe diameters and `ITSTEP`; `TEST=1` first carries it onto `glob_hpx1024` itself, which must give the same file. `hpx_restart_check.py` compares a sample of nodes with their nearest old nodes: identical spectra at the same pixels, H_s and the mean geographic direction elsewhere, in particular where the frames differ |
 | `natl_extract.sh`, `extract_zoom.py` | plotting subsets of a grid |
 | `plot_levels.py`, `plot_cells_tris.py`, `plot_mesh.py` | grid figures |
 | `build_ww3.pbs` / `build_ww3_hpc.slurm` | build WW3 and its dependencies (Datarmor / hpc) |

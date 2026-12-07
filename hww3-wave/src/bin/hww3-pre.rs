@@ -105,6 +105,20 @@
 //!     written are those of the window, with the last time before --start
 //!     and the first after --stop when these fall between two times of the
 //!     files, so that the run can interpolate over the whole window.
+//! hww3-pre restart-remap <grid dir> --from OLD_GRID_DIR --restart IN.ww3 --out OUT.ww3
+//!     [--icef-in IN.icef.f64] [--uniq on|off]
+//!     A restart of the unstructured grid OLD_GRID_DIR carried onto the grid
+//!     (hww3_wave::regrid): each node takes the values of the old node at the
+//!     same HEALPix pixel (raw/uniq.u64 in both grids; --uniq off skips this
+//!     match), else the barycentric interpolation in the old triangle that
+//!     contains it over the corners of the mask of the largest weight, else
+//!     those of the nearest old node; the spectra are turned into the
+//!     direction frame of each node (hww3-pre frames on both grids first).
+//!     The two grids must have the same spectrum. With --icef-in, the floe
+//!     diameters of IS2 written beside the old restart (hww3-prop run
+//!     --restart-out) are carried the same way into OUT with the extension
+//!     .icef.f64, which hww3-prop run --icef-in reads. The run continues
+//!     with the ITSTEP of the old restart.
 //! ```
 
 use anyhow::{bail, Context, Result};
@@ -1081,6 +1095,81 @@ fn remap(a: &Args) -> Result<()> {
     Ok(())
 }
 
+fn restart_remap(a: &Args) -> Result<()> {
+    use hww3_wave::regrid::{transfer, How, NodeMap, UGrid};
+    use hww3_wave::ww3io::Restart;
+    let new_dir = PathBuf::from(a.pos.first().context("restart-remap needs the grid directory")?);
+    let old_dir = PathBuf::from(a.opts.get("--from").context("restart-remap needs --from OLD_GRID_DIR")?);
+    let inp = PathBuf::from(a.opts.get("--restart").context("restart-remap needs --restart")?);
+    let out = PathBuf::from(a.opts.get("--out").context("restart-remap needs --out")?);
+    let use_uniq = match a.opts.get("--uniq").map(String::as_str) {
+        None | Some("on") => true,
+        Some("off") => false,
+        Some(x) => bail!("--uniq {x}: on or off"),
+    };
+    let t0 = Instant::now();
+    let (go, gn) = (Grid::read(&old_dir)?, Grid::read(&new_dir)?);
+    let (so, sn) = (&go.spec, &gn.spec);
+    anyhow::ensure!(
+        (so.nk, so.nth) == (sn.nk, sn.nth) && so.freq1 == sn.freq1 && so.xfr == sn.xfr && so.thoff == sn.thoff,
+        "other spectra: {} x {} from {} Hz (XFR {}, THOFF {}) against {} x {} from {} Hz (XFR {}, THOFF {})",
+        so.nk, so.nth, so.freq1, so.xfr, so.thoff, sn.nk, sn.nth, sn.freq1, sn.xfr, sn.thoff
+    );
+    let (old, new) = (UGrid::read(&old_dir)?, UGrid::read(&new_dir)?);
+    anyhow::ensure!(old.len() == go.lon.len() && new.len() == gn.lon.len(), "frames and grid arrays of other lengths");
+    let map = NodeMap::build(&old, &new, use_uniq)?;
+    let c = map.counts();
+    let km = |ch: f64| 2.0 * (ch / 2.0).min(1.0).asin() * 6371.0;
+    let far = map.how.iter().zip(&map.chord).filter(|(h, _)| **h == How::Nearest).map(|(_, &ch)| km(ch)).fold(0.0, f64::max);
+    let fc = |u: &UGrid| [0u8, 1, 2].map(|f| u.frame.iter().filter(|&&x| x == f).count());
+    println!(
+        "{} nodes from {} nodes of {} (frames geographic / north / south {:?} from {:?}): same pixel {}, triangle {}, nearest {} (farthest {:.2} km), {:.1} s",
+        new.len(),
+        old.len(),
+        old_dir.display(),
+        fc(&new),
+        fc(&old),
+        c[0],
+        c[1],
+        c[2],
+        far,
+        t0.elapsed().as_secs_f64()
+    );
+    let rs = Restart::read(&inp)?;
+    let icef = match a.opts.get("--icef-in") {
+        Some(p) => {
+            let b = std::fs::read(p).with_context(|| format!("read {p}"))?;
+            Some(b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<f64>>())
+        }
+        None => None,
+    };
+    let mut base = vec![1i32; new.len()];
+    for &o in &gn.obc {
+        base[o as usize] = 2;
+    }
+    let gname = new_dir.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+    let (r, h, st) = transfer(&old, &new, &map, &rs, sn.nth, icef.as_deref(), &base, &gname)?;
+    let (time, oldmask) = (rs.time, rs.mapsta.iter().filter(|&&m| m < 0).count());
+    drop(rs);
+    r.write(&out)?;
+    println!(
+        "{} at {time}: spectra turned at {} nodes, masks apart at {}, MAPSTA < 0 at {} (old grid {}), largest relative error of the energy {:.1e}, {:.1} s",
+        out.display(),
+        st.turned,
+        st.mask_split,
+        st.masked,
+        oldmask,
+        st.energy_err,
+        t0.elapsed().as_secs_f64()
+    );
+    if let Some(h) = h {
+        let q = out.with_extension("icef.f64");
+        std::fs::write(&q, h.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).with_context(|| format!("write {}", q.display()))?;
+        println!("ICEF {} (read with hww3-prop run --icef-in)", q.display());
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let a = parse()?;
     match a.cmd.as_str() {
@@ -1096,6 +1185,7 @@ fn main() -> Result<()> {
         "restart-uq" => restart_uq(&a),
         "field-struct" => field_struct(&a),
         "remap" => remap(&a),
+        "restart-remap" => restart_remap(&a),
         other => bail!("unknown command {other}"),
     }
 }
