@@ -83,7 +83,13 @@ cd $S
 PAR="${BETAMAX:+--betamax $BETAMAX} --scale-par SDSC2:${FSDSC2:-1}+NLPROP:${FNLPROP:-1}+BJGAM:${FBJGAM:-1}"
 [ -n "$BETAU" ] && PAR="$PAR --betau $(echo $BETAU | tr / ,) ${BETAU_GRID:+--betau-grid $BETAU_GRID}"
 X="${EXTRA:-}"
-F="--wind $FO/wind.ww3 --current $FO/current.ww3 --ice $FO/ice.ww3 --sources $G/iri.params --ice-ref $N --ref1-ug"
+# WCOR of the IRI namelists (W3UWND: UA + (UA - WCOR1) WCOR2 where UA >=
+# WCOR1), as the UQ grids of multi read it; run applies it on an
+# unstructured grid only with --wcor
+W1=$(grep -io 'WCOR1 *= *[-+0-9.eEdD]*' $N | head -1 | sed 's/.*= *//; s/[dD]/e/; s/\.$//')
+W2=$(grep -io 'WCOR2 *= *[-+0-9.eEdD]*' $N | head -1 | sed 's/.*= *//; s/[dD]/e/; s/\.$//')
+[ -n "$W1" ] && [ -n "$W2" ] || { echo "no WCOR1, WCOR2 in $N"; exit 1; }
+F="--wind $FO/wind.ww3 --current $FO/current.ww3 --ice $FO/ice.ww3 --sources $G/iri.params --ice-ref $N --ref1-ug --wcor $W1:$W2"
 IN="--restart $RST.ww3 --itstep0 $(cat $RST.itstep 2>/dev/null) --icef-in $RST.icef.f64 $F"
 OUT="--f64 --out64 --out-from ${T0}0000"
 OBSOPT="--l3 $L3 --buoys $BUOYS ${EXCLUDE:+--exclude $EXCLUDE} ${HUBER:+--huber $HUBER}"

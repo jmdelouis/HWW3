@@ -66,7 +66,13 @@ export CUDA_PATH=$(dirname $(dirname $(which nvcc)))
 export RAYON_NUM_THREADS=$SLURM_CPUS_PER_TASK
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 mkdir -p $O
-F="--wind $FO/wind.ww3 --current $FO/current.ww3 --ice $FO/ice.ww3 --sources $G/iri.params --ice-ref $N --ref1-ug"
+# WCOR of the IRI namelists (W3UWND: UA + (UA - WCOR1) WCOR2 where UA >=
+# WCOR1), as the UQ grids of multi read it; run applies it on an
+# unstructured grid only with --wcor
+W1=$(grep -io 'WCOR1 *= *[-+0-9.eEdD]*' $N | head -1 | sed 's/.*= *//; s/[dD]/e/; s/\.$//')
+W2=$(grep -io 'WCOR2 *= *[-+0-9.eEdD]*' $N | head -1 | sed 's/.*= *//; s/[dD]/e/; s/\.$//')
+[ -n "$W1" ] && [ -n "$W2" ] || { echo "no WCOR1, WCOR2 in $N"; exit 1; }
+F="--wind $FO/wind.ww3 --current $FO/current.ww3 --ice $FO/ice.ww3 --sources $G/iri.params --ice-ref $N --ref1-ug --wcor $W1:$W2"
 PAR="${BETAMAX:+--betamax $BETAMAX}"
 [ -n "$FSDSC2$FNLPROP$FBJGAM" ] && PAR="$PAR --scale-par SDSC2:${FSDSC2:-1}+NLPROP:${FNLPROP:-1}+BJGAM:${FBJGAM:-1}"
 [ -n "$BETAU" ] && PAR="$PAR --betau $(echo $BETAU | tr / ,) ${BETAU_GRID:+--betau-grid $BETAU_GRID}"

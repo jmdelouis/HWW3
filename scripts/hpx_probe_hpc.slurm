@@ -70,7 +70,13 @@ mkdir -p $O
 for f in $G/raw/frame.u8 $G/iri.params $FO/wind.ww3 $FO/current.ww3 $FO/ice.ww3; do
   [ -f $f ] || { echo "missing $f (scripts/hpx_forcing_hpc.slurm first)"; exit 1; }
 done
-F="--wind $FO/wind.ww3 --current $FO/current.ww3 --ice $FO/ice.ww3 --sources $G/iri.params --ice-ref $N --ref1-ug"
+# WCOR of the IRI namelists (W3UWND: UA + (UA - WCOR1) WCOR2 where UA >=
+# WCOR1), as the UQ grids of multi read it; run applies it on an
+# unstructured grid only with --wcor
+W1=$(grep -io 'WCOR1 *= *[-+0-9.eEdD]*' $N | head -1 | sed 's/.*= *//; s/[dD]/e/; s/\.$//')
+W2=$(grep -io 'WCOR2 *= *[-+0-9.eEdD]*' $N | head -1 | sed 's/.*= *//; s/[dD]/e/; s/\.$//')
+[ -n "$W1" ] && [ -n "$W2" ] || { echo "no WCOR1, WCOR2 in $N"; exit 1; }
+F="--wind $FO/wind.ww3 --current $FO/current.ww3 --ice $FO/ice.ww3 --sources $G/iri.params --ice-ref $N --ref1-ug --wcor $W1:$W2"
 IN="--restart calm --start $T0 $F"
 peak() {
   # peak TAG CMD...: run CMD with the GPU memory sampled, print the peak above the start
