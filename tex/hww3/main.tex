@@ -3180,6 +3180,34 @@ nside 512 offshore to nside 1024 at the coasts, for the calibration and
 the comparison with IRI, and one down to nside 4096 (\SI{1.6}{km}) at the
 coasts, for forward runs only, since its tangent in double precision
 would need about 95\,GB, more than one A100 holds.
+\item \textbf{Global HEALPix grids ready for the chain} (commits f69f209
+to cc89c0f). The two grids are built. The calibration grid has
+3,000,671 nodes and 5,930,079 triangles. The forward-run grid has
+3,563,131 nodes, of which 85,120 are at nside 4096. Its smallest explicit
+step, 12.65\,s at a coastal node, needs 143 sub-steps per global step at
+the lowest frequency, against 37 on the calibration grid. The IRI
+forcing (wind, currents, ice) is carried onto each grid. A node takes
+the field of the IRI grid that owns its place, interpolated bilinearly
+there, with vectors turned into the node's frame. The interpolated wind
+matches an independent interpolation to $2\times10^{-4}$\,m/s. The
+unstructured runs now take the global time steps of their namelists
+(two steps of 1,800\,s per hour, as IRI). They also take the IRI
+correction of strong winds, $U \leftarrow U + 0.5\,(U - 21)$ above
+21\,m/s, which the first tests had missed. On one A100 the calibration
+grid runs at 599\,s per model day in single precision and 2,173\,s in
+double precision. The double-precision tangent fits once the triangle
+coefficients are computed for one frequency at a time: 75\,GB, 3,629\,s
+per model day. Each tangent over a 36\,h window is split into two jobs
+of about an hour, joined by a 64\,GB state written at mid-window. The
+window scripts and the observation operators are ready: the IRI cost of
+one window is recovered to the bit, and the HEALPix grid sees 31,069
+altimeter blocks and 301 buoys, against 31,196 and 292 for IRI. A tool
+carries a restart from the calibration grid onto the forward-run grid.
+A node at the same HEALPix pixel copies the old spectrum exactly. The
+others interpolate within the old triangle, with directions turned where
+the frames differ, and energy is kept to $7\times10^{-15}$. The single
+precision chain from calm on 12 December 2018 is queued; it will give
+the January window starts and the February restart.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
