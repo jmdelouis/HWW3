@@ -2027,6 +2027,17 @@ pub(crate) fn raw_ptr<T>(s: &cudarc::driver::CudaSlice<T>, st: &cudarc::driver::
 /// [`Model::write_state`] and [`Model::read_state`] (512 MB).
 const STATE_CHUNK: usize = 1 << 26;
 
+/// The CUDA context of the device (its primary context, which CubeCL uses)
+/// made current on this thread, for the raw copies of cudarc between the
+/// buffers of the model and the host. Building the CUDA C kernels of the
+/// adjoint does it; a run without them (`run --state-out`, `--state-in`)
+/// never does, and the copies then fail with `CUDA_ERROR_INVALID_CONTEXT`.
+fn cuda_current() -> Result<std::sync::Arc<cudarc::driver::CudaContext>> {
+    let ctx = cudarc::driver::CudaContext::new(0)?;
+    ctx.bind_to_thread()?;
+    Ok(ctx)
+}
+
 use anyhow::Context as _;
 
 fn raw_bytes<T: Copy>(v: &[T]) -> &[u8] {
@@ -2113,6 +2124,7 @@ impl<F: Real> Model<F> {
         if self.time.secs() % 3600 != 0 {
             bail!("the state of a run is written at a whole hour, not at {}", self.time);
         }
+        let _ctx = cuda_current()?;
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
         let s = self.snapshot_with(vec![]);
         write_raw(dir, "wn.f64", &s.wn)?;
@@ -2180,6 +2192,7 @@ impl<F: Real> Model<F> {
         if self.uq.is_some() {
             bail!("the state of a run of the UQ scheme is not read");
         }
+        let _ctx = cuda_current()?;
         let p = dir.join("state.json");
         let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).with_context(|| format!("read {}", p.display()))?)?;
         for (k, v) in [("np", self.np), ("nk", self.nk), ("nth", self.nth)] {

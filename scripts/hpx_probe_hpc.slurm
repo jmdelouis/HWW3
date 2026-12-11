@@ -178,11 +178,15 @@ for part in $(echo ${PARTS:-f32 prof f64 tl regress adj} | tr "+" " "); do
         $B/hww3-prop run $GG $RS $X --hours 1 --out $O/split_${c}_a --state-out $O/state_$c | grep -E "^state|per model day"
         du -sh $O/state_$c
         $B/hww3-prop run $GG $IS --state-in $O/state_$c $X --hours 1 --out $O/split_${c}_b | grep -E "^state|per model day"
-        n=0; d=0
+        n=0; d=0; na=0; nb=0
+        shopt -s nullglob
         for f in $O/split_${c}_a/*hs_* $O/split_${c}_a/*t02_* $O/split_${c}_b/*hs_* $O/split_${c}_b/*t02_*; do
-          n=$((n + 1)); cmp -s $f $O/split_${c}_full/$(basename $f) || { d=$((d + 1)); echo "differs: $c $(basename $(dirname $f))/$(basename $f)"; }
+          n=$((n + 1)); case $f in */split_${c}_a/*) na=$((na + 1)) ;; *) nb=$((nb + 1)) ;; esac
+          cmp -s "$f" "$O/split_${c}_full/$(basename "$f")" || { d=$((d + 1)); echo "differs: $c $(basename "$(dirname "$f")")/$(basename "$f")"; }
         done
-        echo "split $c: $n files, $d differ"
+        shopt -u nullglob
+        echo "split $c: $n files ($na of part a, $nb of part b), $d differ"
+        [ $na -gt 0 ] && [ $nb -gt 0 ] || echo "split $c: FAILED, a part wrote no outputs"
         rm -rf "${O:?}/state_$c"
       done ;;
     adj)
