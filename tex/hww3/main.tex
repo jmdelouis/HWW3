@@ -3208,6 +3208,17 @@ others interpolate within the old triangle, with directions turned where
 the frames differ, and energy is kept to $7\times10^{-15}$. The single
 precision chain from calm on 12 December 2018 is queued; it will give
 the January window starts and the February restart.
+\item \textbf{Mid-window state and chain progress} (commit 7cdf77d). The
+first split test failed: a forward run that writes its state at
+mid-window stopped on the copy of the state to the host, because the
+GPU context of the device was not current on its thread, which only the
+adjoint runs had made so. The state copies now make it current first.
+The run cut in two, written and read back at mid-window, now gives the
+same outputs to the bit as the run in one piece, on a small grid and on
+the calibration grid (16 output files each, none different); the state
+of the calibration grid is written and read in 23\,s. The single
+precision chain on the calibration grid has passed 13 January 2019, at
+about 24 minutes per four model days.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
