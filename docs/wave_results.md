@@ -3972,3 +3972,19 @@ The new grid reaches waters the old grid does not have: 10,443 nodes lie more th
 - in Puget Sound: 95 km.
 
 Most of these are under ice in winter, and the ice field resets the masks at its first update. The scores of February start three days after the start of the runs.
+
+### The tangent of a window in two jobs (11 December)
+
+A window of 36 h of the f64 tangent runs as two jobs. The first writes the state of the run at mid-window (`--state-out`), and the second continues from it (`--state-in`). The first probe of this (job 6845682) failed in `--state-out` with `CUDA_ERROR_INVALID_CONTEXT`:
+- The state is copied between the device and the host by raw cudarc copies, which need a CUDA context current on the thread.
+- The adjoint makes the primary context of the device (the one CubeCL uses) current when it builds its CUDA C kernels; a plain `run` never did.
+- `Model::write_state` and `Model::read_state` now make it current themselves (7cdf77d).
+
+Job 7073065 (`scripts/hpx_probe_hpc.slurm`, `PARTS=f32+split`) then ran the f64 tangent along `BETAMAX` for 2 h in one job, and for 1 h + 1 h through the state:
+
+| Grid | Files compared (part a + part b) | Differ | State | Written / read |
+|---|---|---|---|---|
+| v5 $K=4$ | 8 + 8 | 0 | 7.5 GB | 3.2 s / 3.3 s |
+| `glob_hpx1024` (from the restart at 06h) | 8 + 8 | 0 | 60 GB | 22.9 s / 22.7 s |
+
+So the run in two jobs is identical to the bit to the run in one. The tangent on `glob_hpx1024` ran at 3,336 to 3,520 s per model day at 06h to 08h after the calm start; the chain, at about 345 s per model day in f32 in mid-December against 598.7 s at 06h, suggests that it will run faster in January.
