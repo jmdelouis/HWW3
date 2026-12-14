@@ -3219,6 +3219,45 @@ the calibration grid (16 output files each, none different); the state
 of the calibration grid is written and read in 23\,s. The single
 precision chain on the calibration grid has passed 13 January 2019, at
 about 24 minutes per four model days.
+\item \textbf{January calibration on the HEALPix grid} (commit
+300eb50 for the scripts). The single precision chain reached 1 March
+2019 in 20 parts. The double precision tangents of the four January
+windows at the starting point blow up in three of them (up to $10^{39}$
+in $\partial J/\partial\ln p$), as on the IRI grids in the same windows.
+The cause is the same growing mode of the source step under open-ocean
+storms, already present in the 12 hours of lead-in and not in the state
+read at mid-window or the ice. The screen chosen for IRI (rows with a
+derivative above 10\,m or s per unit of $\ln p$ left out of the step)
+gives clean gradients, within 2 to 25\,\% of IRI's. The first step
+($\texttt{BETAMAX}=1.32307$, \texttt{SDSC2}\,$\times0.961$,
+\texttt{NLPROP}\,$\times1.019$, \texttt{BJGAM}\,$\times1.091$) lowers the
+cost over all rows of the four windows from 315\,018 to 265\,918
+($-15.6$\,\%, $-14.3$\,\% predicted). The second
+($\texttt{BETAMAX}=1.17804$, \texttt{SDSC2}\,$\times0.855$,
+\texttt{NLPROP}\,$\times1.073$, \texttt{BJGAM}\,$\times1.103$, with the
+tangents at the first point, where the screen leaves out about a quarter
+as many rows) lowers it to 254\,276 ($-4.4$\,\%, $-4.0$\,\% predicted).
+All the gain is in the altimeter term ($-19.6$ then $-6.5$\,\%), while
+the buoy $H_s$ term rises ($+3.0$ then $+5.3$\,\%): the
+\texttt{BETAMAX}--\texttt{SDSC2} valley seen on the IRI grids. The
+calibration stops there, and the February windows and a forward run on
+the grid of nside 512 to 4096 validate it.
+\item \textbf{Adjoint on the HEALPix grid, one step} (commit a2dfaae).
+One step of the calibration grid in double precision does not fit one
+A100 with the earlier adjoint (31\,GB per spectra array). A lean plan
+runs the parts local to a node (spectral propagation, sources, ice,
+reflection, outputs) forward and back on batches of nodes, and the
+geographic adjoint frequency by frequency. One global step from 1 January,
+with WCOR, IC2/IS2 with the floe diameters, REF1 on 73\,841 coastal nodes
+and the pole frames, matches the tangents to $5.2\times10^{-13}$ for the
+spectrum and $8.5\times10^{-14}$ to $6.3\times10^{-12}$ for the four
+parameters and the floe diameters, in 228\,s against 35\,s for the value
+step, at a GPU peak of 77.9\,GB. The value and tangent outputs of the
+earlier runs are unchanged to the bit. The window gradient runs in parts
+of 12 steps that pass the cotangents from job to job, and writes the
+gradient per node of the parameters, the wind, the initial spectra and
+the floe diameters, so that any set of controls (constants, regions,
+coarse pixels, fields) is a projection of these fields.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
