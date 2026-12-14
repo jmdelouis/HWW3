@@ -20,6 +20,7 @@
 #               seeds of the cost (cal_obs_iri.py seed: $O/seeds) and those
 #               of the rows of the screen --max-deriv D of the tangents of
 #               $C/$CMP/$W0/eval.npz ($O/seeds_mdD, D in SCREEN, default 10);
+#   MODE=seeds  the seeds alone, from the outputs $O/val of a value run;
 #   MODE=adj    PART j (0 for the first SEG h): adj-grad from the state at
 #               the start of the part (part 0: the restart of the chain) to
 #               its end, with the cotangents at its end from part j + 1
@@ -57,7 +58,7 @@ CHAIN=${CHAIN:-$S/src_hpx/runs/hpxlong}
 LEAD=${LEAD:-12}
 COST=${COST:-24}
 SEG=${SEG:-6}
-: ${TAG:?set TAG} ${W0:?set W0 (YYYYMMDD)} ${MODE:?set MODE (value, adj, windtl or clean)}
+: ${TAG:?set TAG} ${W0:?set W0 (YYYYMMDD)} ${MODE:?set MODE (value, seeds, adj, windtl or clean)}
 PY=$S/pyenv/bin/python
 SC=${SCRIPTS:-$S/src_adj/scripts}
 C=$S/cal/hpx
@@ -97,11 +98,14 @@ case $MODE in
         n=$((n + 1)); cmp -s "$f" "$C/$CMP/$W0/val/$(basename "$f")" || { d=$((d + 1)); echo "differs from $CMP: $(basename "$f")"; }
       done
       echo "against $C/$CMP/$W0/val: $n files, $d differ"
-    fi
-    $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds | tail -3
+    fi ;&
+  seeds)
+    [ -d $O/val ] || { echo "no outputs $O/val (MODE=value first)"; exit 1; }
+    set -o pipefail
+    $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds | tail -3 || exit 1
     if [ -n "$CMP" ] && [ -f $C/$CMP/$W0/eval.npz ]; then
       for d in $(echo ${SCREEN:-10} | tr "+," "  "); do
-        $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds_md$d --screen $C/$CMP/$W0/eval.npz:$d | tail -3
+        $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds_md$d --screen $C/$CMP/$W0/eval.npz:$d | tail -3 || exit 1
       done
     fi
     du -sh $O/states $O/seeds* ;;
