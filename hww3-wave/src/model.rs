@@ -244,6 +244,10 @@ pub struct Config {
     /// instead of at each point, neighbour and sub-step; no effect
     /// otherwise.
     pub uq_weights: bool,
+    /// Also write the mean wave direction with the hourly outputs
+    /// (`dir_*.f32`, [`Model::outputs_dir`], option `--out-dir`); off by
+    /// default.
+    pub out_dir: bool,
     /// The diagonal of the DIA kept by each unit of the value source kernel
     /// ([`crate::srce::SourceKernel::unit_dn`], option `--dia-unit-dn`):
     /// round-off differences, off by default.
@@ -294,6 +298,7 @@ impl Default for Config {
             dtmax_steps: None,
             restart_struct: false,
             uq_weights: false,
+            out_dir: false,
             dia_unit_dn: false,
             srce_cuda: false,
             wcor: None,
@@ -4039,6 +4044,38 @@ impl<F: Real> Model<F> {
                 nth,
             );
         }
+    }
+
+    /// The mean wave direction of every node as `ww3_ounf` writes `DIR`
+    /// (degrees, nautical: where the waves come from; `UNDEF` where
+    /// `MAPSTA <= 0`), from the moments of `W3OUTG` ([`prop::outputs_dir()`]).
+    pub fn outputs_dir(&mut self) -> Vec<f64> {
+        let mut t = std::time::Instant::now();
+        let (np, nk, nth) = (self.np, self.nk, self.nth);
+        let (c, d) = self.dims(np);
+        let dir = self.client.empty(np * std::mem::size_of::<F>());
+        unsafe {
+            prop::outputs_dir::launch_unchecked::<F>(
+                &self.client,
+                c,
+                d,
+                bf(&self.d_va, nk * np * nth),
+                bf(&self.d_cg, (nk + 2) * np),
+                bf(&self.d_dden, nk),
+                bf(&self.d_ecos, nth),
+                bf(&self.d_esin, nth),
+                bf(&self.d_nflag, np),
+                bf(&dir, np),
+                self.sp.fte,
+                UNDEF,
+                np,
+                nk,
+                nth,
+            );
+        }
+        let v = self.download_f64(&dir);
+        self.tick(4, &mut t);
+        v
     }
 
     /// H_s and T_m02 of every node (`UNDEF` where `MAPSTA <= 0`).

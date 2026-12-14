@@ -1677,6 +1677,61 @@ pub fn gather_nodes<F: Float>(va: &[F], nodes: &[u32], out: &mut [F], nn: usize,
     }
 }
 
+/// `W3OUTG`: the mean wave direction `THM = ATAN2(ETY, ETX)` of every
+/// node, with the high-frequency tail (`FTE ABX / CG(NK)`), written as
+/// `ww3_ounf` writes `DIR`: degrees, nautical convention (the direction the
+/// waves come from, `MOD(630 - RADE THM, 360)`), 270 where `|ETX| + |ETY|
+/// <= 1e-7` (`THM = 0`), `UNDEF` where `MAPSTA <= 0`.
+#[cube(launch_unchecked)]
+pub fn outputs_dir<F: Float>(
+    va: &[F],
+    cg: &[F],
+    dden: &[F],
+    ecos: &[F],
+    esin: &[F],
+    nflag: &[u32],
+    dir: &mut [F],
+    fte_: f32,
+    undef_: f32,
+    np: usize,
+    #[comptime] nk: usize,
+    #[comptime] nth: usize,
+) {
+    let fte = F::cast_from(fte_);
+    let undef = F::cast_from(undef_);
+    let i = ABSOLUTE_POS;
+    if i < np {
+        let zero = F::new(0.0f32);
+        let mut etx = zero;
+        let mut ety = zero;
+        let mut abx = zero;
+        let mut aby = zero;
+        let mut c = F::new(1.0f32);
+        for k in 0..nk {
+            abx = zero;
+            aby = zero;
+            for th in 0..nth {
+                let a = va[(k * np + i) * nth + th];
+                abx += a * ecos[th];
+                aby += a * esin[th];
+            }
+            c = cg[(k + 1) * np + i];
+            let factor = dden[k] / c;
+            etx += abx * factor;
+            ety += aby * factor;
+        }
+        etx += fte * abx / c;
+        ety += fte * aby / c;
+        let thm = select(etx.abs() + ety.abs() > F::new(1.0e-7f32), F::atan2(ety, etx), zero);
+        let rade = F::new(57.29578f32);
+        let mut d = F::new(630.0f32) - rade * thm;
+        // MOD(x, 360) of a value in (270, 810)
+        d = select(d >= F::new(720.0f32), d - F::new(720.0f32), select(d >= F::new(360.0f32), d - F::new(360.0f32), d));
+        let out = (nflag[i] & 16u32) != 0u32;
+        dir[i] = select(out, d, undef);
+    }
+}
+
 /// `W3OUTG`: H_s, T_m02 and the energy of every node, with the
 /// high-frequency tail; `UNDEF` where `MAPSTA <= 0`.
 #[cube(launch_unchecked)]

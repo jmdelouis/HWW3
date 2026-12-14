@@ -81,7 +81,10 @@
 //!     off by default) keeps the diagonal of the DIA with each unit of the
 //!     value source kernel instead of in shared memory: more cubes per
 //!     multiprocessor, the same operations but results that may differ at
-//!     round-off (they do with 32 frequencies). The global steps are those
+//!     round-off (they do with 32 frequencies). --out-dir (run and multi,
+//!     off by default) also writes the mean wave direction dir_*.f32 with
+//!     the hourly outputs, as ww3_ounf writes DIR (degrees, nautical). The
+//!     global steps are those
 //!     of ww3_shel (each hour in equal steps of at most DTMAX), or with
 //!     --steps multi those of ww3_multi (DTMAX, then the rest of the hour).
 //! hww3-prop multi CONFIG.json [--f64] [--hours H|--stop T] --out DIR [--start T] [--restart-out DIR]
@@ -361,6 +364,7 @@ fn write_hourly<F: Real>(m: &mut Model<F>, out: &Path, tag: &str, out64: bool) -
     let (hs, t02) = m.outputs_f64();
     let hs32: Vec<f32> = hs.iter().map(|&x| x as f32).collect();
     let t32: Vec<f32> = t02.iter().map(|&x| x as f32).collect();
+    let dir32: Option<Vec<f32>> = if m.cfg.out_dir { Some(m.outputs_dir().iter().map(|&x| x as f32).collect()) } else { None };
     // with the UQ scheme, the whole NX x NY grid
     let f32s = |v: &[f32]| -> Vec<f32> {
         match m.uq() {
@@ -376,6 +380,9 @@ fn write_hourly<F: Real>(m: &mut Model<F>, out: &Path, tag: &str, out64: bool) -
     };
     write_f32(&out.join(format!("hs_{tag}.f32")), &f32s(&hs32))?;
     write_f32(&out.join(format!("t02_{tag}.f32")), &f32s(&t32))?;
+    if let Some(dir) = &dir32 {
+        write_f32(&out.join(format!("dir_{tag}.f32")), &f32s(dir))?;
+    }
     if out64 {
         write_f64(&out.join(format!("hs_{tag}.f64")), &f64s(&hs))?;
         write_f64(&out.join(format!("t02_{tag}.f64")), &f64s(&t02))?;
@@ -1306,6 +1313,8 @@ fn perturbations(a: &Args, cfg: &mut Config) -> Result<()> {
     // --uq-weights: the weights of the averaging of the UQ scheme once per
     // frequency and step (uq_weights, uq_average_w)
     cfg.uq_weights |= a.flags.contains("--uq-weights");
+    // --out-dir: the mean wave direction with H_s and T_m02 (dir_*.f32)
+    cfg.out_dir |= a.flags.contains("--out-dir");
     // --srce-cuda: the source terms of the value runs in double precision by
     // the CUDA C value kernel of the adjoint (feature cuda-c)
     cfg.srce_cuda |= a.flags.contains("--srce-cuda");

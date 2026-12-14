@@ -1,0 +1,124 @@
+#!/bin/bash
+#PBS -N hww3_cmp2d
+#PBS -q mpi_6
+#PBS -l select=6:ncpus=28:mpiprocs=20:mem=115g
+#PBS -l walltime=04:00:00
+#PBS -j oe
+#
+# WW3 reference of the two-day check of the coupled GPU run of the IRI
+# configuration: ww3_multi of the IRI build (read only) with the three grids
+# IRIGLOB-7M, ARC-15KM and ANTARC-15KM coupled as in scripts/iri_multi_ref.pbs
+# (mod_defs and SCRIP weights of iri_multi), from the restarts the GPU chain
+# wrote at 9 January 2019 00h (scripts/iri_long_gpu_hpc.slurm, rst_20190109,
+# WW3's layout, copied to $D/rst; the floe diameter of IS2, not in the
+# restarts, starts again as in any WW3 restart), with the forcing of
+# scripts/iri_long_prep.pbs (iri_long/forcing, the IRI run's ww3_prnc), to
+# 11 January 00h, H_s, T_m02 and the mean direction every OUTH hours
+# (default 3) in one netCDF file per grid (ww3_ounf). 6 nodes, 20 ranks per
+# node (28 per node runs out of memory), at most 4 h: at most 672 core-hours.
+#   qsub scripts/iri_cmp2d_ref.pbs
+set -e
+M=/home/datawork-WW3/MODEL/prod_forecast_Ifremer3_20260309_MTAG2
+DM=/home1/scratch/jmdeloui/HWW3/iri_multi
+FL=/home1/scratch/jmdeloui/HWW3/iri_long/forcing
+D=/home1/scratch/jmdeloui/HWW3/iri_cmp2d
+GRIDS="IRIGLOB-7M ARC-15KM ANTARC-15KM"
+T0=${T0:-'20190109 000000'}
+T1=${T1:-'20190111 000000'}
+OUTH=${OUTH:-3}
+source /usr/share/Modules/3.2.10/init/bash
+module purge
+module load intel-comp/18 impi/2018.1.163
+NC=/home/datawork-wave/NETCDF2019/INTEL/lib
+export LD_LIBRARY_PATH=$NC:$LD_LIBRARY_PATH
+R=$D/run
+mkdir -p $R $D/logs
+cd $R
+exec > $D/logs/ref.log 2>&1
+for G in $GRIDS; do
+  ln -sf $DM/mod_def.$G mod_def.$G
+  for f in wind current ice; do [ -f $FL/$f.$G ] && ln -sf $FL/$f.$G $f.$G; done
+  cp -p $D/rst/restart_$G.ww3 restart.$G
+done
+cp -p $DM/scrip/rmp_*.nc .
+ls -la
+cat > ww3_multi.nml <<EOF
+&DOMAIN_NML
+  DOMAIN%NRINP  = 3
+  DOMAIN%NRGRD  = 3
+  DOMAIN%UNIPTS = F
+  DOMAIN%IOSTYP = 2
+  DOMAIN%UPPROC = T
+  DOMAIN%PSHARE = T
+  DOMAIN%START  = '$T0'
+  DOMAIN%STOP   = '$T1'
+/
+&INPUT_GRID_NML
+  INPUT(1)%NAME                  = 'cur_l4_rep'
+  INPUT(1)%FORCING%CURRENTS      = T
+  INPUT(2)%NAME                  = 'wind_era5'
+  INPUT(2)%FORCING%WINDS         = T
+  INPUT(3)%NAME                  = 'ice_era5'
+  INPUT(3)%FORCING%ICE_CONC      = T
+/
+&MODEL_GRID_NML
+MODEL(1)%NAME                  = 'IRIGLOB-7M'
+  MODEL(1)%FORCING%CURRENTS      = 'native'
+  MODEL(1)%FORCING%WINDS         = 'native'
+  MODEL(1)%RESOURCE              = 1 1 0.00 1.00 f
+MODEL(2)%NAME                  = 'ARC-15KM'
+  MODEL(2)%FORCING%CURRENTS      = 'native'
+  MODEL(2)%FORCING%WINDS         = 'native'
+  MODEL(2)%FORCING%ICE_CONC      = 'native'
+  MODEL(2)%RESOURCE              = 2 1 0.00 1.00 f
+MODEL(3)%NAME                  = 'ANTARC-15KM'
+  MODEL(3)%FORCING%CURRENTS      = 'native'
+  MODEL(3)%FORCING%WINDS         = 'native'
+  MODEL(3)%FORCING%ICE_CONC      = 'native'
+  MODEL(3)%RESOURCE              = 3 1 0.00 1.00 f
+/
+&OUTPUT_TYPE_NML
+  ALLTYPE%FIELD%LIST     = 'HS T02 DIR'
+/
+&OUTPUT_DATE_NML
+  ALLDATE%FIELD               = '$T0' '$((3600 * OUTH))' '$T1'
+  ALLDATE%POINT               = '$T0' '0' '$T1'
+  ALLDATE%TRACK               = '$T0' '0' '$T1'
+  ALLDATE%RESTART             = '$T0' '0' '$T1'
+  ALLDATE%BOUNDARY            = '$T0' '0' '$T1'
+  ALLDATE%PARTITION           = '$T0' '0' '$T1'
+/
+&HOMOG_COUNT_NML
+/
+&HOMOG_INPUT_NML
+/
+EOF
+NP=$(wc -l < $PBS_NODEFILE)
+NN=$(sort -u $PBS_NODEFILE | wc -l)
+SECONDS=0
+mpirun -np $NP $M/bin/ww3_multi > ww3_multi.out 2>&1 || { tail -40 ww3_multi.out; tail -40 log.mww3; exit 1; }
+echo "ww3_multi from $T0 to $T1 on $NP ranks ($NN nodes): $SECONDS s"
+grep -E "Initialization time|Elapsed time" log.mww3
+for G in $GRIDS; do
+  mkdir -p ounf_$G; cd ounf_$G
+  ln -sf ../mod_def.$G mod_def.ww3
+  ln -sf ../out_grd.$G out_grd.ww3
+  cat > ww3_ounf.nml <<EOF
+&FIELD_NML
+  FIELD%TIMESTART  = '$T0'
+  FIELD%TIMESTRIDE = '$((3600 * OUTH))'
+  FIELD%LIST       = 'HS T02 DIR'
+  FIELD%PARTITION  = '0'
+  FIELD%TYPE       = 4
+/
+&FILE_NML
+  FILE%PREFIX = 'ww3.$G.'
+  FILE%NETCDF = 4
+/
+EOF
+  $M/bin/ww3_ounf > ww3_ounf.out 2>&1 || { tail -20 ww3_ounf.out; exit 1; }
+  for f in ww3.$G.*.nc; do mv $f $D/; done
+  cd ..
+done
+rm -f restart.IRIGLOB-7M restart.ARC-15KM restart.ANTARC-15KM
+ls -la $D
