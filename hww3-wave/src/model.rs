@@ -114,6 +114,16 @@ pub(crate) fn upload_chunked<F: Real>(client: &Client, n: usize, f: impl Fn(usiz
 #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
 mod adjm;
 
+/// The end of [`Model::adjoint_window`].
+#[cfg(all(feature = "cubecl", feature = "cuda-c"))]
+#[derive(Clone, Copy, Debug)]
+pub enum WindowEnd {
+    /// After this number of steps.
+    Steps(usize),
+    /// After the first step that ends at or after this time.
+    Time(Time),
+}
+
 /// Milestone M4: the adjoint of the grids of `ww3_multi` coupled on one GPU.
 #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
 mod adjc;
@@ -694,6 +704,8 @@ pub struct Model<F: Real> {
     /// On an unstructured grid with [`Config::dtmax_steps`], the global
     /// steps of `W3WAVE`.
     ug_steps: Option<crate::uqgrid::W3Steps>,
+    /// A weight per node of the tangent `WIND` ([`Model::set_wind_mask`]).
+    wind_mask: Option<Vec<f64>>,
     _f: PhantomData<F>,
 }
 
@@ -1211,6 +1223,7 @@ impl<F: Real> Model<F> {
             uq: None,
             tl_bb: None,
             step_end: None,
+            wind_mask: None,
             ug_steps: match (uq, cfg.dtmax_steps) {
                 (None, Some(d)) => {
                     let mut w = crate::uqgrid::W3Steps::new(d);
@@ -1323,6 +1336,17 @@ impl<F: Real> Model<F> {
     /// files, as in WW3), if the ice and reflection step is on.
     pub fn icef_state(&self) -> Option<Vec<f64>> {
         self.iceref.as_ref().and_then(|ir| ir.icef.as_ref()).map(|h| self.download_f64(h))
+    }
+
+    /// The tangent `WIND` of a run times a weight per node (a region: 1 in
+    /// it, 0 elsewhere): the tangent along a relative change of the forcing
+    /// wind there, for the check of the gradient per node of the adjoint
+    /// (`g_WIND` of `hww3-prop adj-grad --fields-out`).
+    pub fn set_wind_mask(&mut self, v: &[f64]) -> Result<()> {
+        anyhow::ensure!(v.len() == self.np, "a wind mask of {} nodes for {} nodes", v.len(), self.np);
+        anyhow::ensure!(self.tl.as_ref().is_some_and(|t| t.wind), "a wind mask needs the tangent WIND");
+        self.wind_mask = Some(v.to_vec());
+        Ok(())
     }
 
     /// Set `ICEF` of every node (from [`Model::icef_state`] of an earlier
@@ -1866,6 +1890,14 @@ impl<F: Real> Model<F> {
                     wcor.1,
                     np,
                 );
+            }
+            if let Some(w) = self.wind_mask.as_ref() {
+                let du: Vec<f64> = self.download_f64(&tl.d_du10).iter().zip(w).map(|(a, b)| a * b).collect();
+                let dd: Vec<f64> = self.download_f64(&tl.d_du10d).iter().zip(w).map(|(a, b)| a * b).collect();
+                let (hu, hd) = (self.upd(&du), self.upd(&dd));
+                let tl = self.tl.as_mut().expect("the tangent");
+                tl.d_du10 = hu;
+                tl.d_du10d = hd;
             }
         }
     }

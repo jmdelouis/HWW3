@@ -1,0 +1,116 @@
+#!/bin/bash
+#SBATCH -J hww3_hpxadjw
+#SBATCH -p gpu
+#SBATCH --gres=gpu:a100:1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=320G
+#SBATCH -t 01:30:00
+#SBATCH -o /scratch/jmdeloui/HWW3/cal/hpx/logs/hpxadjw_%j.log
+#
+# The gradient of the cost of a window of the calibration on a global
+# HEALPix grid by the adjoint (milestone M4), in parts that each fit a job,
+# at the point of the parameters of scripts/hpx_window_hpc.slurm (BETAMAX,
+# FSDSC2, FNLPROP, FBJGAM):
+#   MODE=value  the value run of the window in double precision (LEAD h of
+#               lead-in, COST h of cost) as hpx_window_hpc.slurm runs it,
+#               writing the state every SEG h and at the end (run
+#               --state-every SEG --state-out $O/states), compared file by
+#               file with the outputs of the same point in $C/$CMP/$W0/val
+#               when CMP is set (the iteration of the tangents); then the
+#               seeds of the cost (cal_obs_iri.py seed: $O/seeds) and those
+#               of the rows of the screen --max-deriv D of the tangents of
+#               $C/$CMP/$W0/eval.npz ($O/seeds_mdD, D in SCREEN, default 10);
+#   MODE=adj    PART j (0 for the first SEG h): adj-grad from the state at
+#               the start of the part (part 0: the restart of the chain) to
+#               its end, with the cotangents at its end from part j + 1
+#               ($O/cot_$SEEDS/<end>, none for the last part), writing those
+#               at its start ($O/cot_$SEEDS/<start>; part 0 prints the
+#               gradient of the window) and the gradient per node so far in
+#               $O/cot_$SEEDS/fields (that of the window after part 0, for
+#               scripts/cal_ctrl.py), the seeds $O/$SEEDS (default seeds).
+# The parts go from the last to the first, each after the one before it:
+#   v=$(sbatch --parsable --nice=100 --export=ALL,TAG=it1,W0=20190101,CMP=it1,MODE=value scripts/hpx_adjwin_hpc.slurm)
+#   p=$(sbatch --parsable --nice=100 --dependency=afterok:$v --export=ALL,TAG=it1,W0=20190101,MODE=adj,PART=5 scripts/hpx_adjwin_hpc.slurm)
+#   p=$(sbatch --parsable --nice=100 --dependency=afterok:$p --export=ALL,TAG=it1,W0=20190101,MODE=adj,PART=4 scripts/hpx_adjwin_hpc.slurm)
+#   ... down to PART=0 (SEG divides 24: the states are written every SEG h
+#   from 00h).
+# The states (about 31 GB each) and the cotangents (31 GB each) stay in
+# $O until the chain is done; MODE=clean removes them.
+S=/scratch/jmdeloui/HWW3
+G=${GRID:-$S/src_hpx/grids/glob_hpx1024}
+B=${BIN:-$S/target_adj/release}
+N=$S/struct/iri/work/namelists_IRIGLOB-7M.nml
+FO=${FORCING:-$G/forcing}
+CHAIN=${CHAIN:-$S/src_hpx/runs/hpxlong}
+LEAD=${LEAD:-12}
+COST=${COST:-24}
+SEG=${SEG:-6}
+: ${TAG:?set TAG} ${W0:?set W0 (YYYYMMDD)} ${MODE:?set MODE (value, adj or clean)}
+PY=$S/pyenv/bin/python
+SC=${SCRIPTS:-$S/src_adj/scripts}
+C=$S/cal/hpx
+O=$C/adj/$TAG/$W0
+RST=$CHAIN/rst_$W0
+H=$((LEAD + COST))
+T0=$(date -u -d "$W0 +$LEAD hours" +%Y%m%d%H)
+OP=$C/op_$W0.npz
+SEEDS=${SEEDS:-seeds}
+source /etc/profile.d/modules.sh
+module load cuda/13.0.0
+export CUDA_PATH=$(dirname $(dirname $(which nvcc)))
+export RAYON_NUM_THREADS=$SLURM_CPUS_PER_TASK
+export CAL_COLD_START=${CAL_COLD_START:-2018121200}
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
+mkdir -p $O $C/logs
+cd $S
+PAR="${BETAMAX:+--betamax $BETAMAX} --scale-par SDSC2:${FSDSC2:-1}+NLPROP:${FNLPROP:-1}+BJGAM:${FBJGAM:-1}"
+W1=$(grep -io 'WCOR1 *= *[-+0-9.eEdD]*' $N | head -1 | sed 's/.*= *//; s/[dD]/e/; s/\.$//')
+W2=$(grep -io 'WCOR2 *= *[-+0-9.eEdD]*' $N | head -1 | sed 's/.*= *//; s/[dD]/e/; s/\.$//')
+[ -n "$W1" ] && [ -n "$W2" ] || { echo "no WCOR1, WCOR2 in $N"; exit 1; }
+F="--wind $FO/wind.ww3 --current $FO/current.ww3 --ice $FO/ice.ww3 --sources $G/iri.params --ice-ref $N --ref1-ug --wcor $W1:$W2"
+IN="--restart $RST.ww3 --itstep0 $(cat $RST.itstep 2>/dev/null) --icef-in $RST.icef.f64 $F"
+tag() { date -u -d "$W0 +$1 hours" +%Y%m%d%H; }
+echo "== $TAG window $W0 on $(basename $G): $LEAD h of lead-in, cost from $T0, $H h in parts of $SEG h; $PAR; MODE $MODE ${PART:+(part $PART, $SEEDS)}"
+case $MODE in
+  value)
+    SECONDS=0
+    $B/hww3-prop run $G $IN $PAR --f64 --out64 --out-from ${T0}0000 --hours $H --out $O/val --state-every $SEG --state-out $O/states > $O/val.log 2>&1
+    grep -E "per model day|^state|ICEF|rror|panick" $O/val.log | grep -v "ice update" | tail -12
+    echo "value run: $SECONDS s"
+    if [ -n "$CMP" ]; then
+      n=0; d=0
+      for f in $O/val/hs_* $O/val/t02_*; do
+        n=$((n + 1)); cmp -s "$f" "$C/$CMP/$W0/val/$(basename "$f")" || { d=$((d + 1)); echo "differs from $CMP: $(basename "$f")"; }
+      done
+      echo "against $C/$CMP/$W0/val: $n files, $d differ"
+    fi
+    $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds | tail -3
+    if [ -n "$CMP" ] && [ -f $C/$CMP/$W0/eval.npz ]; then
+      for d in $(echo ${SCREEN:-10} | tr "+," "  "); do
+        $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds_md$d --screen $C/$CMP/$W0/eval.npz:$d | tail -3
+      done
+    fi
+    du -sh $O/states $O/seeds* ;;
+  adj)
+    : ${PART:?set PART}
+    NP=$(( (H + SEG - 1) / SEG ))
+    [ $PART -lt $NP ] || { echo "PART $PART: the window has $NP parts"; exit 1; }
+    A=$((PART * SEG)); Z=$(( (PART + 1) * SEG )); [ $Z -gt $H ] && Z=$H
+    TA=$(tag $A); TZ=$(tag $Z)
+    CO=$O/cot_$SEEDS
+    if [ $PART -eq 0 ]; then FROM="$IN"; else FROM="--state-in $O/states/$TA $F"; fi
+    X=""
+    [ $Z -lt $H ] && X="--ab-in $CO/$TZ"
+    [ $PART -gt 0 ] && X="$X --ab-out $CO/$TA"
+    mkdir -p $CO
+    SECONDS=0
+    $B/hww3-prop adj-grad $G $FROM $PAR --stop ${TZ}0000 --seeds $O/$SEEDS ${K1:+--k1 $K1} --fields-out $CO/fields $X > $CO/part$PART.log 2>&1
+    rc=$?
+    grep -vE "^\s*$|ice update" $CO/part$PART.log | tail -16
+    echo "part $PART ($TA to $TZ): $SECONDS s, exit $rc"
+    # the cotangents at the end of this part are no longer needed
+    [ $rc -eq 0 ] && [ $Z -lt $H ] && rm -rf "${CO:?}/$TZ"
+    exit $rc ;;
+  clean)
+    rm -rf "${O:?}/states" "${O:?}"/cot_* ;;
+esac

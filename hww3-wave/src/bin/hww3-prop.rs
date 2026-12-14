@@ -54,7 +54,11 @@
 //!     writes the state of an f64 run after its last step in double
 //!     precision (spectra, tangent, forcing positions; at a whole hour),
 //!     and --state-in DIR continues it bit for bit in another job, without
-//!     --restart (feature cuda-c). --par-red computes the sums
+//!     --restart (feature cuda-c); with --state-every H, the states of
+//!     every H hours from 00h and of the end go to DIR/YYYYMMDDHH (the
+//!     starts of the parts of adj-grad). --wind-mask FILE weights the
+//!     tangent WIND per node (FILE .f64 on every node: 1 in a region, 0
+//!     elsewhere), the tangent of a regional change of the forcing wind. --par-red computes the sums
 //!     of W3SIN4 over the directions and of W3SPR4 over the frequencies,
 //!     and the minimum of the dynamic step, by reductions over the warps in
 //!     the value source kernel: another order of the additions, so results
@@ -133,14 +137,30 @@
 //!     with the dot-product test and the times, then the same sub-step as
 //!     Burn tensor operations with its gradient through Burn's tape
 //!     (unless --only cubecl).
-//! hww3-prop adj-grad <grid dir> --restart FILE [forcing and parameters as for run] --hours H --seeds DIR [--k1 K]   (feature cuda-c)
+//! hww3-prop adj-grad <grid dir> (--restart FILE | --state-in DIR) [options of run] (--hours H | --stop T) --seeds DIR [--k1 K] [--ab-in DIR] [--ab-out DIR] [--lean|--no-lean] [--batch N]   (feature cuda-c)
 //!     Milestone M4: the gradient of a cost of the hourly H_s and T_m02 over
-//!     H hours by the adjoint, from the derivatives of the cost with respect
-//!     to those fields (hsb_, t02b_YYYYMMDDHH.f64 in DIR, written by
-//!     scripts/cal_obs.py seed), with two levels of checkpoints in host
-//!     memory (every K steps, default the square root of the steps): dJ/dln p
-//!     of BETAMAX, SDSC2, NLPROP, BJGAM and dJ/dc_k of BETAMAX(U).
-//! hww3-prop adj-step <grid dir> --restart FILE [forcing and --ice-ref as for run] [--steps N] [--k1 K] [--boundary] [--tight|--roomy]   (feature cuda-c)
+//!     H hours (or up to T) by the adjoint, from the derivatives of the cost
+//!     with respect to those fields (hsb_, t02b_YYYYMMDDHH.f64 in DIR,
+//!     written by scripts/cal_obs.py seed or scripts/cal_obs_iri.py seed),
+//!     with two levels of checkpoints in host memory (every K steps, default
+//!     the square root of the steps): dJ/dln p of BETAMAX, SDSC2, NLPROP,
+//!     BJGAM and dJ/dc_k of BETAMAX(U). The model is that of run with its
+//!     options (the global steps of the grid, --ref1-ug, --wcor, --icef-in);
+//!     a window too long for one job goes in parts, from the last: each from
+//!     the state the value run wrote at its start (run --state-every), with
+//!     the cotangents at its end that the part after it wrote (--ab-in) and
+//!     writing those at its start (--ab-out: the spectra, ICEF and the
+//!     gradient so far, which the first part prints whole). --fields-out
+//!     DIR writes the gradient per node of the window so far (carried from
+//!     part to part with the cotangents): g_BETAMAX, g_SDSC2, g_NLPROP,
+//!     g_BJGAM (dJ/dln p of the node), g_WIND (of a relative change of the
+//!     forcing wind of the node at every step, as --tangent WIND changes
+//!     it), g_WDIR (of the direction of the wind the source terms see,
+//!     rad), g_INIT (of a relative change of its spectrum at the start of
+//!     the window: a part from a restart) and g_ICEF (of its floe diameter at the start), .f64 on
+//!     every node: the gradient of any control that is a field, by its
+//!     basis (scripts/cal_ctrl.py).
+//! hww3-prop adj-step <grid dir> (--restart FILE | --state-in DIR) [options of run] [--steps N] [--k1 K] [--boundary] [--tight|--roomy] [--lean|--no-lean] [--batch N]   (feature cuda-c)
 //!     Milestone M4: the dot-product tests of the adjoint of N whole steps
 //!     (default 6) against their tangent, for the spectra at the start and
 //!     BETAMAX, SDSC2, NLPROP and BJGAM, through the driver with two levels
@@ -152,7 +172,21 @@
 //!     the spectra at the start of each step on the device and recomputes
 //!     the others (four buffers of spectra, as IRIGLOB-7M needs in double
 //!     precision), --roomy keeps those before the parts of the step; by
-//!     default the tight plan is taken when the other does not fit.
+//!     default the tight plan is taken when the other does not fit. On the
+//!     triangles the model is that of run with its options (--state-in,
+//!     --itstep0, --ref1-ug, --wcor, --icef-in...), and --lean takes every
+//!     step back in the lean plan of the memory (batches of N nodes, by
+//!     default from the free memory, for glob_hpx1024 in double precision;
+//!     by default with --ref1-ug, whose adjoint only it has, or when the
+//!     tight plan does not fit either).
+//! hww3-prop adj-lean <grid dir> (--restart FILE | --state-in DIR) [options of run] [--iks I,J] [--batch N]   (feature cuda-c)
+//!     Milestone M4: the dot-product tests of the kernels of the lean plan
+//!     after the first step's forcing: one W3KTP3 call taken back batch by
+//!     batch on compact arrays, the geographic propagation of the
+//!     frequencies I, J (default the lowest and the highest) with all the
+//!     states of the sub-steps kept and again with the fewest slots (the
+//!     same cotangent to the bit), and the shoreline reflection of the
+//!     unstructured grid with --ref1-ug.
 //! hww3-prop adj-multi CONFIG.json [options of multi] [--hours H] [--k1 K] [--only spectrum,BETAMAX,SDSC2,NLPROP,BJGAM] [--icef-in DIR] [--ckpt-dir DIR]   (feature cuda-c)
 //!     Milestone M4: the dot-product tests of the adjoint of the grids of
 //!     multi coupled on one GPU over H hours (default 1) in double
@@ -242,6 +276,7 @@ fn parse() -> Result<Args> {
         "--dump", "--wind", "--sources", "--units", "--scale-par", "--wind-factor", "--tangent", "--init-factor", "--betamax",
         "--stop", "--restart-out", "--ice-ref", "--betau", "--betau-grid", "--probe", "--probe-check", "--tl-nlcut", "--ik", "--reps", "--only", "--steps", "--k1", "--seeds",
         "--h", "--wcor", "--icef-in", "--out-from", "--out-every", "--ckpt-dir", "--value-out", "--state-out", "--state-in",
+        "--iks", "--batch", "--state-every", "--ab-in", "--ab-out", "--fields-out", "--wind-mask",
     ];
     let mut i = 2;
     while i < a.len() {
@@ -403,17 +438,13 @@ fn write_state_from<F: Real>(_m: &Model<F>, d: &Path) -> Result<()> {
     bail!("--state-out {} needs the build with the CUDA C kernels (--features cuda-c)", d.display())
 }
 
-/// `run`: on the triangles of `geo`, or with the UQ scheme of the grid
-/// directory when `geo` is `None`.
-fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
-    let device = Device::cuda(0);
-    let client = hww3_wave::burn_ext::client(&device)?;
+/// The inputs of `run` and of the adjoint commands on the triangles: the
+/// files of the options, from calm at the time of the state of
+/// `--state-in` (`sin`) when given.
+fn run_inputs(a: &Args, grid: &Grid, sin: &Option<(PathBuf, Time)>) -> Result<Inputs> {
     let opt = |k: &str| a.opts.get(k).map(PathBuf::from);
-    // --state-in: the model built from calm at the time of the state, then
-    // brought back to it
-    let sin = state_in(a)?;
-    let inp = Inputs {
-        restart: match &sin {
+    Ok(Inputs {
+        restart: match sin {
             Some(_) => PathBuf::from("calm"),
             None => PathBuf::from(a.opts.get("--restart").context("run needs --restart (or --state-in)")?),
         },
@@ -423,7 +454,7 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
         nest: opt("--nest"),
         wind: opt("--wind"),
         sources: opt("--sources"),
-        start: match &sin {
+        start: match sin {
             Some((_, t)) => Some(*t),
             None => a.opts.get("--start").map(|s| Time::parse(s)).transpose()?,
         },
@@ -431,7 +462,12 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
             Some(n) => Some(hww3_wave::srce_ice::IceRefInputs::load(&a.grid, Path::new(n), grid)?),
             None => None,
         },
-    };
+    })
+}
+
+/// The configuration of the model of `run` from the options (also that of
+/// the adjoint commands on the triangles).
+fn run_config(a: &Args, grid: &Grid) -> Result<Config> {
     let mut cfg = Config::default();
     grid_steps(&a.grid, &mut cfg)?;
     if let Some(b) = a.opts.get("--block") {
@@ -453,15 +489,53 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
         cfg.ref1_ug = Some(hww3_wave::ref1::Ref1Params::from_namelists(&nml, &grid.spec)?);
     }
     // UQ scheme: the global steps of ww3_multi (--steps multi) or ww3_shel
+    // (a number: the steps of adj-step, which shares these options)
     cfg.steps_multi = match a.opts.get("--steps").map(String::as_str) {
         None | Some("shel") => false,
         Some("multi") => true,
+        Some(x) if x.parse::<usize>().is_ok() && a.cmd != "run" => false,
         Some(x) => bail!("--steps {x}: shel or multi"),
     };
     perturbations(a, &mut cfg)?;
     if let Some(u) = a.opts.get("--units") {
         cfg.units = u.parse()?;
     }
+    Ok(cfg)
+}
+
+/// The model of `run` brought to its start: the state of `--state-in`
+/// (`sin`), then the floe diameters of `--icef-in`.
+fn run_start<F: Real>(m: &mut Model<F>, a: &Args, inp: &Inputs, sin: &Option<(PathBuf, Time)>) -> Result<()> {
+    if let Some((d, _)) = sin {
+        read_state_into(m, d, inp)?;
+    }
+    // the floe diameters of IS2 written beside the restart of an earlier part
+    if let Some(p) = a.opts.get("--icef-in") {
+        let b = std::fs::read(p).with_context(|| format!("read {p}"))?;
+        let v: Vec<f64> = b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect();
+        m.set_icef(&v).with_context(|| p.to_string())?;
+        println!("ICEF from {p}");
+    }
+    // --wind-mask FILE: the tangent WIND in a region only (a weight per node)
+    if let Some(p) = a.opts.get("--wind-mask") {
+        let b = std::fs::read(p).with_context(|| format!("read {p}"))?;
+        let v: Vec<f64> = b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect();
+        m.set_wind_mask(&v).with_context(|| p.to_string())?;
+        println!("tangent WIND weighted per node by {p} ({} nodes of nonzero weight)", v.iter().filter(|&&x| x != 0.0).count());
+    }
+    Ok(())
+}
+
+/// `run`: on the triangles of `geo`, or with the UQ scheme of the grid
+/// directory when `geo` is `None`.
+fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
+    let device = Device::cuda(0);
+    let client = hww3_wave::burn_ext::client(&device)?;
+    // --state-in: the model built from calm at the time of the state, then
+    // brought back to it
+    let sin = state_in(a)?;
+    let inp = run_inputs(a, grid, &sin)?;
+    let cfg = run_config(a, grid)?;
     let hours: i64 = a.opts.get("--hours").map(|h| h.parse()).transpose()?.unwrap_or(48);
     let out64 = a.flags.contains("--out64");
     let out = PathBuf::from(a.opts.get("--out").cloned().unwrap_or_else(|| "prop_out".into()));
@@ -471,16 +545,7 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
         Some(geo) => Model::<F>::new(client, grid, geo, &inp, cfg.clone())?,
         None => Model::<F>::new_uq(client, grid, &hww3_wave::uqgrid::UqSetup::read(&a.grid)?, &inp, cfg.clone())?,
     };
-    if let Some((d, _)) = &sin {
-        read_state_into(&mut m, d, &inp)?;
-    }
-    // the floe diameters of IS2 written beside the restart of an earlier part
-    if let Some(p) = a.opts.get("--icef-in") {
-        let b = std::fs::read(p).with_context(|| format!("read {p}"))?;
-        let v: Vec<f64> = b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect();
-        m.set_icef(&v).with_context(|| p.to_string())?;
-        println!("ICEF from {p}");
-    }
+    run_start(&mut m, a, &inp, &sin)?;
     m.profile = a.flags.contains("--profile");
     m.sync();
     let setup = t0.elapsed().as_secs_f64();
@@ -509,6 +574,12 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
     let out_every: i64 = a.opts.get("--out-every").map(|s| s.parse()).transpose()?.unwrap_or(1);
     anyhow::ensure!(out_every >= 1, "--out-every wants a number of hours, at least 1");
     let out_due = |t: Time| t.secs() % (3600 * out_every) == 0 && out_from.map_or(true, |f| t >= f);
+    // --state-every H with --state-out DIR: the states of every H hours
+    // (from 00h) and of the end in DIR/YYYYMMDDHH, the starts of the parts
+    // of the adjoint of a window (adj-grad --state-in)
+    let state_every: Option<i64> = a.opts.get("--state-every").map(|s| s.parse()).transpose()?;
+    anyhow::ensure!(state_every.map_or(true, |h| h >= 1), "--state-every wants a number of hours, at least 1");
+    anyhow::ensure!(state_every.is_none() || a.opts.contains_key("--state-out"), "--state-every needs --state-out DIR");
     let mut energy = vec![];
     if start.secs() % 3600 == 0 && out_due(start) {
         // the outputs are hourly: a start between two hours (a restart
@@ -652,6 +723,11 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
             }
         }
         steps += 1;
+        if let (Some(h), Some(d)) = (state_every, a.opts.get("--state-out")) {
+            if m.time.secs() % (3600 * h) == 0 && m.time < stop {
+                write_state_from(&m, &Path::new(d).join(tag(m.time)))?;
+            }
+        }
         if steps == 1 || m.time.secs() % 21600 == 0 {
             let s: u32 = (0..m.nk).map(|ik| m.max_iter(ik)).sum();
             iters.push(json!({"time": m.time.to_string(), "sweeps_per_step": s}));
@@ -727,7 +803,8 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
         }
     }
     if let Some(d) = a.opts.get("--state-out") {
-        write_state_from(&m, Path::new(d))?;
+        let p = if state_every.is_some() { Path::new(d).join(tag(m.time)) } else { PathBuf::from(d) };
+        write_state_from(&m, &p)?;
     }
     let t = &m.timers;
     println!("{steps} steps in {wall:.1} s: {per_day:.1} s per model day; {}", timers_line(t));
@@ -813,6 +890,37 @@ fn adj_model(client: cubecl::client::Client, grid: &Grid, geo: Option<&Geometry>
             Model::<f64>::new_uq(client, grid, &setup, inp, cfg)
         }
     }
+}
+
+/// The model in double precision of the adjoint commands on the triangles
+/// of `geo`, as `run` builds it from the options (`--state-in`,
+/// `--itstep0`, `--ref1-ug`, `--wcor`, `--icef-in`, the perturbations...),
+/// at its start, with its inputs.
+#[cfg(feature = "cuda-c")]
+fn window_model(client: cubecl::client::Client, grid: &Grid, geo: &Geometry, a: &Args) -> Result<(Model<f64>, Inputs)> {
+    let sin = state_in(a)?;
+    let inp = run_inputs(a, grid, &sin)?;
+    let cfg = run_config(a, grid)?;
+    let mut m = Model::<f64>::new(client, grid, geo, &inp, cfg)?;
+    run_start(&mut m, a, &inp, &sin)?;
+    Ok((m, inp))
+}
+
+/// `--lean` (the lean plan of the memory in every step), `--no-lean`
+/// (never; by default with REF1 on the unstructured grid or when the tight
+/// plan does not fit) and `--batch N` (nodes per batch of the lean plan) of
+/// the adjoint commands.
+#[cfg(feature = "cuda-c")]
+fn adj_lean(a: &Args) -> Result<(Option<bool>, usize)> {
+    let lean = if a.flags.contains("--lean") {
+        Some(true)
+    } else if a.flags.contains("--no-lean") {
+        Some(false)
+    } else {
+        None
+    };
+    let batch = a.opts.get("--batch").map(|s| s.parse()).transpose()?.unwrap_or(0);
+    Ok((lean, batch))
 }
 
 /// `--boundary` of `adj-prop` and `adj-step`: boundary data that depend on
@@ -2021,68 +2129,130 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "cuda-c")]
         "adj-grad" => {
+            use hww3_wave::model::WindowEnd;
             use hww3_wave::sources::{NPAR, P_BBETA, P_BU_NK, P_SDBC2, P_SDSC2, P_SNLC1};
             let geo = geometry(&a.grid, &grid)?;
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
-            let opt = |k: &str| a.opts.get(k).map(PathBuf::from);
-            let inp = Inputs {
-                restart: PathBuf::from(&a.opts["--restart"]),
-                current: opt("--current"),
-                level: opt("--level"),
-                ice: opt("--ice"),
-                nest: opt("--nest"),
-                wind: opt("--wind"),
-                sources: opt("--sources"),
-                start: a.opts.get("--start").map(|s| Time::parse(s)).transpose()?,
-                ice_ref: match a.opts.get("--ice-ref") {
-                    Some(n) => Some(hww3_wave::srce_ice::IceRefInputs::load(&a.grid, Path::new(n), &grid)?),
-                    None => None,
-                },
+            // the model of run with its options (--state-in: a part of a
+            // window from the state the value run wrote there)
+            let (mut m, inp) = window_model(client, &grid, &geo, &a)?;
+            let start = m.time;
+            let stop = match a.opts.get("--stop") {
+                Some(s) => Time::parse(s)?,
+                None => {
+                    let hours: f64 = a.opts.get("--hours").map(|s| s.parse()).transpose()?.unwrap_or(1.0);
+                    Time::from_secs(start.secs() + (hours * 3600.0).round() as i64)
+                }
             };
-            let mut cfg = Config::default();
-            perturbations(&a, &mut cfg)?;
-            let hours: f64 = a.opts.get("--hours").map(|s| s.parse()).transpose()?.unwrap_or(1.0);
+            anyhow::ensure!(stop > start, "stop {stop} is not after the start {start}");
             let seeds = PathBuf::from(a.opts.get("--seeds").ok_or_else(|| anyhow::anyhow!("adj-grad needs --seeds DIR"))?);
-            let mut m = Model::<f64>::new(client, &grid, &geo, &inp, cfg)?;
-            let nsteps = (hours * 3600.0 / m.cfg.dtg as f64).round() as usize;
-            let k1: usize = a.opts.get("--k1").map(|s| s.parse()).transpose()?.unwrap_or(((nsteps as f64).sqrt().ceil() as usize).max(1));
+            // the steps, for the checkpoints by default (with DTMAX, the calls
+            // of an hour in steps of at most DTMAX)
+            let secs = (stop.secs() - start.secs()) as f64;
+            let est = match m.cfg.dtmax_steps {
+                Some(dt) => (secs / 3600.0).ceil() * (3600f64.min(secs) / dt).ceil(),
+                None => (secs / m.cfg.dtg as f64).ceil(),
+            }
+            .max(1.0) as usize;
+            let k1: usize = a.opts.get("--k1").map(|s| s.parse()).transpose()?.unwrap_or(((est as f64).sqrt().ceil() as usize).max(1));
             let d = m.dtauhf_unit(&inp)?;
-            let k = m.step_adj_kernels(&d, 8 << 30)?;
+            let mut k = m.step_adj_kernels(&d, 8 << 30)?;
+            let (lean, batch) = adj_lean(&a)?;
+            k.lean = lean;
+            k.batch = batch;
             let np = m.np;
             let n = m.nk * np * m.nth;
-            let start = m.time;
-            let mut ab = k.prop.st.alloc_zeros::<f64>(n)?;
+            let st = k.prop.st.clone();
+            // the cotangents at the stop: those of the later part of the window
+            // (--ab-in DIR, written by its --ab-out), else zero; with
+            // --fields-out, those per node too
+            let fields = a.opts.get("--fields-out").map(PathBuf::from);
+            let (mut ab, mut bar0) = match a.opts.get("--ab-in") {
+                Some(d) => {
+                    let (v, b) = m.read_cotangent(Path::new(d), stop)?;
+                    println!("cotangents at {stop} from {d}");
+                    (st.clone_htod(&v)?, b)
+                }
+                None => (st.alloc_zeros::<f64>(n)?, m.step_bar(false)),
+            };
+            if fields.is_some() && bar0.fields.is_none() {
+                bar0.fields = m.step_bar(true).fields;
+            }
+            let par_in = bar0.par.clone();
+            // the spectra at the start of the window (a part that starts from
+            // a restart, not from a state), for the cotangent of their
+            // relative change per node
+            let va0 = if fields.is_some() && !a.opts.contains_key("--state-in") { m.spectra_host() } else { vec![] };
             let t0 = Instant::now();
-            let (bar, held) = m.adjoint_run(&k, &inp, nsteps, k1, &mut ab, &|t| hww3_wave::cuda_adj::seeds_from_dir(&seeds, np, t))?;
+            let (bar, held, nsteps) = m.adjoint_window(&k, &inp, WindowEnd::Time(stop), k1, &mut ab, &|t| hww3_wave::cuda_adj::seeds_from_dir(&seeds, np, t), Some(bar0))?;
             let secs = t0.elapsed().as_secs_f64();
             let par = m.source_par().unwrap_or_else(|| vec![0.0; NPAR]);
+            if let (Some(dir), Some(f)) = (fields.as_ref(), bar.fields.as_ref()) {
+                // the gradient per node: of a relative change of each parameter
+                // (dJ/dln p of the node), of the forcing wind and of the
+                // spectra at the start, and of the wind direction (rad) and ICEF
+                std::fs::create_dir_all(dir)?;
+                let nb = hww3_wave::cuda_adj::NPB;
+                for (j, (name, slot)) in [("BETAMAX", P_BBETA), ("SDSC2", P_SDSC2), ("NLPROP", P_SNLC1), ("BJGAM", P_SDBC2)].iter().enumerate() {
+                    let v: Vec<f64> = (0..np).map(|i| f.par[i * nb + j] * par[*slot]).collect();
+                    write_f64(&dir.join(format!("g_{name}.f64")), &v)?;
+                }
+                write_f64(&dir.join("g_WIND.f64"), &f.wind)?;
+                write_f64(&dir.join("g_WDIR.f64"), &f.wdir)?;
+                if !bar.icef.is_empty() {
+                    write_f64(&dir.join("g_ICEF.f64"), &bar.icef)?;
+                }
+                if !va0.is_empty() {
+                    let abh = st.clone_dtoh(&ab)?;
+                    let mut g = vec![0.0; np];
+                    for (q, (x, y)) in abh.iter().zip(&va0).enumerate() {
+                        g[(q / m.nth) % np] += x * y;
+                    }
+                    write_f64(&dir.join("g_INIT.f64"), &g)?;
+                }
+                println!("gradient fields per node in {} (g_BETAMAX, g_SDSC2, g_NLPROP, g_BJGAM, g_WIND, g_WDIR, g_INIT, g_ICEF)", dir.display());
+            }
+            if let Some(d) = a.opts.get("--ab-out") {
+                let t = Instant::now();
+                m.write_cotangent(Path::new(d), start, &ab, &st, &bar)?;
+                println!("cotangents at {start} written in {d}, {:.1} s", t.elapsed().as_secs_f64());
+            }
             println!(
-                "adj-grad from {start}: {nsteps} steps ({hours} h), checkpoints every {k1} steps ({held} held at most), {secs:.0} s (value run {:.0}, segments again {:.0}, of which checkpoints {:.0}; adjoint steps: sources {:.0}, propagation and forcing {:.0}, recomputed steps {:.0})",
+                "adj-grad from {start} to {stop}: {nsteps} steps, checkpoints every {k1} steps ({held} held at most), {secs:.0} s (value run {:.0}, segments again {:.0}, of which checkpoints {:.0}; adjoint steps: sources {:.0}, propagation and forcing {:.0}, recomputed steps {:.0})",
                 bar.secs_runs[0], bar.secs_runs[1], bar.secs_runs[2], bar.secs[0], bar.secs[1], bar.secs[2]
             );
             println!("adjoint steps: {} s; waits for the copies of the checkpoints {:.0} s", bar.parts_text(), bar.wait);
             let mut out = serde_json::Map::new();
+            let mut own = serde_json::Map::new();
             let names = ["BETAMAX", "SDSC2", "NLPROP", "BJGAM"];
             let slots = [P_BBETA, P_SDSC2, P_SNLC1, P_SDBC2];
+            let mine = |j: usize| bar.par[j] - par_in[j];
             for j in 0..4 {
                 let v = bar.par[j] * par[slots[j]];
-                println!("dJ/dln {:<10} {v:.6e}", names[j]);
+                println!("dJ/dln {:<10} {v:.6e} (this part {:.6e})", names[j], mine(j) * par[slots[j]]);
                 out.insert(names[j].to_string(), json!(v));
+                own.insert(names[j].to_string(), json!(mine(j) * par[slots[j]]));
             }
             for kk in 0..par[P_BU_NK] as usize {
                 let v = bar.par[4 + kk];
                 println!("dJ/dc{kk:<13} {v:.6e}");
                 out.insert(format!("BETAU{kk}"), json!(v));
+                own.insert(format!("BETAU{kk}"), json!(mine(4 + kk)));
             }
+            out.insert("this_part".into(), serde_json::Value::Object(own));
+            out.insert("start".into(), json!(start.to_string()));
+            out.insert("stop".into(), json!(stop.to_string()));
             out.insert("secs".into(), json!(secs));
             out.insert("parts".into(), json!(bar.secs));
             out.insert("runs".into(), json!(bar.secs_runs));
             out.insert("step_parts".into(), json!(bar.parts));
             out.insert("wait".into(), json!(bar.wait));
             out.insert("srce".into(), json!(bar.srce));
+            out.insert("lean".into(), json!([bar.lean, bar.lean_batches, bar.lean_cap, bar.geo_again]));
             out.insert("steps".into(), json!(nsteps));
             out.insert("k1".into(), json!(k1));
+            out.insert("held".into(), json!(held));
             println!("{}", serde_json::to_string(&serde_json::Value::Object(out))?);
             Ok(())
         }
@@ -2091,24 +2261,18 @@ fn main() -> Result<()> {
             let geo = if hww3_wave::uqgrid::UqSetup::is_uq_dir(&a.grid) { None } else { Some(geometry(&a.grid, &grid)?) };
             let device = Device::cuda(0);
             let client = hww3_wave::burn_ext::client(&device)?;
-            let opt = |k: &str| a.opts.get(k).map(PathBuf::from);
-            let inp = Inputs {
-                restart: PathBuf::from(&a.opts["--restart"]),
-                current: opt("--current"),
-                level: opt("--level"),
-                ice: opt("--ice"),
-                nest: opt("--nest"),
-                wind: opt("--wind"),
-                sources: opt("--sources"),
-                start: a.opts.get("--start").map(|s| Time::parse(s)).transpose()?,
-                ice_ref: match a.opts.get("--ice-ref") {
-                    Some(n) => Some(hww3_wave::srce_ice::IceRefInputs::load(&a.grid, Path::new(n), &grid)?),
-                    None => None,
-                },
-            };
             let steps: usize = a.opts.get("--steps").map(|s| s.parse()).transpose()?.unwrap_or(6);
             let k1: usize = a.opts.get("--k1").map(|s| s.parse()).transpose()?.unwrap_or(3);
-            let mut m = adj_model(client, &grid, geo.as_ref(), &a, &inp)?;
+            // on the triangles, the model of run with its options (a window of
+            // the calibration: --state-in, --itstep0, --ref1-ug, --wcor,
+            // --icef-in...)
+            let (mut m, inp) = match geo.as_ref() {
+                Some(g) => window_model(client, &grid, g, &a)?,
+                None => {
+                    let inp = run_inputs(&a, &grid, &None)?;
+                    (adj_model(client, &grid, None, &a, &inp)?, inp)
+                }
+            };
             adj_boundary(&mut m, &a)?;
             let d = m.dtauhf_unit(&inp)?;
             // --tight: the tight plan of the memory in every step (as on
@@ -2121,7 +2285,27 @@ fn main() -> Result<()> {
             } else {
                 None
             };
-            let rep = m.adj_step_check(&inp, steps, k1, &d, tight)?;
+            let (lean, batch) = adj_lean(&a)?;
+            let rep = m.adj_step_check(&inp, steps, k1, &d, tight, lean, batch)?;
+            println!("{}", serde_json::to_string(&rep)?);
+            Ok(())
+        }
+        #[cfg(feature = "cuda-c")]
+        "adj-lean" => {
+            // the dot tests of the kernels of the lean plan on the model of run
+            // at its start (--state-in...): --iks a,b (the frequencies of the
+            // geographic test, default the lowest and the highest), --batch N
+            let geo = geometry(&a.grid, &grid)?;
+            let device = Device::cuda(0);
+            let client = hww3_wave::burn_ext::client(&device)?;
+            let (mut m, _inp) = window_model(client, &grid, &geo, &a)?;
+            let nk = grid.spec.nk;
+            let iks: Vec<usize> = match a.opts.get("--iks") {
+                Some(s) => s.split(',').map(|x| x.trim().parse()).collect::<Result<_, _>>()?,
+                None => vec![0, nk - 1],
+            };
+            let (_, batch) = adj_lean(&a)?;
+            let rep = m.adj_lean_check(&iks, batch)?;
             println!("{}", serde_json::to_string(&rep)?);
             Ok(())
         }

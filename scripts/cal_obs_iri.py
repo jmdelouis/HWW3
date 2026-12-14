@@ -48,7 +48,11 @@ hww3-prop adj-grad-multi --value-out: RUN_DIR/NAME/hs_, t02_YYYYMMDDHH.f64
 (or .f32) on the whole grid of each grid NAME of the configuration; the
 tangents dhs_, dt02_ likewise. The seeds of adj-grad-multi are written at the
 sea points of each grid in the order of raw/sea_ij.u32:
-OUT_DIR/NAME/hsb_, t02b_YYYYMMDDHH.f64.
+OUT_DIR/NAME/hsb_, t02b_YYYYMMDDHH.f64. With --screen EVAL.npz:D, the seeds
+of the rows that the screen of scripts/cal_gn.py --max-deriv D keeps for the
+tangents of EVAL.npz (the eval of the same window and point): the adjoint
+then gives the gradient of the screened Gauss-Newton step, the rows frozen
+by the tangents of the point.
 
 The spin-up rule of cal_obs.py holds, the cold start of the chain being 12
 December 2018 00h (CAL_COLD_START, the calm start of the IRI run of WW3).
@@ -57,7 +61,7 @@ usage:
     python scripts/cal_obs_iri.py build OP.npz CONF RUN_DIR START END --l3 DIR [--buoys DIR] [--min-hours N]
         [--exclude LIST.csv] [--huber DELTA] [--l3-var VAR]
     python scripts/cal_obs_iri.py eval OP.npz CONF RUN_DIR [NAME:DIR ...] [--json OUT] [--npz OUT] [--sigma SA+SB+ST]
-    python scripts/cal_obs_iri.py seed OP.npz CONF RUN_DIR OUT_DIR [--sigma SA+SB+ST]
+    python scripts/cal_obs_iri.py seed OP.npz CONF RUN_DIR OUT_DIR [--sigma SA+SB+ST] [--screen EVAL.npz:D]
 CONF is the configuration of multi (the names and directories of the grids,
 the regular grid first), or the directory of one unstructured grid; START and END are YYYYMMDDHH, the first and last
 hours of the cost window. The L3 files are found under the --l3 directory
@@ -415,16 +419,17 @@ def build(op, conf, rdir, start, end, l3, bdir, min_hours=24, exclude=None, hube
              **extra)
 
 
-def seed(op, conf, rdir, outdir, sigma):
+def seed(op, conf, rdir, outdir, sigma, keep=None):
     """The seeds of adj-grad-multi: cal_obs.seed on the list of nodes, then
-    cut into the sea points of each grid (OUT_DIR/NAME/hsb_, t02b_TAG.f64)."""
+    cut into the sea points of each grid (OUT_DIR/NAME/hsb_, t02b_TAG.f64);
+    with KEEP, those of the rows the screen keeps (cal_obs.screen_keep)."""
     grids = load_grids(conf)
     o = np.load(op)
     for g, name, off, n in zip(grids, o["grids"], o["offsets"], o["sizes"]):
         if (g.name, g.offset, g.n) != (str(name), int(off), int(n)):
             raise ValueError("%s: the grids of %s differ from those of %s" % (g.name, conf, op))
     tmp = os.path.join(outdir, "_all")
-    co.seed(op, rdir, tmp, sigma)
+    co.seed(op, rdir, tmp, sigma, keep)
     for g in grids:
         os.makedirs(os.path.join(outdir, g.sub), exist_ok=True)
     for f in sorted(glob.glob(os.path.join(tmp, "*.f64"))):
@@ -438,7 +443,7 @@ def seed(op, conf, rdir, outdir, sigma):
 def main():
     a = sys.argv[1:]
     opts = {}
-    for key in ("--json", "--npz", "--sigma", "--l3", "--buoys", "--min-hours", "--exclude", "--huber", "--l3-var"):
+    for key in ("--json", "--npz", "--sigma", "--l3", "--buoys", "--min-hours", "--exclude", "--huber", "--l3-var", "--screen"):
         if key in a:
             i = a.index(key)
             opts[key] = a[i + 1]
@@ -454,7 +459,11 @@ def main():
     sigma = tuple(float(x) for x in opts["--sigma"].split("+")) if "--sigma" in opts else co.SIGMA
     load_grids(a[2])
     if a[0] == "seed":
-        seed(a[1], a[2], a[3], a[4], sigma)
+        keep = None
+        if "--screen" in opts:
+            ev, md = opts["--screen"].rsplit(":", 1)
+            keep = co.screen_keep(ev, float(md))
+        seed(a[1], a[2], a[3], a[4], sigma, keep)
         return
     tans = [tuple(x.split(":", 1)) for x in a[4:]]
     res, r, jac, cost = co.evaluate(a[1], a[3], tans, sigma)

@@ -8,6 +8,8 @@ use super::*;
 use crate::adjoint::Lcg;
 use crate::cuda_prop::{GeoPtrs, Ktp3Ptrs, PropCuda};
 
+mod lean;
+
 // The CUDA server of CubeCL, for `get_resource` (CubeCL 0.11 exports the
 // `Runtime` trait to its macros only).
 type CudaSrv = <cubecl::cuda::CudaRuntime as cubecl::__private::Runtime>::Server;
@@ -449,6 +451,9 @@ pub struct Snap {
     /// The global steps of the UQ scheme (`W3Steps` carries the call under
     /// way from step to step).
     uq_steps: Option<crate::uqgrid::W3Steps>,
+    /// The global steps of `W3WAVE` on an unstructured grid with
+    /// `Config::dtmax_steps` (the call under way, as `uq_steps`).
+    ug_steps: Option<crate::uqgrid::W3Steps>,
     /// `BBPI0 / CG` and `BBPIN / CG` of a structured grid fed by another one
     /// (in double precision; their times in `tbpi0`, `tbpin`).
     uq_bb: Option<(Vec<f64>, Vec<f64>)>,
@@ -582,6 +587,64 @@ pub struct StepBar {
     /// source terms taken ([`crate::cuda_adj::AdjInfo::tape_cap`], bytes;
     /// `usize::MAX`: none yet).
     pub tape_cap: usize,
+    /// The steps taken back with the lean plan of the memory
+    /// ([`StepAdj::lean`]), their batches of nodes in all, the largest batch
+    /// and the geographic sub-steps recomputed for want of room to keep
+    /// them.
+    pub lean: usize,
+    /// See [`StepBar::lean`].
+    pub lean_batches: usize,
+    /// See [`StepBar::lean`].
+    pub lean_cap: usize,
+    /// See [`StepBar::lean`].
+    pub geo_again: usize,
+    /// The cotangents per node, when asked for (`Model::step_bar`).
+    pub fields: Option<NodeFields>,
+}
+
+/// The cotangents per node of the inputs of the source terms, summed over
+/// the steps taken back: the gradient of the cost for controls that are
+/// fields (a parameter, the wind, per node or per region), whatever their
+/// basis.
+#[derive(Debug)]
+pub struct NodeFields {
+    /// The parameters of the source terms ([`crate::cuda_adj::NPB`] per
+    /// node, as [`StepBar::par`]).
+    pub par: Vec<f64>,
+    /// The cotangent of a relative change of the forcing wind of the node
+    /// at every step (before `WCOR` and the current, as the tangent `WIND`
+    /// of a run changes it).
+    pub wind: Vec<f64>,
+    /// The cotangent of the direction of the wind the source terms see
+    /// (rad) at every step.
+    pub wdir: Vec<f64>,
+}
+
+impl StepBar {
+    /// The cotangents of the parameters of the source terms of the nodes
+    /// `i0 ..` of a step (`pb`, [`crate::cuda_adj::NPB`] per node) added to
+    /// [`StepBar::par`]; with [`StepBar::fields`], those per node too, with
+    /// those of the wind speed `ub` and direction `udb` the source terms
+    /// see, and the tangents `du`, `dd` of that speed and direction along a
+    /// relative change of the forcing wind.
+    fn add_source(&mut self, i0: usize, pb: &[f64], ub: &[f64], udb: &[f64], du: &[f64], dd: &[f64]) {
+        use crate::cuda_adj::NPB;
+        let nb = pb.len() / NPB;
+        for i in 0..nb {
+            for j in 0..NPB {
+                self.par[j] += pb[i * NPB + j];
+            }
+        }
+        if let Some(f) = self.fields.as_mut() {
+            for (a, b) in f.par[i0 * NPB..(i0 + nb) * NPB].iter_mut().zip(pb) {
+                *a += b;
+            }
+            for i in 0..nb {
+                f.wind[i0 + i] += ub[i] * du[i] + udb[i] * dd[i];
+                f.wdir[i0 + i] += udb[i];
+            }
+        }
+    }
 }
 
 /// The names of the parts of [`StepBar::parts`]: the restore of the
@@ -606,6 +669,11 @@ impl StepBar {
             tight: 0,
             free_min: usize::MAX,
             tape_cap: usize::MAX,
+            lean: 0,
+            lean_batches: 0,
+            lean_cap: 0,
+            geo_again: 0,
+            fields: None,
         }
     }
 
@@ -626,13 +694,17 @@ impl StepBar {
         let p = STEP_PARTS.iter().zip(&self.parts).map(|(n, t)| format!("{n} {t:.1}")).collect::<Vec<_>>().join(", ");
         let s = &self.srce;
         format!(
-            "{p} s (source adjoint: value passes {:.1} s, adjoint kernel {:.1} s, {} batches, {} run again, {} steps counted); {} steps in the tight plan of the memory; {}",
+            "{p} s (source adjoint: value passes {:.1} s, adjoint kernel {:.1} s, {} batches, {} run again, {} steps counted); {} steps in the tight plan of the memory, {} in the lean plan ({} batches of at most {} nodes, {} geographic sub-steps recomputed); {}",
             s[0],
             s[1],
             s[2],
             s[3],
             s[4],
             self.tight,
+            self.lean,
+            self.lean_batches,
+            self.lean_cap,
+            self.geo_again,
             self.mem_text()
         )
     }
@@ -723,6 +795,18 @@ pub struct StepAdj {
     /// precision), roomy (`Some(false)`), or tight only when the roomy plan
     /// does not fit (`None`).
     pub tight: Option<bool>,
+    /// The lean plan (`Some(true)`, unstructured grids only): besides the
+    /// model and the cotangent, only buffers of a batch of nodes and, in the
+    /// geographic adjoint, the slices of the model's spectra already taken
+    /// back (`glob_hpx1024` in double precision). `None`: when the
+    /// shoreline reflection of the unstructured grid runs, whose adjoint
+    /// only this plan has, or when the tight plan does not fit either;
+    /// `Some(false)`: never.
+    pub lean: Option<bool>,
+    /// Nodes per batch of the lean plan (0: from the free memory).
+    pub batch: usize,
+    /// The kernels of the lean plan (unstructured grids).
+    pub lean_k: Option<crate::cuda_lean::LeanCuda>,
 }
 
 impl<F: Real> Model<F> {
@@ -838,6 +922,7 @@ impl<F: Real> Model<F> {
             nsub: vec![],
             t_end: None,
             uq_steps: self.uq.as_ref().map(|u| u.steps.clone()),
+            ug_steps: self.ug_steps.clone(),
             uq_bb: if self.uq.is_some() && self.nbnd > 0 && self.tbpin.is_some() {
                 let nb = self.nbnd * self.nk * self.nth;
                 Some((self.to_host_direct(&self.d_bb0, nb), self.to_host_direct(&self.d_bbn, nb)))
@@ -882,6 +967,11 @@ impl<F: Real> Model<F> {
         self.itstep = s.itstep;
         if let (Some(u), Some(w)) = (self.uq.as_mut(), s.uq_steps.as_ref()) {
             u.steps = w.clone();
+        }
+        // (a state read from disk, at a whole hour, keeps the call the model
+        // starts there)
+        if let (Some(m), Some(w)) = (self.ug_steps.as_mut(), s.ug_steps.as_ref()) {
+            *m = w.clone();
         }
         if let Some((b0, bn)) = s.uq_bb.as_ref() {
             self.d_bb0 = self.upd(b0);
@@ -1013,7 +1103,8 @@ impl<F: Real> Model<F> {
             None => None,
         };
         let uq = if self.uq.is_some() { Some(crate::cuda_uq::UqAdjCuda::new(self.nk, self.nth)?) } else { None };
-        Ok(StepAdj { prop: PropCuda::new(self.nk, self.nth)?, srce, ice, uq, tape_max, tight: None })
+        let lean_k = if self.uq.is_none() { Some(crate::cuda_lean::LeanCuda::new(self.nk, self.nth)?) } else { None };
+        Ok(StepAdj { prop: PropCuda::new(self.nk, self.nth)?, srce, ice, uq, tape_max, tight: None, lean: None, batch: 0, lean_k })
     }
 
     /// A device copy (`cudarc`) of the `n` values of a buffer of the model.
@@ -1037,6 +1128,72 @@ impl<F: Real> Model<F> {
         Ok(c)
     }
 
+    /// Add the cotangents of the parameters to
+    /// [`StepBar::par`] (and with [`StepBar::fields`], the cotangents per
+    /// node) from those of the source terms of a step on the whole grid.
+    fn add_source_bar(&self, bar: &mut StepBar, pb: &[f64], d_ub: &cudarc::driver::CudaSlice<f64>, d_udb: &cudarc::driver::CudaSlice<f64>, st: &std::sync::Arc<cudarc::driver::CudaStream>) -> Result<()> {
+        if bar.fields.is_some() {
+            let (du, dd) = self.wind_factor_tl(self.np);
+            bar.add_source(0, pb, &st.clone_dtoh(d_ub)?, &st.clone_dtoh(d_udb)?, &du, &dd);
+        } else {
+            bar.add_source(0, pb, &[], &[], &[], &[]);
+        }
+        Ok(())
+    }
+
+    /// The tangent of the wind speed and direction of the step the source
+    /// terms see along a relative change of the forcing wind (the tangent
+    /// `WIND` of a run, `W3UWND` with `WCOR` and the current), after
+    /// [`Model::prepare`]; zero without wind records.
+    pub(crate) fn wind_factor_tl(&self, np: usize) -> (Vec<f64>, Vec<f64>) {
+        let rd = match (self.tw0, self.twn) {
+            (Some(a), Some(b)) => (self.time.secs() - a.secs()) as f32 / ((b.secs() - a.secs()) as f32).max(1e-7),
+            _ => return (vec![0.0; np], vec![0.0; np]),
+        };
+        let wcor = self.cfg.wcor.unwrap_or((f32::INFINITY, 0.0));
+        let fb = std::mem::size_of::<F>();
+        let (du, dd) = (self.client.empty(np * fb), self.client.empty(np * fb));
+        let (c, d) = self.dims(np);
+        unsafe {
+            prop_tl::wind_interp_tl::launch_unchecked::<F>(
+                &self.client,
+                c,
+                d,
+                bf(&self.d_ua0, np),
+                bf(&self.d_uai, np),
+                bf(&self.d_ud0, np),
+                bf(&self.d_udi, np),
+                bf(&self.d_cx, np),
+                bf(&self.d_cy, np),
+                bf(&du, np),
+                bf(&dd, np),
+                rd,
+                self.cfg.rwindc,
+                self.cur.is_some() as u32,
+                wcor.0,
+                wcor.1,
+                np,
+            );
+        }
+        (self.download_f64(&du), self.download_f64(&dd))
+    }
+
+    /// The spectra of the model in double precision on the host (through
+    /// the pinned buffer of the checkpoints).
+    pub fn spectra_host(&self) -> Vec<f64> {
+        self.to_host(&self.d_va, self.nk * self.np * self.nth)
+    }
+
+    /// The cotangents of a window to take back: those of the parameters,
+    /// and with `fields` those per node ([`Model::adjoint_window`]).
+    pub fn step_bar(&self, fields: bool) -> StepBar {
+        let mut b = StepBar::new();
+        if fields {
+            b.fields = Some(NodeFields { par: vec![0.0; self.np * crate::cuda_adj::NPB], wind: vec![0.0; self.np], wdir: vec![0.0; self.np] });
+        }
+        b
+    }
+
     /// The adjoint of one step from the checkpoint `s` at its start: the
     /// step is recomputed from `s` (the spectra kept before each part), then
     /// `ab`, the cotangent of the spectra at the end of the step, becomes the
@@ -1057,9 +1214,13 @@ impl<F: Real> Model<F> {
         let st = pc.st.clone();
         let t0 = std::time::Instant::now();
         let mut tp = t0;
+        // the time since the last call to part j (none for j = 8: the lean
+        // plan counts its parts itself)
         let mut part = |bar: &mut StepBar, j: usize| {
             let t = std::time::Instant::now();
-            bar.parts[j] += (t - tp).as_secs_f64();
+            if j < 8 {
+                bar.parts[j] += (t - tp).as_secs_f64();
+            }
             tp = t;
         };
         self.restore(s, inp)?;
@@ -1110,16 +1271,37 @@ impl<F: Real> Model<F> {
         // the device
         let s_k = ((ntloc as f64).sqrt().ceil() as usize).max(1);
         let ice_on = k.ice.is_some() && self.src.is_some();
-        let tight = match k.tight {
-            Some(t) => t,
+        // the lean plan: by default with the shoreline reflection of the
+        // unstructured grid, or when the tight plan (two buffers of spectra
+        // more and a tape) does not fit either
+        let lean = match k.lean {
+            Some(l) => l,
             None => {
-                let nbuf = itloch.div_ceil(s_k) + (ntloc - itloch).div_ceil(s_k) + 3 + seed.is_some() as usize + ice_on as usize + (s_k > 1) as usize;
-                let (free, _) = cudarc::driver::result::mem_get_info()?;
-                free < nbuf * n * 8 + 2 * k.tape_max + crate::cuda_adj::ADJ_RESERVE
+                k.lean_k.is_some() && self.uq.is_none() && {
+                    let (free, _) = cudarc::driver::result::mem_get_info()?;
+                    self.rug.as_ref().is_some_and(|r| r.nc > 0) || free < 2 * n * 8 + (1 << 29) + crate::cuda_adj::ADJ_RESERVE
+                }
             }
         };
+        let tight = !lean
+            && match k.tight {
+                Some(t) => t,
+                None => {
+                    let nbuf = itloch.div_ceil(s_k) + (ntloc - itloch).div_ceil(s_k) + 3 + seed.is_some() as usize + ice_on as usize + (s_k > 1) as usize;
+                    let (free, _) = cudarc::driver::result::mem_get_info()?;
+                    free < nbuf * n * 8 + 2 * k.tape_max + crate::cuda_adj::ADJ_RESERVE
+                }
+            };
         bar.tight += tight as usize;
-        let t2 = if !tight {
+        if !lean && self.rug.as_ref().is_some_and(|r| r.nc > 0) {
+            bail!("the adjoint of the shoreline reflection of an unstructured grid (--ref1-ug) runs in the lean plan only");
+        }
+        let t2 = if lean {
+            bar.secs[2] += t0.elapsed().as_secs_f64();
+            let tp = self.step_adj_lean(k, s, ab, bar, seed, ntloc, itloch, facth, fack)?;
+            part(bar, 8);
+            std::time::Instant::now().checked_sub(std::time::Duration::from_secs_f64(tp)).unwrap_or_else(std::time::Instant::now)
+        } else if !tight {
             // the propagation: the spectra kept before one W3KTP3 call in `s_k`
             // of each chain (the calls before the geographic part, those after
             // it; the others are recomputed in the adjoint) and before the
@@ -1269,11 +1451,7 @@ impl<F: Real> Model<F> {
                 bar.free_min = bar.free_min.min(info.free_min);
                 bar.tape_cap = bar.tape_cap.min(info.tape_cap);
                 let pb = st.clone_dtoh(&d_pb)?;
-                for i in 0..np {
-                    for j in 0..NPB {
-                        bar.par[j] += pb[i * NPB + j];
-                    }
-                }
+                self.add_source_bar(bar, &pb, &d_ub, &d_udb, &st)?;
                 unsafe { cudarc::driver::result::memcpy_dtod_async(raw_ptr(ab, &st), raw_ptr(&ab2, &st), n * 8, st.cu_stream())? };
             }
             st.synchronize()?;
@@ -1457,11 +1635,7 @@ impl<F: Real> Model<F> {
                 bar.free_min = bar.free_min.min(info.free_min);
                 bar.tape_cap = bar.tape_cap.min(info.tape_cap);
                 let pb = st.clone_dtoh(&d_pb)?;
-                for i in 0..np {
-                    for j in 0..NPB {
-                        bar.par[j] += pb[i * NPB + j];
-                    }
-                }
+                self.add_source_bar(bar, &pb, &d_ub, &d_udb, &st)?;
                 st.synchronize()?;
             }
             drop((d_ub, d_udb, d_pb));
@@ -1749,7 +1923,8 @@ impl<F: Real> Model<F> {
     /// the end of a step (none: no observation then). Returns the cotangents
     /// of the parameters and the largest number of checkpoints held at once.
     /// The spectra of the checkpoints go to the host in a thread while the
-    /// next step runs (`SnapCopier`).
+    /// next step runs (`SnapCopier`), when the device has room for their
+    /// staging buffer.
     pub fn adjoint_run(
         &mut self,
         k: &StepAdj,
@@ -1759,12 +1934,46 @@ impl<F: Real> Model<F> {
         ab: &mut cudarc::driver::CudaSlice<f64>,
         seeds: &dyn Fn(Time) -> Result<Option<(Vec<f64>, Vec<f64>)>>,
     ) -> Result<(StepBar, usize)> {
+        let (bar, held, _) = self.adjoint_window(k, inp, WindowEnd::Steps(nsteps), k1, ab, seeds, None)?;
+        Ok((bar, held))
+    }
+
+    /// [`Model::adjoint_run`] up to `end` (a number of steps, or the first
+    /// step that ends at or after a time: the global steps of an
+    /// unstructured grid with `DTMAX` vary), the cotangents `bar` of the
+    /// parameters and of `ICEF` at the end given when `bar` is (those of a
+    /// later part of a window, [`Model::read_cotangent`]; otherwise zero)
+    /// and added to. Returns them, the largest number of checkpoints held at
+    /// once and the number of steps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn adjoint_window(
+        &mut self,
+        k: &StepAdj,
+        inp: &Inputs,
+        end: WindowEnd,
+        k1: usize,
+        ab: &mut cudarc::driver::CudaSlice<f64>,
+        seeds: &dyn Fn(Time) -> Result<Option<(Vec<f64>, Vec<f64>)>>,
+        bar: Option<StepBar>,
+    ) -> Result<(StepBar, usize, usize)> {
         let k1 = k1.max(1);
-        let mut bar = StepBar::new();
-        if self.uq.is_some() && self.nbnd > 0 && self.tbpin.is_some() {
+        let mut bar = bar.unwrap_or_else(StepBar::new);
+        if bar.bb.is_none() && self.uq.is_some() && self.nbnd > 0 && self.tbpin.is_some() {
             bar.bb = Some(BoundaryBar::zeros(&k.prop.st, self.nbnd * self.nk * self.nth)?);
         }
-        let mut cp = SnapCopier::new(self.nk * self.np * self.nth)?;
+        let nsp = self.nk * self.np * self.nth;
+        let mut cp = SnapCopier::new(nsp)?;
+        // the copies of the checkpoints in a thread go through a staging
+        // buffer of spectra on the device: without room for it (the lean
+        // plan), synchronous copies
+        let async_cp = crate::cuda_adj::free_mem() > nsp * 8 + crate::cuda_adj::ADJ_RESERVE;
+        let snap = |this: &Self, cp: &mut SnapCopier| -> Result<Snap> {
+            if async_cp {
+                this.snapshot_async(cp)
+            } else {
+                Ok(this.snapshot())
+            }
+        };
         // the spectra of the last checkpoint of `l`, once copied
         let fill = |cp: &mut SnapCopier, l: &mut Vec<Snap>| -> Result<()> {
             if let Some(v) = cp.join()? {
@@ -1774,17 +1983,24 @@ impl<F: Real> Model<F> {
         };
         let mut l1 = vec![];
         let t0 = std::time::Instant::now();
-        for n in 0..nsteps {
+        let done = |n: usize, t: Time| match end {
+            WindowEnd::Steps(m) => n >= m,
+            WindowEnd::Time(s) => t >= s,
+        };
+        let mut n = 0usize;
+        while !done(n, self.time) {
             if n % k1 == 0 {
                 // the time of the checkpoint alone, the step before done
                 self.sync();
                 let ts = std::time::Instant::now();
                 fill(&mut cp, &mut l1)?;
-                l1.push(self.snapshot_async(&mut cp)?);
+                l1.push(snap(self, &mut cp)?);
                 bar.secs_runs[2] += ts.elapsed().as_secs_f64();
             }
             self.step()?;
+            n += 1;
         }
+        let nsteps = n;
         self.sync();
         let ts = std::time::Instant::now();
         fill(&mut cp, &mut l1)?;
@@ -1801,7 +2017,7 @@ impl<F: Real> Model<F> {
                 self.sync();
                 let ts = std::time::Instant::now();
                 fill(&mut cp, &mut l2)?;
-                l2.push(self.snapshot_async(&mut cp)?);
+                l2.push(snap(self, &mut cp)?);
                 bar.secs_runs[2] += ts.elapsed().as_secs_f64();
                 self.step()?;
                 l2.last_mut().ok_or_else(|| anyhow!("no checkpoint"))?.t_end = Some(self.time);
@@ -1821,11 +2037,64 @@ impl<F: Real> Model<F> {
                 let t_end = sn.t_end.unwrap_or_else(|| Time::from_secs(sn.time.secs() + dtg));
                 let sd = seeds(t_end)?;
                 self.step_adj(k, &sn, inp, ab, &mut bar, sd.as_ref().map(|(h, t)| (h.as_slice(), t.as_slice())))?;
-                cp.recycle(sn.va);
+                if async_cp {
+                    cp.recycle(sn.va);
+                }
             }
         }
         bar.wait = cp.wait;
-        Ok((bar, held))
+        Ok((bar, held, nsteps))
+    }
+
+    /// The cotangents at the start `t` of a part of a window into `dir`, for
+    /// the part before it ([`Model::read_cotangent`]): `ab.f64` (the
+    /// spectra), `icefb.f64` (`ICEF`, when the ice step runs), `bar.json`
+    /// (the time, the cotangents of the parameters summed over the parts so
+    /// far) and, when they are kept, those per node summed so far
+    /// (`field_par.f64`, `field_wind.f64`, `field_wdir.f64`).
+    pub fn write_cotangent(&self, dir: &std::path::Path, t: Time, ab: &cudarc::driver::CudaSlice<f64>, st: &std::sync::Arc<cudarc::driver::CudaStream>, bar: &StepBar) -> Result<()> {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        let v = st.clone_dtoh(ab)?;
+        write_raw(dir, "ab.f64", &v)?;
+        if !bar.icef.is_empty() {
+            write_raw(dir, "icefb.f64", &bar.icef)?;
+        }
+        if let Some(f) = bar.fields.as_ref() {
+            write_raw(dir, "field_par.f64", &f.par)?;
+            write_raw(dir, "field_wind.f64", &f.wind)?;
+            write_raw(dir, "field_wdir.f64", &f.wdir)?;
+        }
+        let j = serde_json::json!({"time": time_json(t), "np": self.np, "nk": self.nk, "nth": self.nth, "par": bar.par});
+        std::fs::write(dir.join("bar.json"), serde_json::to_string_pretty(&j)?)?;
+        Ok(())
+    }
+
+    /// The cotangents that [`Model::write_cotangent`] wrote in `dir`, at the
+    /// time `t` (the end of this part): those of the spectra, and a
+    /// `StepBar` with those of `ICEF` and of the parameters.
+    pub fn read_cotangent(&self, dir: &std::path::Path, t: Time) -> Result<(Vec<f64>, StepBar)> {
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("bar.json")).with_context(|| format!("read {}/bar.json", dir.display()))?)?;
+        let tc = json_time(&j["time"])?;
+        if tc != t {
+            bail!("{}: cotangents at {tc}, not at the end of this part {t}", dir.display());
+        }
+        let ab: Vec<f64> = read_raw(dir, "ab.f64")?;
+        if ab.len() != self.nk * self.np * self.nth {
+            bail!("{}: {} values of the spectra against {}", dir.display(), ab.len(), self.nk * self.np * self.nth);
+        }
+        let mut bar = StepBar::new();
+        if let Some(p) = j["par"].as_array() {
+            for (b, x) in bar.par.iter_mut().zip(p) {
+                *b = x.as_f64().unwrap_or(0.0);
+            }
+        }
+        if dir.join("icefb.f64").exists() {
+            bar.icef = read_raw(dir, "icefb.f64")?;
+        }
+        if dir.join("field_par.f64").exists() {
+            bar.fields = Some(NodeFields { par: read_raw(dir, "field_par.f64")?, wind: read_raw(dir, "field_wind.f64")?, wdir: read_raw(dir, "field_wdir.f64")? });
+        }
+        Ok((ab, bar))
     }
 
     /// Milestone M4 (`hww3-prop adj-step`): the dot-product tests of the
@@ -1840,12 +2109,15 @@ impl<F: Real> Model<F> {
     /// structured grid with boundary data that depend on the state
     /// ([`Model::uq_boundary_test_data`]), the boundary data along their
     /// tangents are one more direction.
-    pub fn adj_step_check(&mut self, inp: &Inputs, nsteps: usize, k1: usize, dtauhf: &[f64], tight: Option<bool>) -> Result<serde_json::Value> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn adj_step_check(&mut self, inp: &Inputs, nsteps: usize, k1: usize, dtauhf: &[f64], tight: Option<bool>, lean: Option<bool>, batch: usize) -> Result<serde_json::Value> {
         use crate::sources::{NPAR, P_BBETA, P_BT_N, P_SDBC2, P_SDSC2, P_SNLC1};
         let (np, ne, nk, nth) = (self.np, self.ne, self.nk, self.nth);
         let n = nk * np * nth;
         let mut k = self.step_adj_kernels(dtauhf, 8 << 30)?;
         k.tight = tight;
+        k.lean = lean;
+        k.batch = batch;
         let st = k.prop.st.clone();
         // the check sets its own tangents: the one the model may have been
         // built with (UQ scheme) is dropped, with its memory
@@ -1983,7 +2255,7 @@ impl<F: Real> Model<F> {
             println!("{name:<10} {l:>14.6e} {r:>14.6e} {rel:>10.2e}");
             rows.push(serde_json::json!({"direction": name, "adj": l, "tl": r, "rel": rel}));
         }
-        Ok(serde_json::json!({"start": s0.time.to_string(), "steps": nsteps, "k1": k1, "held": held, "t_tl": t_fwd, "t_adj": t_adj, "secs": bar.secs, "secs_runs": bar.secs_runs, "parts": bar.parts, "wait": bar.wait, "srce": bar.srce, "tight": bar.tight, "free_min": bar.free_min, "tape_cap": bar.tape_cap, "snap_gb": s0.bytes() as f64 / 1e9, "rows": rows}))
+        Ok(serde_json::json!({"start": s0.time.to_string(), "steps": nsteps, "k1": k1, "held": held, "t_tl": t_fwd, "t_adj": t_adj, "secs": bar.secs, "secs_runs": bar.secs_runs, "parts": bar.parts, "wait": bar.wait, "srce": bar.srce, "tight": bar.tight, "lean": bar.lean, "lean_batches": bar.lean_batches, "lean_cap": bar.lean_cap, "geo_again": bar.geo_again, "free_min": bar.free_min, "tape_cap": bar.tape_cap, "snap_gb": s0.bytes() as f64 / 1e9, "rows": rows}))
     }
 }
 
@@ -2216,6 +2488,7 @@ impl<F: Real> Model<F> {
             nsub: vec![],
             t_end: None,
             uq_steps: None,
+            ug_steps: None,
             uq_bb: None,
             wn: read_raw(dir, "wn.f64")?,
             cg: read_raw(dir, "cg.f64")?,

@@ -7,7 +7,7 @@
 //! device) as well as on `cudarc` allocations.
 
 use anyhow::{anyhow, Result};
-use cudarc::driver::{CudaContext, CudaFunction, CudaSlice, CudaStream, LaunchConfig, PushKernelArg};
+use cudarc::driver::{CudaContext, CudaFunction, CudaSlice, CudaStream, DevicePtr, LaunchConfig, PushKernelArg};
 use cudarc::nvrtc::{compile_ptx_with_opts, CompileOptions};
 use std::sync::Arc;
 
@@ -16,6 +16,12 @@ pub const W3PROP: &str = include_str!("cuda/w3prop.cu");
 
 /// Threads per block of the propagation kernels.
 const GB: u32 = 128;
+
+/// The raw device pointer of a `cudarc` buffer.
+fn raw<T>(s: &CudaSlice<T>, st: &CudaStream) -> u64 {
+    let (p, _g) = s.device_ptr(st);
+    p
+}
 
 /// The device arrays of the refraction and of the frequency shift (raw
 /// pointers, layouts of the CubeCL kernels of `hww3_wave::prop`) and their
@@ -338,6 +344,175 @@ impl PropCuda {
         unsafe { b.launch(Self::cfg(n)) }?;
         st.synchronize()?;
         Ok(())
+    }
+
+    /// One geographic sub-step `sub` of frequency `ik` (raw pointers): the
+    /// state `u` to `next`, with the scratch `ut` of the triangles and `utr`
+    /// of the ring triangles.
+    #[allow(clippy::too_many_arguments)]
+    fn geo_sub_fwd(&self, g: &GeoPtrs, ik: u32, sub: u32, u: u64, next: u64, ut: u64, utr: u64) -> Result<()> {
+        let st = &self.st;
+        let (np, ne, nr, nth) = (g.np as usize, g.ne as usize, g.nr as usize, self.nth);
+        let mut b = st.launch_builder(self.func("geo_tri"));
+        b.arg(&u).arg(&ut).arg(&g.coef).arg(&g.ccoef).arg(&g.ecos).arg(&g.esin).arg(&g.iter).arg(&g.ine).arg(&g.ne).arg(&ik).arg(&sub);
+        unsafe { b.launch(Self::cfg(ne * nth / 4)) }?;
+        if nr > 0 {
+            let mut b = st.launch_builder(self.func("ring_tri"));
+            b.arg(&u).arg(&utr).arg(&g.ecos).arg(&g.esin).arg(&g.iter).arg(&g.ine);
+            b.arg(&g.rcoef).arg(&g.rccoef).arg(&g.rtri).arg(&g.rratio).arg(&g.rshift).arg(&g.rw).arg(&g.nr).arg(&ik).arg(&sub);
+            unsafe { b.launch(Self::cfg(3 * nr * nth / 4)) }?;
+        }
+        let mut b = st.launch_builder(self.func("geo_node"));
+        b.arg(&u).arg(&next).arg(&ut);
+        b.arg(&g.coef).arg(&g.ccoef).arg(&g.ecos).arg(&g.esin).arg(&g.dtk).arg(&g.iter).arg(&g.si_inv).arg(&g.mlo).arg(&g.mhi);
+        b.arg(&g.start).arg(&g.slot).arg(&g.bidx).arg(&g.np).arg(&g.ne).arg(&ik).arg(&sub);
+        b.arg(&g.ridx).arg(&utr).arg(&g.rstart).arg(&g.rslot).arg(&g.rcoef).arg(&g.rccoef).arg(&g.nr);
+        b.arg(&g.bb0).arg(&g.bbn).arg(&g.clats).arg(&g.rd10).arg(&g.rd20).arg(&g.dtg);
+        unsafe { b.launch(Self::cfg(np * nth / 4)) }?;
+        Ok(())
+    }
+
+    /// The transpose of [`PropCuda::geo_sub_fwd`] from the state `u` before
+    /// the sub-step: `acb`, the cotangent after it, becomes that before it
+    /// (`ub`, `stb`, `utb`, `utrb` scratch).
+    #[allow(clippy::too_many_arguments)]
+    fn geo_sub_adj(&self, g: &GeoPtrs, ik: u32, sub: u32, u: u64, w: [u64; 7]) -> Result<()> {
+        let st = &self.st;
+        let [ut, utr, acb, ub, stb, utb, utrb] = w;
+        let (np, ne, nr, nth) = (g.np as usize, g.ne as usize, g.nr as usize, self.nth);
+        let mut b = st.launch_builder(self.func("geo_tri"));
+        b.arg(&u).arg(&ut).arg(&g.coef).arg(&g.ccoef).arg(&g.ecos).arg(&g.esin).arg(&g.iter).arg(&g.ine).arg(&g.ne).arg(&ik).arg(&sub);
+        unsafe { b.launch(Self::cfg(ne * nth / 4)) }?;
+        if nr > 0 {
+            let mut b = st.launch_builder(self.func("ring_tri"));
+            b.arg(&u).arg(&utr).arg(&g.ecos).arg(&g.esin).arg(&g.iter).arg(&g.ine);
+            b.arg(&g.rcoef).arg(&g.rccoef).arg(&g.rtri).arg(&g.rratio).arg(&g.rshift).arg(&g.rw).arg(&g.nr).arg(&ik).arg(&sub);
+            unsafe { b.launch(Self::cfg(3 * nr * nth / 4)) }?;
+        }
+        let mut b = st.launch_builder(self.func("geo_adj_node1"));
+        b.arg(&u).arg(&ut).arg(&acb).arg(&ub).arg(&stb);
+        b.arg(&g.coef).arg(&g.ccoef).arg(&g.ecos).arg(&g.esin).arg(&g.dtk).arg(&g.iter).arg(&g.si_inv).arg(&g.mlo).arg(&g.mhi);
+        b.arg(&g.start).arg(&g.slot).arg(&g.bidx).arg(&g.np).arg(&g.ne).arg(&ik).arg(&sub);
+        b.arg(&g.ridx).arg(&utr).arg(&g.rstart).arg(&g.rslot).arg(&g.rcoef).arg(&g.rccoef).arg(&g.nr);
+        unsafe { b.launch(Self::cfg(np * nth / 4)) }?;
+        let mut b = st.launch_builder(self.func("geo_adj_tri"));
+        b.arg(&stb).arg(&utb).arg(&g.coef).arg(&g.ccoef).arg(&g.ecos).arg(&g.esin).arg(&g.ine).arg(&g.ne).arg(&ik);
+        unsafe { b.launch(Self::cfg(ne * nth / 4)) }?;
+        if nr > 0 {
+            let mut b = st.launch_builder(self.func("ring_adj_tri"));
+            b.arg(&stb).arg(&utrb).arg(&g.ecos).arg(&g.esin).arg(&g.ine);
+            b.arg(&g.rcoef).arg(&g.rccoef).arg(&g.rtri).arg(&g.rratio).arg(&g.rshift).arg(&g.rw).arg(&g.nr).arg(&ik);
+            unsafe { b.launch(Self::cfg(3 * nr * nth / 4)) }?;
+        }
+        let mut b = st.launch_builder(self.func("geo_adj_node2"));
+        b.arg(&ub).arg(&utb).arg(&acb).arg(&g.coef).arg(&g.ccoef).arg(&g.ecos).arg(&g.esin).arg(&g.iter).arg(&g.start).arg(&g.slot);
+        b.arg(&g.np).arg(&g.ne).arg(&ik).arg(&sub);
+        unsafe { b.launch(Self::cfg(np * nth / 4)) }?;
+        if nr > 0 {
+            let mut b = st.launch_builder(self.func("ring_adj_node2"));
+            b.arg(&utrb).arg(&acb).arg(&g.ecos).arg(&g.esin).arg(&g.iter).arg(&g.rnodes).arg(&g.rstart).arg(&g.rslot);
+            b.arg(&g.rcoef).arg(&g.rccoef).arg(&g.rtri).arg(&g.rratio).arg(&g.rshift).arg(&g.rw).arg(&g.nr).arg(&g.nrn).arg(&ik).arg(&sub);
+            unsafe { b.launch(Self::cfg(g.nrn as usize * nth)) }?;
+        }
+        Ok(())
+    }
+
+    /// The interval of the kept states of [`PropCuda::geographic_adj_slots`]
+    /// for `nsub` sub-steps and `nslots` slots of states: 1 when all the
+    /// states fit, otherwise the smallest `c` such that the states kept
+    /// (one in `c`) and those recomputed in a segment (at least two, for the
+    /// first pass) fit; `None` when no interval fits.
+    pub fn geo_interval(nsub: usize, nslots: usize) -> Option<usize> {
+        if nsub < nslots {
+            return Some(1);
+        }
+        (2..=nsub).find(|&c| nsub.div_ceil(c) + (c - 1).max(2) <= nslots)
+    }
+
+    /// [`PropCuda::geographic_adj`] with the states of the sub-steps in the
+    /// slots `slots` (raw pointers to arrays of `np nth` values, at least six;
+    /// the last three are the scratch of the reverse pass): all the states
+    /// kept when they fit, which gives the results of
+    /// [`PropCuda::geographic_adj`] to the bit, otherwise one in `c`
+    /// ([`PropCuda::geo_interval`]) and the others recomputed from it,
+    /// segment by segment, for the reverse pass (the same values again).
+    /// `slots[0]` may be the slice of frequency `ik` of `va`: the state
+    /// before the sub-steps is converted in place. Returns the sub-steps
+    /// recomputed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn geographic_adj_slots(&self, ik: usize, nsub: usize, va: u64, vab: u64, cg: u64, g: &GeoPtrs, slots: &[u64]) -> Result<usize> {
+        let st = &self.st;
+        let (np, ne, nth) = (g.np as usize, g.ne as usize, self.nth);
+        let n = np * nth;
+        if slots.len() < 6 {
+            return Err(anyhow!("the geographic adjoint needs six slots of states, {} given", slots.len()));
+        }
+        let (states, work) = slots.split_at(slots.len() - 3);
+        let c = Self::geo_interval(nsub, states.len()).ok_or_else(|| anyhow!("{nsub} sub-steps of frequency {ik} do not fit in {} slots", states.len()))?;
+        let (ik32, np32) = (ik as u32, g.np);
+        let nr = g.nr as usize;
+        let ut = st.alloc_zeros::<f64>(ne * nth)?;
+        let utb = st.alloc_zeros::<f64>(ne * nth)?;
+        let utr = st.alloc_zeros::<f64>((3 * nr).max(1) * nth)?;
+        let utrb = st.alloc_zeros::<f64>((3 * nr).max(1) * nth)?;
+        let (put, putb) = (raw(&ut, st), raw(&utb, st));
+        let (putr, putrb) = (raw(&utr, st), raw(&utrb, st));
+        let (acb, ub, stb) = (work[0], work[1], work[2]);
+        for &p in &[ub, stb] {
+            unsafe { cudarc::driver::result::memset_d8_async(p, 0, n * 8, st.cu_stream())? };
+        }
+        let s0 = states[0];
+        {
+            let mut b = st.launch_builder(self.func("va_to_ac"));
+            b.arg(&va).arg(&s0).arg(&cg).arg(&g.clats).arg(&np32).arg(&ik32);
+            unsafe { b.launch(Self::cfg(n)) }?;
+        }
+        let w7 = [put, putr, acb, ub, stb, putb, putrb];
+        let end_adj = |last: u64| -> Result<()> {
+            let mut b = st.launch_builder(self.func("ac_to_va_adj"));
+            b.arg(&last).arg(&vab).arg(&acb).arg(&cg).arg(&g.clats).arg(&np32).arg(&ik32);
+            unsafe { b.launch(Self::cfg(n)) }?;
+            Ok(())
+        };
+        let mut again = 0;
+        if c == 1 {
+            for sub in 0..nsub {
+                self.geo_sub_fwd(g, ik32, sub as u32, states[sub], states[sub + 1], put, putr)?;
+            }
+            end_adj(states[nsub])?;
+            for sub in (0..nsub).rev() {
+                self.geo_sub_adj(g, ik32, sub as u32, states[sub], w7)?;
+            }
+        } else {
+            // the states kept (sub-steps 0, c, 2c, ...) in the first slots,
+            // the others of the first pass and those of a segment in the rest
+            let m = nsub.div_ceil(c);
+            let (kept, seg) = states.split_at(m);
+            let mut cur = kept[0];
+            for sub in 0..nsub {
+                let s1 = sub + 1;
+                let next = if s1 % c == 0 && s1 < nsub { kept[s1 / c] } else if cur == seg[0] { seg[1] } else { seg[0] };
+                self.geo_sub_fwd(g, ik32, sub as u32, cur, next, put, putr)?;
+                cur = next;
+            }
+            end_adj(cur)?;
+            for q in (0..m).rev() {
+                let (a, b) = (q * c, ((q + 1) * c).min(nsub));
+                let at = |s: usize| if s == a { kept[q] } else { seg[s - a - 1] };
+                for sub in a..b - 1 {
+                    self.geo_sub_fwd(g, ik32, sub as u32, at(sub), at(sub + 1), put, putr)?;
+                    again += 1;
+                }
+                for sub in (a..b).rev() {
+                    self.geo_sub_adj(g, ik32, sub as u32, at(sub), w7)?;
+                }
+            }
+        }
+        let mut b = st.launch_builder(self.func("va_to_ac_adj"));
+        b.arg(&acb).arg(&vab).arg(&cg).arg(&g.clats).arg(&np32).arg(&ik32);
+        unsafe { b.launch(Self::cfg(n)) }?;
+        st.synchronize()?;
+        Ok(again)
     }
 
     /// The adjoint of the outputs `H_s` and `T_m02`

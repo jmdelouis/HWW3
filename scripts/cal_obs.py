@@ -382,14 +382,27 @@ def evaluate(op, rdir, tans, sigma=SIGMA):
     return res, r, jac, cost
 
 
-def seed(op, rdir, outdir, sigma=SIGMA):
+def screen_keep(ev, md):
+    """The rows that the screen of scripts/cal_gn.py --max-deriv MD keeps
+    for the tangents of the eval.npz EV (a derivative of at most MD m or s
+    per unit of ln p along every tangent): boolean arrays of the altimeter
+    blocks, the buoy H_s hours and the buoy T_m02 hours of the cost, in the
+    order of the rows of apply()."""
+    e = np.load(ev)
+    names = [str(n) for n in e["names"]]
+    return tuple(np.all([np.abs(e["d_%s_%s" % (k, n)]) <= md for n in names], axis=0) for k in ("alt", "bhs", "btm"))
+
+
+def seed(op, rdir, outdir, sigma=SIGMA, keep=None):
     """The seeds of the adjoint (milestone M4): the derivatives of J with
     respect to the hourly H_s and T_m02 fields of RUN_DIR, the transposes of
     the operators of apply() applied to 2 psi(z) / sigma, written as
     hsb_TAG.f64 and t02b_TAG.f64 (one value per node) in OUTDIR for each hour
     of the window. dJ along a tangent is then the sum over the hours of the
     products of these fields with its dhs_ and dt02_ fields, as evaluate()
-    gives it."""
+    gives it. With KEEP (screen_keep()), the rows left out of the screened
+    step of cal_gn.py add nothing: dJ is then that of the kept rows, the
+    gradient of the screened step."""
     o = np.load(op)
     tags = list(o["tags"])
     check_spinup(rdir, tags)
@@ -406,6 +419,17 @@ def seed(op, rdir, outdir, sigma=SIGMA):
     g_bhs = 2 * psi((bh - o["bh_obs"]) / sb) / sb
     g_btm = np.zeros(len(bt))
     g_btm[cost] = 2 * psi((bt - o["bt_obs"])[cost] / st) / st
+    if keep is not None:
+        ka, kb, kt = keep
+        if (ka.size, kb.size, kt.size) != (g_alt.size, g_bhs.size, int(np.size(g_btm[cost]))):
+            raise ValueError("the screen has %d, %d, %d rows against %d, %d, %d of %s" % (
+                ka.size, kb.size, kt.size, g_alt.size, g_bhs.size, int(np.size(g_btm[cost])), op))
+        g_alt = g_alt * ka
+        g_bhs = g_bhs * kb
+        g = g_btm[cost]
+        g_btm[cost] = g * kt
+        print("screened seeds: altimeter blocks %d of %d, buoy H_s hours %d of %d, T_m02 hours %d of %d kept" % (
+            int(ka.sum()), ka.size, int(kb.sum()), kb.size, int(kt.sum()), kt.size))
     nn = len(field(rdir, "hs", tags[0]))
     hsb = np.zeros((len(tags) + 1, nn))
     t02b = np.zeros((len(tags) + 1, nn))
