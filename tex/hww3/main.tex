@@ -3486,6 +3486,19 @@ previous build (job 5447131). A run cut in two by \texttt{--restart-out}
 and \texttt{--icef-in}, which saves the IS2 floe diameter that WW3's
 restarts do not hold, gives the same fields to the bit as one run, ready
 for a comparison over four months with the IRI run of WW3.
+\item The coupled GPU chain in single precision from calm on 12 December
+2018, with the forcing of the IRI run, reproduces the IRI run of WW3 over
+January and February 2019 (commit \texttt{efed69b}). Against its hourly
+$H_s$ at 472 times and every sea point, the bias is \SI{0.000}{m}, the RMS
+difference \SI{0.001}{m} and the correlation 1.0000 on the three grids in
+both months, which is the rounding of the reference (stored in steps of
+\SI{0.002}{m}). At most 0.009\,\% of the sea points differ by more than
+\SI{1}{cm}, and the largest differences, 4 to \SI{7}{cm}, sit at single
+points (16.455 against \SI{16.476}{m} in one storm). A two-day check of
+$H_s$, $T_{m02}$ and the mean direction from a common restart on 9 January
+is prepared (commit \texttt{7c8941b}, with the direction output
+\texttt{--out-dir}, off by default); the WW3 reference ran in 67 minutes on
+120 ranks.
 \end{itemize}
 
 
