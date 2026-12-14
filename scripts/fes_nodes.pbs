@@ -1,0 +1,33 @@
+#!/bin/bash
+#PBS -N hww3_fesnod
+#PBS -q sequentiel
+#PBS -l mem=60g
+#PBS -l walltime=04:00:00
+#PBS -j oe
+#PBS -o /home1/scratch/jmdeloui/HWW3/hpx_tide/logs/fes_nodes.log
+#
+# The FES2014 tidal constants at the nodes of the global HEALPix grids
+# (scripts/fes_nodes.py consts: elevation and currents in the node frames,
+# 32 constituents) and the nodal arguments of the calibration period every
+# 15 min (scripts/fes_nodes.py args, pyTMD 3.1 of $R/pylib), in $D, from
+# the node positions and frame angles of each grid (raw/lon_geo.f64,
+# lat_geo.f64, angle.f64 of the grid directory on hpc, copied to $D/<grid>/raw).
+#   qsub scripts/fes_nodes.pbs
+set -e
+R=/home1/scratch/jmdeloui/HWW3
+D=$R/hpx_tide
+GRIDS=${GRIDS:-"glob_hpx1024 glob_hpx"}
+T0=${T0:-2018121200}
+T1=${T1:-2019030100}
+PY="env PYTHONPATH=$R/pylib $R/venv/bin/python"
+cd $D
+for g in $GRIDS; do
+  SECONDS=0
+  $PY $D/scripts/fes_nodes.py consts $D/$g/raw $D/tide_$g
+  echo "consts $g: $SECONDS s"
+  ls -la $D/tide_$g.*
+done
+g1=$(echo $GRIDS | cut -d' ' -f1)
+$PY $D/scripts/fes_nodes.py args $T0 $T1 15 $D/tide_args.npz $D/tide_$g1.json
+md5sum $D/tide_*.c64 $D/tide_*.json $D/tide_args.npz > $D/md5.txt
+cat $D/md5.txt
