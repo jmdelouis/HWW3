@@ -28,6 +28,18 @@
 #               gradient of the window) and the gradient per node so far in
 #               $O/cot_$SEEDS/fields (that of the window after part 0, for
 #               scripts/cal_ctrl.py), the seeds $O/$SEEDS (default seeds).
+#   MODE=windtl PART=a then PART=b: the check of the gradient per node of
+#               the adjoint (checkpoint d of the field controls): the f64
+#               tangent along a relative change of the forcing wind in the
+#               box BOX (LAT0,LAT1,LON0,LON1, default the North Atlantic
+#               30,65,-80,10; run --tangent WIND --wind-mask, the mask of
+#               scripts/cal_ctrl.py mask in $O/mask_wind.f64), in two jobs
+#               cut at SPLIT h (default 18) through the state of the
+#               tangent run ($O/state_WINDR, about 64 GB, deleted after part
+#               b), then the derivative of the cost along it
+#               (cal_obs_iri.py eval on $O/val: $O/eval_windr.json) against
+#               the sum of g_WIND of the adjoint over the box
+#               (cal_ctrl.py on $O/cot_seeds/fields: $O/ctrl_windr.json).
 # The parts go from the last to the first, each after the one before it:
 #   v=$(sbatch --parsable --nice=100 --export=ALL,TAG=it1,W0=20190101,CMP=it1,MODE=value scripts/hpx_adjwin_hpc.slurm)
 #   p=$(sbatch --parsable --nice=100 --dependency=afterok:$v --export=ALL,TAG=it1,W0=20190101,MODE=adj,PART=5 scripts/hpx_adjwin_hpc.slurm)
@@ -45,7 +57,7 @@ CHAIN=${CHAIN:-$S/src_hpx/runs/hpxlong}
 LEAD=${LEAD:-12}
 COST=${COST:-24}
 SEG=${SEG:-6}
-: ${TAG:?set TAG} ${W0:?set W0 (YYYYMMDD)} ${MODE:?set MODE (value, adj or clean)}
+: ${TAG:?set TAG} ${W0:?set W0 (YYYYMMDD)} ${MODE:?set MODE (value, adj, windtl or clean)}
 PY=$S/pyenv/bin/python
 SC=${SCRIPTS:-$S/src_adj/scripts}
 C=$S/cal/hpx
@@ -55,6 +67,8 @@ H=$((LEAD + COST))
 T0=$(date -u -d "$W0 +$LEAD hours" +%Y%m%d%H)
 OP=$C/op_$W0.npz
 SEEDS=${SEEDS:-seeds}
+SPLIT=${SPLIT:-18}
+BOX=${BOX:-30,65,-80,10}
 source /etc/profile.d/modules.sh
 module load cuda/13.0.0
 export CUDA_PATH=$(dirname $(dirname $(which nvcc)))
@@ -111,6 +125,38 @@ case $MODE in
     # the cotangents at the end of this part are no longer needed
     [ $rc -eq 0 ] && [ $Z -lt $H ] && rm -rf "${CO:?}/$TZ"
     exit $rc ;;
+  windtl)
+    : ${PART:?set PART (a or b)}
+    M=$O/mask_wind.f64
+    D=$O/tl_WINDR
+    ST=$O/state_WINDR
+    OUT="--f64 --out64 --out-from ${T0}0000 --tangent WIND --wind-mask $M"
+    SECONDS=0
+    case $PART in
+      a)
+        $PY $SC/cal_ctrl.py mask $G box:$BOX $M || exit 1
+        rm -rf "${ST:?}"
+        $B/hww3-prop run $G $IN $PAR $OUT --hours $SPLIT --out $D --state-out $ST > $O/tl_WINDR_a.log 2>&1
+        rc=$?
+        grep -E "per model day|^state|wind-mask|weighted|ICEF|rror|panick" $O/tl_WINDR_a.log | grep -v "ice update" | tail -8
+        echo "part a: $SECONDS s, exit $rc"
+        [ $rc = 0 ] && [ -f $ST/state.json ] || exit 1 ;;
+      b)
+        [ -f $ST/state.json ] || { echo "no state $ST (PART=a first)"; exit 1; }
+        $B/hww3-prop run $G --state-in $ST $F $PAR $OUT --hours $((H - SPLIT)) --out $D > $O/tl_WINDR_b.log 2>&1
+        rc=$?
+        grep -E "per model day|^state|weighted|rror|panick" $O/tl_WINDR_b.log | grep -v "ice update" | tail -8
+        echo "part b: $SECONDS s, exit $rc"
+        [ $rc = 0 ] || exit 1
+        rm -rf "${ST:?}"
+        $PY $SC/cal_obs_iri.py eval $OP $G $O/val WINDR:$D --json $O/eval_windr.json | tail -3
+        if [ -d $O/cot_seeds/fields ]; then
+          $PY $SC/cal_ctrl.py $O/cot_seeds/fields $G mask:$M WIND --json $O/ctrl_windr.json
+        else
+          echo "no gradient fields $O/cot_seeds/fields yet (MODE=adj down to PART=0)"
+        fi ;;
+      *) echo "PART: a or b"; exit 1 ;;
+    esac ;;
   clean)
-    rm -rf "${O:?}/states" "${O:?}"/cot_* ;;
+    rm -rf "${O:?}/states" "${O:?}"/cot_* "${O:?}/state_WINDR" ;;
 esac
