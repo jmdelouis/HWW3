@@ -399,7 +399,36 @@ gives the same H_s and T_m02 to the bit as one run (06h to 08h, job
 5447393). Without `--icef-in`, the floe diameters of IS2 start again
 from 1000 m and H_s differs by up to 0.14 m on the polar grids.
 
-### The long comparison with WW3 (prepared, not run)
+### The long comparison with WW3: January and February 2019
+
+The GPU chain of `scripts/iri_long_gpu_hpc.slurm` ran from calm on 12
+December 2018 to 1 March 2019 (single precision, H_s every 3 h from
+1 January), with the forcing of the IRI run made by
+`scripts/iri_long_prep.pbs`. Its H_s was compared with the hourly H_s of
+the IRI run of WW3 (`FIELD_NC`, extracted by the `hs` stage) by
+`scripts/iri_long_compare.py`, at 472 times from 1 January 00h to 28
+February 21h.
+
+| grid | bias (m) | RMS difference (m) | correlation | mean H_s of WW3 (m) |
+|---|---|---|---|---|
+| IRIGLOB-7M | +0.000 | 0.001 | 1.0000 | 2.00 to 2.03 |
+| ARC-15KM | +0.000 | 0.001 | 1.0000 | 2.76 to 2.80 |
+| ANTARC-15KM | +0.000 | 0.001 | 1.0000 | 3.10 to 3.14 |
+
+The values are the same in January and February. The H_s of `FIELD_NC`
+is stored in steps of 0.002 m (16-bit integers), so the 99th percentile
+of the difference, 0.001 m, is the rounding of the reference. On 10
+January 12h (ARC-15KM) and 20 February 12h (IRIGLOB-7M):
+
+- 0.009 % and 0.001 % of the sea points differ by more than 1 cm;
+- none differs by more than 10 cm;
+- the largest differences are 7 and 4 cm.
+
+The coupled GPU run, from the same calm start with the same forcing,
+reproduces the WW3 run to the precision of its outputs after 20 to 80
+days.
+
+### The long comparison with WW3: preparation
 
 The IRI run of WW3 (`IRI_15KM_L4SAT_11/111901` on Datarmor, by Mickael
 Accensi) ran `ww3_multi` from calm on 12 December 2018 00h to 1 May
