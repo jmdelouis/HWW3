@@ -52,7 +52,8 @@ OUT_DIR/NAME/hsb_, t02b_YYYYMMDDHH.f64. With --screen EVAL.npz:D, the seeds
 of the rows that the screen of scripts/cal_gn.py --max-deriv D keeps for the
 tangents of EVAL.npz (the eval of the same window and point): the adjoint
 then gives the gradient of the screened Gauss-Newton step, the rows frozen
-by the tangents of the point.
+by the tangents of the point. With --alt-only, the buoy rows add nothing
+either: the seeds of the altimeter part of J alone.
 
 The spin-up rule of cal_obs.py holds, the cold start of the chain being 12
 December 2018 00h (CAL_COLD_START, the calm start of the IRI run of WW3).
@@ -61,7 +62,7 @@ usage:
     python scripts/cal_obs_iri.py build OP.npz CONF RUN_DIR START END --l3 DIR [--buoys DIR] [--min-hours N]
         [--exclude LIST.csv] [--huber DELTA] [--l3-var VAR]
     python scripts/cal_obs_iri.py eval OP.npz CONF RUN_DIR [NAME:DIR ...] [--json OUT] [--npz OUT] [--sigma SA+SB+ST]
-    python scripts/cal_obs_iri.py seed OP.npz CONF RUN_DIR OUT_DIR [--sigma SA+SB+ST] [--screen EVAL.npz:D]
+    python scripts/cal_obs_iri.py seed OP.npz CONF RUN_DIR OUT_DIR [--sigma SA+SB+ST] [--screen EVAL.npz:D] [--alt-only]
 CONF is the configuration of multi (the names and directories of the grids,
 the regular grid first), or the directory of one unstructured grid; START and END are YYYYMMDDHH, the first and last
 hours of the cost window. The L3 files are found under the --l3 directory
@@ -419,17 +420,18 @@ def build(op, conf, rdir, start, end, l3, bdir, min_hours=24, exclude=None, hube
              **extra)
 
 
-def seed(op, conf, rdir, outdir, sigma, keep=None):
+def seed(op, conf, rdir, outdir, sigma, keep=None, alt_only=False):
     """The seeds of adj-grad-multi: cal_obs.seed on the list of nodes, then
     cut into the sea points of each grid (OUT_DIR/NAME/hsb_, t02b_TAG.f64);
-    with KEEP, those of the rows the screen keeps (cal_obs.screen_keep)."""
+    with KEEP, those of the rows the screen keeps (cal_obs.screen_keep);
+    with ALT_ONLY, those of the altimeter rows alone."""
     grids = load_grids(conf)
     o = np.load(op)
     for g, name, off, n in zip(grids, o["grids"], o["offsets"], o["sizes"]):
         if (g.name, g.offset, g.n) != (str(name), int(off), int(n)):
             raise ValueError("%s: the grids of %s differ from those of %s" % (g.name, conf, op))
     tmp = os.path.join(outdir, "_all")
-    co.seed(op, rdir, tmp, sigma, keep)
+    co.seed(op, rdir, tmp, sigma, keep, alt_only)
     for g in grids:
         os.makedirs(os.path.join(outdir, g.sub), exist_ok=True)
     for f in sorted(glob.glob(os.path.join(tmp, "*.f64"))):
@@ -442,6 +444,8 @@ def seed(op, conf, rdir, outdir, sigma, keep=None):
 
 def main():
     a = sys.argv[1:]
+    alt_only = "--alt-only" in a
+    a = [x for x in a if x != "--alt-only"]
     opts = {}
     for key in ("--json", "--npz", "--sigma", "--l3", "--buoys", "--min-hours", "--exclude", "--huber", "--l3-var", "--screen"):
         if key in a:
@@ -463,7 +467,7 @@ def main():
         if "--screen" in opts:
             ev, md = opts["--screen"].rsplit(":", 1)
             keep = co.screen_keep(ev, float(md))
-        seed(a[1], a[2], a[3], a[4], sigma, keep)
+        seed(a[1], a[2], a[3], a[4], sigma, keep, alt_only)
         return
     tans = [tuple(x.split(":", 1)) for x in a[4:]]
     res, r, jac, cost = co.evaluate(a[1], a[3], tans, sigma)

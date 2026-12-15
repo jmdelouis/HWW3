@@ -393,7 +393,7 @@ def screen_keep(ev, md):
     return tuple(np.all([np.abs(e["d_%s_%s" % (k, n)]) <= md for n in names], axis=0) for k in ("alt", "bhs", "btm"))
 
 
-def seed(op, rdir, outdir, sigma=SIGMA, keep=None):
+def seed(op, rdir, outdir, sigma=SIGMA, keep=None, alt_only=False):
     """The seeds of the adjoint (milestone M4): the derivatives of J with
     respect to the hourly H_s and T_m02 fields of RUN_DIR, the transposes of
     the operators of apply() applied to 2 psi(z) / sigma, written as
@@ -402,7 +402,8 @@ def seed(op, rdir, outdir, sigma=SIGMA, keep=None):
     products of these fields with its dhs_ and dt02_ fields, as evaluate()
     gives it. With KEEP (screen_keep()), the rows left out of the screened
     step of cal_gn.py add nothing: dJ is then that of the kept rows, the
-    gradient of the screened step."""
+    gradient of the screened step. With ALT_ONLY, neither do the buoy rows:
+    the gradient of the altimeter part of J."""
     o = np.load(op)
     tags = list(o["tags"])
     check_spinup(rdir, tags)
@@ -430,6 +431,10 @@ def seed(op, rdir, outdir, sigma=SIGMA, keep=None):
         g_btm[cost] = g * kt
         print("screened seeds: altimeter blocks %d of %d, buoy H_s hours %d of %d, T_m02 hours %d of %d kept" % (
             int(ka.sum()), ka.size, int(kb.sum()), kb.size, int(kt.sum()), kt.size))
+    if alt_only:
+        g_bhs = g_bhs * 0.0
+        g_btm = g_btm * 0.0
+        print("altimeters only: the %d buoy H_s hours and %d T_m02 hours add nothing" % (g_bhs.size, int(np.size(g_btm[cost]))))
     nn = len(field(rdir, "hs", tags[0]))
     hsb = np.zeros((len(tags) + 1, nn))
     t02b = np.zeros((len(tags) + 1, nn))

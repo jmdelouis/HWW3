@@ -41,6 +41,9 @@
 #               (cal_obs_iri.py eval on $O/val: $O/eval_windr.json) against
 #               the sum of g_WIND of the adjoint over the box
 #               (cal_ctrl.py on $O/cot_seeds/fields: $O/ctrl_windr.json).
+# ROWS=alt makes the seeds of the altimeter part of J alone (cal_obs_iri.py
+# seed --alt-only: $O/seeds_alt and $O/seeds_alt_mdD), and OPN names the
+# operator in $C (default op_$W0.npz, as hpx_window_hpc.slurm builds it).
 # BETADU (KNOTS:COEFS of hww3-prop --betadu, + or commas between the
 # values, as sbatch --export splits at commas; with BIN a build that has
 # it) makes BETAMAX depend on the trend of the forcing wind speed in the
@@ -73,7 +76,7 @@ O=$C/adj/$TAG/$W0
 RST=$CHAIN/rst_$W0
 H=$((LEAD + COST))
 T0=$(date -u -d "$W0 +$LEAD hours" +%Y%m%d%H)
-OP=$C/op_$W0.npz
+OP=$C/${OPN:-op_$W0.npz}
 SEEDS=${SEEDS:-seeds}
 SPLIT=${SPLIT:-18}
 BOX=${BOX:-30,65,-80,10}
@@ -110,10 +113,12 @@ case $MODE in
   seeds)
     [ -d $O/val ] || { echo "no outputs $O/val (MODE=value first)"; exit 1; }
     set -o pipefail
-    $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds | tail -3 || exit 1
+    SX=""; SF=""
+    if [ "$ROWS" = alt ]; then SX=_alt; SF=--alt-only; fi
+    $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds$SX $SF | tail -3 || exit 1
     if [ -n "$CMP" ] && [ -f $C/$CMP/$W0/eval.npz ]; then
       for d in $(echo ${SCREEN:-10} | tr "+," "  "); do
-        $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds_md$d --screen $C/$CMP/$W0/eval.npz:$d | tail -3 || exit 1
+        $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds${SX}_md$d --screen $C/$CMP/$W0/eval.npz:$d $SF | tail -3 || exit 1
       done
     fi
     du -sh $O/states $O/seeds* ;;
