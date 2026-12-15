@@ -3258,6 +3258,20 @@ of 12 steps that pass the cotangents from job to job, and writes the
 gradient per node of the parameters, the wind, the initial spectra and
 the floe diameters, so that any set of controls (constants, regions,
 coarse pixels, fields) is a projection of these fields.
+\item \textbf{Adjoint on the HEALPix grid, a whole window} (commits
+cd860a3, 4bf3ea5). The gradient of the cost over the calibration window
+of 1 January 2019 was computed by the adjoint on \texttt{glob\_hpx1024}:
+36\,h, 72 steps, in 6 parts of 12 steps. It equals the gradient of the
+four tangents for every parameter: \texttt{BETAMAX} 31\,124.60,
+\texttt{SDSC2} $-7\,490.909$, \texttt{NLPROP} 2\,822.374, \texttt{BJGAM}
+$-49.5757$, to $2\times10^{-13}$--$1.5\times10^{-10}$ relative. The global
+sums of the fields per node give these numbers back. By latitude, the
+positive gradient of \texttt{BETAMAX} comes from the Southern Ocean
+(30\,380 between 60°S and 30°S), while the north pulls the other way. The
+same run gives the gradient with respect to the wind, the wind direction,
+the initial spectra and the floe diameters. It takes 3.97\,h on one A100
+(6 parts of 39--41\,min), about 8 times the value run (29\,min), whatever
+the number of controls.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
