@@ -31,7 +31,12 @@ BETAMAX(U): the coefficients BETAU0, BETAU1, .. of ln BETAMAX on the knots
 of the wind speed (hww3-prop --betau) are already logarithms, x = c_k, and
 their tangents are for a change of 1 of c_k; with --smooth S the prior adds
 the second differences of consecutive coefficients,
-sum_k ((c_{k-1} - 2 c_k + c_{k+1}) / S)^2, to keep the curve smooth.
+sum_k ((c_{k-1} - 2 c_k + c_{k+1}) / S)^2, to keep the curve smooth. The same
+holds for the coefficients BETADU0, BETADU1, .. of BETAMAX(dU/dt) (hww3-prop
+--betadu), a curve of its own; a coefficient left out between controlled
+ones (the one held at 0 at dU/dt = 0, which BETAMAX would otherwise
+duplicate, the hat functions adding up to 1) enters the differences as 0.
+A parameter missing from X.json starts at x = 0.
 
 usage:
     python scripts/cal_gn.py EVAL.npz X.json OUT.json [--lambda L] [--sigma-p S] [--max-step M] [--names A+B+C] [--smooth S]
@@ -50,17 +55,23 @@ import numpy as np
 
 def prior(names, sp, smooth=0.0):
     """Inverse prior covariance: I / SP^2, plus the second differences of the
-    consecutive BETAMAX(U) coefficients over SMOOTH^2."""
+    coefficients of each curve (BETAU<k>, BETADU<k>) over SMOOTH^2, a
+    coefficient missing between two controlled ones counting as 0."""
     P = np.eye(len(names)) / sp ** 2
-    bu = sorted((int(n[5:]), i) for i, n in enumerate(names) if n.startswith("BETAU") and n[5:].isdigit())
-    if smooth > 0 and len(bu) >= 3:
-        ks = [k for k, _ in bu]
-        if ks != list(range(ks[0], ks[0] + len(ks))):
-            sys.exit("the smoothness prior needs consecutive BETAU coefficients, got %s" % ks)
-        idx = [i for _, i in bu]
-        D = np.zeros((len(idx) - 2, len(names)))
-        for r in range(len(idx) - 2):
-            D[r, idx[r]], D[r, idx[r + 1]], D[r, idx[r + 2]] = 1.0, -2.0, 1.0
+    if smooth <= 0:
+        return P
+    for pre in ("BETAU", "BETADU"):
+        col = {int(n[len(pre):]): i for i, n in enumerate(names) if n.startswith(pre) and n[len(pre):].isdigit()}
+        if not col:
+            continue
+        ks = range(min(col), max(col) + 1)
+        if len(ks) < 3:
+            continue
+        D = np.zeros((len(ks) - 2, len(names)))
+        for r, k in enumerate(list(ks)[:-2]):
+            for j, w in ((k, 1.0), (k + 1, -2.0), (k + 2, 1.0)):
+                if j in col:
+                    D[r, col[j]] = w
         P = P + D.T @ D / smooth ** 2
     return P
 
@@ -84,7 +95,8 @@ def main():
         names = sub
     try:
         xs = json.load(open(a[1]))
-        x = np.array([xs["x"][xs["names"].index(n)] for n in names])
+        x0 = dict(zip(xs["names"], xs["x"]))
+        x = np.array([x0.get(n, 0.0) for n in names])
     except FileNotFoundError:
         x = np.zeros(len(names))
     sa, sb, st = e["sigma"]

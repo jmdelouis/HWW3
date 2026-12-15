@@ -44,7 +44,7 @@
 # ROWS=alt makes the seeds of the altimeter part of J alone (cal_obs_iri.py
 # seed --alt-only: $O/seeds_alt and $O/seeds_alt_mdD), and OPN names the
 # operator in $C (default op_$W0.npz, as hpx_window_hpc.slurm builds it).
-# BETADU (KNOTS:COEFS of hww3-prop --betadu, + or commas between the
+# BETADU (KNOTS:COEFS of hww3-prop --betadu, /, + or commas between the
 # values, as sbatch --export splits at commas; with BIN a build that has
 # it) makes BETAMAX depend on the trend of the forcing wind speed in the
 # runs of the window; adj then prints dJ/dd_k (BETADU<k>). COT names the
@@ -80,7 +80,7 @@ OP=$C/${OPN:-op_$W0.npz}
 SEEDS=${SEEDS:-seeds}
 SPLIT=${SPLIT:-18}
 BOX=${BOX:-30,65,-80,10}
-BETADU=${BETADU//+/,}
+BETADU=$(echo "$BETADU" | tr "/+" ",,")
 source /etc/profile.d/modules.sh
 module load cuda/13.0.0
 export CUDA_PATH=$(dirname $(dirname $(which nvcc)))

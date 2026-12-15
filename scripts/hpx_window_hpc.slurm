@@ -36,6 +36,9 @@
 # when it is complete, else those of the first complete tangent run (an f64
 # tangent run writes the values too, hs_ and t02_), so that the first
 # iteration needs no value run.
+# BETADU: BETAMAX(dU/dt), hww3-prop --betadu KNOTS:COEFS with / between the
+# values (sharing BETAU_GRID; TANGENT=BETADU<k> for its coefficients), with
+# BIN a build that has it (target_bdu).
 # EXTRA: options of run for every run of the window, the same in all.
 # EXCLUDE (CSV of buoys left out, default configs/buoy_exclude_iri.csv) and
 # HUBER (threshold of the Huber loss in observation errors, default 1.5):
@@ -82,6 +85,7 @@ mkdir -p $O $C/logs
 cd $S
 PAR="${BETAMAX:+--betamax $BETAMAX} --scale-par SDSC2:${FSDSC2:-1}+NLPROP:${FNLPROP:-1}+BJGAM:${FBJGAM:-1}"
 [ -n "$BETAU" ] && PAR="$PAR --betau $(echo $BETAU | tr / ,) ${BETAU_GRID:+--betau-grid $BETAU_GRID}"
+[ -n "$BETADU" ] && PAR="$PAR --betadu $(echo $BETADU | tr / ,)${BETAU_GRID:+ --betau-grid $BETAU_GRID}"
 X="${EXTRA:-}"
 # WCOR of the IRI namelists (W3UWND: UA + (UA - WCOR1) WCOR2 where UA >=
 # WCOR1), as the UQ grids of multi read it; run applies it on an

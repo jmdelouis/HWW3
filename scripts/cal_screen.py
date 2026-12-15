@@ -2,7 +2,7 @@
 scripts/cal_iri.py merge), tangent by tangent, then the screened Gauss-Newton
 steps of scripts/cal_gn.py for several thresholds.
 
-    python scripts/cal_screen.py EVAL.npz OUTDIR [X.json] [--max-deriv 3,5,10,20]
+    python scripts/cal_screen.py EVAL.npz OUTDIR [X.json] [--max-deriv 3,5,10,20] [--gn "OPTIONS"]
 
 For each tangent and each kind of row (altimeter blocks alt, buoy H_s hours
 bhs, buoy T_m02 hours btm): the rows whose derivative exceeds 10 (in m or s
@@ -10,8 +10,9 @@ per unit ln p), their share of the sum of the squared derivatives in
 observation errors, the rows in (5, 10] and the largest derivative; then the
 rows above 10 along any tangent. Then scripts/cal_gn.py EVAL.npz X.json
 OUTDIR/gn_mdD.json --max-deriv D for each D (X.json missing: the step from
-x = 0, the parameters of the runs of EVAL). Used for the global HEALPix grid
-by scripts/hpx_gn_step.sh.
+x = 0, the parameters of the runs of EVAL), with the options of --gn (for
+instance "--names A+B --smooth 0.3"). Used for the global HEALPix grid by
+scripts/hpx_gn_step.sh.
 """
 import os
 import subprocess
@@ -26,6 +27,11 @@ def main():
     if "--max-deriv" in a:
         i = a.index("--max-deriv")
         ds = [int(x) for x in a[i + 1].split(",")]
+        del a[i:i + 2]
+    gnopt = []
+    if "--gn" in a:
+        i = a.index("--gn")
+        gnopt = a[i + 1].split()
         del a[i:i + 2]
     if len(a) < 2:
         sys.exit(__doc__)
@@ -51,7 +57,7 @@ def main():
     gn = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cal_gn.py")
     for md in ds:
         print("== --max-deriv %d" % md, flush=True)
-        subprocess.run([sys.executable, gn, ev, x, os.path.join(out, "gn_md%d.json" % md), "--max-deriv", str(md)], check=True)
+        subprocess.run([sys.executable, gn, ev, x, os.path.join(out, "gn_md%d.json" % md), "--max-deriv", str(md)] + gnopt, check=True)
 
 
 if __name__ == "__main__":
