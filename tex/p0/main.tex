@@ -1,0 +1,290 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{xurl}
+\usepackage{float}
+\usepackage{microtype}
+
+\newcommand{\Hs}{H_s}
+
+\title{HWW3 and the IRI run of WAVEWATCH III:\\the starting point before calibration\\(January and February 2019)}
+\author{Jean-Marc Delouis, CNRS / Grid4Earth}
+\date{Internal note, \today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+The IRI run of WAVEWATCH III (WW3) by Mickael Accensi covers the globe with
+three coupled grids and ran on 252 cores. HWW3, the GPU wave model of this
+project, repeats it with the same forcing and source parameters, on the
+same three grids and on a global HEALPix grid. All three runs start from
+calm on 12 December 2018 and are compared every 3 h over January and
+February 2019, with each other and with six altimeters. On the IRI grids, HWW3 reproduces
+WW3 to the precision of its outputs: the RMS difference of $\Hs$ is
+\SI{0.0006}{m}. On the HEALPix grid it differs from WW3 by
+\SI{0.114}{m} RMS, mostly along the coasts and among islands, with a mean
+excess of \SI{0.039}{m}. Against the altimeters, WW3 and HWW3 on the IRI
+grids have the same RMSE, \SI{0.369}{m}, and HWW3 on the HEALPix grid has
+\SI{0.377}{m}. One A100 runs a model day in \SI{356}{s} on the IRI grids
+and \SI{340}{s} on the HEALPix grid, against \SI{985}{s} for WW3 on 252
+cores. These are the scores before any calibration of the parameters.
+The buoys are left out of this note.
+\end{abstract}
+
+\section{The three runs}
+
+All three runs use the configuration of the IRI run of WW3:
+\begin{itemize}
+\item the ERA5 wind with the correction \texttt{WCOR} of its namelists;
+\item the CMEMS currents and the ERA5 ice;
+\item the ST4 source terms with the parameters of its namelists
+  (\texttt{BETAMAX} = 1.57, Romero's whitecapping \texttt{SDSBCHOICE} = 3);
+\item the spectral grid of 36 frequencies from \SI{0.0339}{Hz} and 36
+  directions;
+\item the ice terms \texttt{IC2} and \texttt{IS2} and the reflection
+  \texttt{REF1}.
+\end{itemize}
+Each run starts from calm on 12 December 2018 00h, so that 20 days of
+spin-up precede the comparison.
+
+\begin{description}
+\item[WW3.] The IRI run of \texttt{ww3\_multi} on the grids IRIGLOB-7M,
+  ARC-15KM and ANTARC-15KM (2\,077\,465 sea points), which exchange their
+  spectra. Its propagation is the third-order UQ scheme. It ran in double
+  precision on 252 MPI processes of Datarmor and wrote $\Hs$ every hour in
+  its \texttt{FIELD\_NC} files, rounded to \SI{0.002}{m}.
+\item[HWW3, IRI grids.] The same three coupled grids on one A100 GPU of
+  the hpc cluster, in single precision (\texttt{hww3-prop multi}). The
+  forcing is made by \texttt{ww3\_prnc} with the namelists of the run, and
+  the propagation is the same UQ scheme. $\Hs$ is written every 3 h.
+\item[HWW3, HEALPix grid.] The global grid \texttt{glob\_hpx1024}: 3\,000\,671
+  nodes at HEALPix $N_\mathrm{side}$ 512 (about \SI{12}{km}) and 1024
+  (about \SI{6}{km}) near the coasts. It runs on one A100 in single precision (\texttt{hww3-prop run}).
+  \begin{itemize}
+  \item The forcing is that of the IRI run, interpolated bilinearly to the
+    nodes from the grid that owns their place.
+  \item Propagation uses the explicit first-order N scheme on the
+    triangles of the mesh, with sub-steps set by the CFL condition.
+  \item There is one grid, so no exchange between grids. There are no
+    sub-grid obstructions (\texttt{OBST}).
+  \end{itemize}
+  $\Hs$ is written every 3 h.
+\end{description}
+
+\section{Cost}
+
+Table~\ref{tab:cost} gives the wall time per model day over January and
+February 2019 (15 parts of four days for each GPU chain).
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+Run & points & hardware & s per model day & 59 days \\
+\midrule
+WW3, IRI grids & 2\,077\,465 & 252 cores (Datarmor) & 985 & 16.1 h, 4\,070 core-h \\
+HWW3, IRI grids & 2\,077\,465 & 1 A100 & 356 (348--364) & 5.8 h \\
+HWW3, HEALPix & 3\,000\,671 & 1 A100 & 340 (332--351) & 5.6 h \\
+\bottomrule
+\end{tabular}
+\caption{Wall time per model day. WW3: 137\,953~s for the 140 days of the
+run (its \texttt{log.mww3}), so 69 core-hours per model day. HWW3: mean and
+range of the 15 parts from 1 January to 1 March.}
+\label{tab:cost}
+\end{table}
+
+On the same grids, one A100 is 2.8 times faster than WW3 on 252 cores, so
+it does the work of about 700 cores. The HEALPix grid has 44\,\% more
+points but runs as fast as the IRI grids. Per point and model day it costs
+\SI{113}{\micro s} against \SI{171}{\micro s} on the IRI grids. Two
+likely reasons are that there is no exchange between grids and that the N
+scheme needs fewer operations per point than the UQ scheme; this was not
+profiled.
+Both GPU runs spend most of their time in the source terms. With the
+source parameters of the IRI configuration, their integration takes many
+sub-steps, more than with the default ST4 parameters.
+
+\section{HWW3 against WW3}
+
+Every 3 h from 1 January 00h to 28 February 21h (472 times):
+\begin{itemize}
+\item \textbf{HWW3, IRI grids, against WW3:} at the sea points that each
+  grid owns, IRIGLOB-7M leaving its polar receivers to the polar grids
+  (1\,987\,045 points);
+\item \textbf{HWW3, HEALPix, against WW3:} each HEALPix node takes the
+  value of WW3 at the nearest owned point. 2\,989\,209 of the 3\,000\,671
+  nodes have one within 0.75 of its spacing.
+\end{itemize}
+Only the points where both runs have a value are counted, which leaves out
+land, dry and ice-covered points.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{llrrrr}
+\toprule
+Pair & period or band & bias (m) & RMS (m) & SI & correlation \\
+\midrule
+HWW3 IRI -- WW3 & January & +0.0000 & 0.0006 & 0.0003 & 1.00000 \\
+ & February & +0.0000 & 0.0006 & 0.0002 & 1.00000 \\
+\midrule
+HWW3 HEALPix -- WW3 & January & +0.038 & 0.112 & 0.046 & 0.9966 \\
+ & February & +0.040 & 0.116 & 0.047 & 0.9965 \\
+ & 90°S--50°S & +0.025 & 0.118 & 0.035 & 0.9966 \\
+ & 50°S--20°S & +0.023 & 0.081 & 0.030 & 0.9973 \\
+ & 20°S--20°N & +0.055 & 0.120 & 0.064 & 0.9895 \\
+ & 20°N--50°N & +0.024 & 0.094 & 0.037 & 0.9984 \\
+ & 50°N--90°N & +0.058 & 0.200 & 0.065 & 0.9946 \\
+ & both months & +0.039 & 0.114 & 0.047 & 0.9966 \\
+\bottomrule
+\end{tabular}
+\caption{$\Hs$ of HWW3 against the IRI run of WW3, every 3 h over January
+and February 2019. SI: RMS of the difference less its bias, over the mean
+of WW3. HWW3 on the HEALPix grid against HWW3 on the IRI grids gives the
+same numbers to the third decimal.}
+\label{tab:model}
+\end{table}
+
+\textbf{IRI grids.} On the IRI grids HWW3 is WW3. The RMS difference,
+\SI{0.6}{mm}, is below the rounding step of the \texttt{FIELD\_NC} files
+(\SI{2}{mm}). It does not grow over the two months, nor with latitude.
+
+\textbf{HEALPix grid.} On the HEALPix grid the difference is the
+difference of the grid and of its numerical scheme. In the open ocean it
+stays at a few centimetres RMS (Figure~\ref{fig:map}). It reaches decimetres
+along the coasts, among the islands of the Pacific and of Indonesia, and
+at the edge of the Antarctic ice:
+\begin{itemize}
+\item the IRI run blocks the waves among small islands by its sub-grid
+  obstructions, which the HEALPix grid replaces by its land nodes;
+\item the coastlines of the two grids are not the same;
+\item the edge of the ice falls on different points.
+\end{itemize}
+The HEALPix run also has slightly more wave energy, with a mean excess of
+\SI{0.039}{m}, largest in the tropics (\SI{0.055}{m}) and in the north
+(\SI{0.058}{m}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig/p0_hpx_ww3_rms.png}
+\caption{RMS difference of $\Hs$ between HWW3 on the HEALPix grid and the
+IRI run of WW3 at each HEALPix node, over the 472 times of January and
+February 2019. The colour scale stops at the 99th percentile.}
+\label{fig:map}
+\end{figure}
+
+\section{Against the altimeters}
+
+The altimeter data are the L3 files of the ESA Sea State CCI distributed
+by CMEMS (\url{WAVE_GLO_PHY_SWH_L3_MY_014_005}, denoised $\Hs$).
+They come from six missions: CryoSat-2, Jason-2, Jason-3, SARAL,
+Sentinel-3A and Sentinel-3B. Only the 16 days of the calibration windows
+are on hpc at present (1--2, 9--10, 17--18 and 25--26 January; 2--3,
+10--11, 18--19 and 26--27 February).
+
+Each sample takes, in each run:
+\begin{itemize}
+\item the value at the nearest owned point of the IRI grids, or at the
+  nearest HEALPix node, within 0.75 of its spacing;
+\item interpolated linearly in time between the two 3-hourly outputs
+  around it.
+\end{itemize}
+The samples where the three runs all have a value are kept: 4\,049\,475.
+As in the cost of the calibration, they are averaged in blocks of 7
+consecutive samples of a mission, about \SI{40}{km} of track, which gives
+570\,999 blocks. The three runs are scored on the same blocks.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{2}{c}{WW3} & \multicolumn{2}{c}{HWW3, IRI grids} & \multicolumn{2}{c}{HWW3, HEALPix} \\
+ & bias & RMSE & bias & RMSE & bias & RMSE \\
+\midrule
+all blocks & +0.168 & 0.369 & +0.168 & 0.369 & +0.193 & 0.377 \\
+January & +0.166 & 0.368 & +0.166 & 0.368 & +0.191 & 0.374 \\
+February & +0.170 & 0.370 & +0.170 & 0.370 & +0.197 & 0.381 \\
+\midrule
+90°S--50°S & +0.435 & 0.564 & +0.435 & 0.564 & +0.447 & 0.573 \\
+50°S--20°S & +0.173 & 0.320 & +0.173 & 0.320 & +0.191 & 0.328 \\
+20°S--20°N & +0.024 & 0.188 & +0.024 & 0.188 & +0.067 & 0.199 \\
+20°N--50°N & +0.091 & 0.351 & +0.091 & 0.351 & +0.109 & 0.355 \\
+50°N--90°N & +0.114 & 0.404 & +0.114 & 0.404 & +0.157 & 0.424 \\
+\midrule
+CryoSat-2 & +0.150 & 0.342 & +0.150 & 0.342 & +0.174 & 0.349 \\
+Jason-2 & +0.177 & 0.381 & +0.177 & 0.381 & +0.203 & 0.389 \\
+Jason-3 & +0.195 & 0.389 & +0.195 & 0.389 & +0.220 & 0.399 \\
+SARAL & +0.139 & 0.364 & +0.139 & 0.364 & +0.165 & 0.372 \\
+Sentinel-3A & +0.176 & 0.368 & +0.176 & 0.368 & +0.202 & 0.377 \\
+Sentinel-3B & +0.165 & 0.366 & +0.165 & 0.366 & +0.191 & 0.374 \\
+\bottomrule
+\end{tabular}
+\caption{$\Hs$ of the three runs minus the altimeters, in metres, on the
+same 570\,999 blocks of 7 samples (16 days). Per sample (4\,049\,475) the
+RMSE is 0.375, 0.375 and 0.384~m.}
+\label{tab:alt}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig/p0_alt_daily.png}
+\caption{Daily RMSE of $\Hs$ against the altimeters (blocks of 7 samples)
+on the 16 days with altimeter data. The marks of WW3 and of HWW3 on the
+IRI grids coincide.}
+\label{fig:daily}
+\end{figure}
+
+\textbf{The three runs share one error.} All three runs overestimate $\Hs$
+by about \SI{0.17}{m}. The bias is largest in the Southern Ocean, at
+\SI{0.43}{m} south of 50°S, and smallest in the tropics. This is the error
+that the calibration of the ST4 parameters addresses, in the same way on
+both grids.
+
+\textbf{WW3 and HWW3 on the IRI grids cannot be told apart.} They agree to
+the millimetre on every day, mission and band.
+
+\textbf{The HEALPix grid costs a little.} Its RMSE is \SI{0.008}{m} higher
+(+2.2\,\%), and its bias \SI{0.025}{m} higher. Most of the gap is in the
+tropics and north of 50°N, where the run has more energy than WW3
+(Table~\ref{tab:model}). The daily RMSE follows that of WW3 day by day,
+\SIrange{0.002}{0.017}{m} above it (Figure~\ref{fig:daily}).
+
+\section{Summary}
+
+\begin{itemize}
+\item \textbf{HWW3 reproduces WW3 on the IRI grids.} Over two months, the
+  RMS difference of $\Hs$ is \SI{0.6}{mm}, so the same errors against the
+  altimeters (RMSE \SI{0.369}{m}). It runs 2.8 times faster on one A100
+  than WW3 on 252 cores.
+\item \textbf{HWW3 on the HEALPix grid stays close to WW3.} It differs by
+  \SI{0.114}{m} RMS, mostly at the coasts, among islands and at the ice
+  edge. It is \SI{0.008}{m} worse against the altimeters (RMSE
+  \SI{0.377}{m}). It runs a model day in \SI{340}{s} on one A100 for
+  3.0~million nodes.
+\item \textbf{The starting point is the same on both grids.} Before
+  calibration, the three runs overestimate $\Hs$ by 0.17--\SI{0.19}{m}
+  against the altimeters, \SI{0.43}{m} in the Southern Ocean. The
+  calibration of the ST4 parameters starts from these numbers.
+\end{itemize}
+
+\paragraph{Reproduction.} \texttt{scripts/p0\_compare.py} (run on hpc by
+\texttt{scripts/p0\_compare\_hpc.slurm}, 258~s on the CPU partition)
+computes every number of Tables~\ref{tab:model} and~\ref{tab:alt} and both
+figures. It reads:
+\begin{itemize}
+\item the $\Hs$ extracts of the \texttt{FIELD\_NC} files of the IRI run;
+\item the outputs of the GPU chains \url{scripts/iri_long_gpu_hpc.slurm}
+  and \url{scripts/hpx_long_gpu_hpc.slurm};
+\item the L3 files.
+\end{itemize}
+
+\end{document}
