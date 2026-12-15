@@ -108,6 +108,75 @@ def grouped(key, x, y, labels):
     return out
 
 
+def wind_records(path):
+    """The wind speed of a ww3_prnc forcing file (big endian), record after
+    record: (seconds since 2000, speed at every node)."""
+    import struct
+    with open(path, "rb") as f:
+        def rec():
+            h = f.read(4)
+            if len(h) < 4:
+                return None
+            n = struct.unpack(">i", h)[0]
+            b = f.read(n)
+            f.read(4)
+            return b
+        rec()
+        while True:
+            t = rec()
+            if t is None:
+                return
+            d, hms = struct.unpack(">2i", t[:8])
+            u, v = rec(), rec()
+            when = datetime.datetime(d // 10000, d // 100 % 100, d % 100, hms // 10000, hms // 100 % 100, hms % 100)
+            yield ((when - co.EPOCH).total_seconds(),
+                   np.hypot(np.frombuffer(u, ">f4").astype(np.float64), np.frombuffer(v, ">f4").astype(np.float64)))
+
+
+def wind_at_samples(path, t, node):
+    """U and dU/dt (m/s per hour) of the forcing at the samples (times T,
+    nodes NODE), linear in time between the records around each sample, the
+    derivative centred at each record: one pass over the file, four records
+    held at a time."""
+    u = np.full(t.size, np.nan)
+    du = np.full(t.size, np.nan)
+    order = np.argsort(t, kind="stable")
+    ts = t[order]
+    held = []
+    for when, sp in wind_records(path):
+        held.append((when, sp))
+        if len(held) > 4:
+            held.pop(0)
+        if len(held) < 4:
+            continue
+        (tm, um), (ta, ua), (tb, ub), (tp, up) = held
+        lo, hi = np.searchsorted(ts, ta, "left"), np.searchsorted(ts, tb, "left")
+        if hi <= lo:
+            continue
+        s = order[lo:hi]
+        n = node[s]
+        w = (t[s] - ta) / (tb - ta)
+        u[s] = (1 - w) * ua[n] + w * ub[n]
+        da = (ub[n] - um[n]) / ((tb - tm) / 3600.0)
+        db = (up[n] - ua[n]) / ((tp - ta) / 3600.0)
+        du[s] = (1 - w) * da + w * db
+    return u, du
+
+
+DUDT_EDGES = [-1e9, -3, -2, -1.5, -1, -0.6, -0.3, -0.1, 0.1, 0.3, 0.6, 1, 1.5, 2, 3, 1e9]
+U_EDGES = [0, 5, 10, 15, 20, 1e9]
+
+
+def binned_rows(x, err, edges):
+    rows = []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        s = (x >= lo) & (x < hi) & np.isfinite(err)
+        if s.sum() >= 20:
+            rows.append({"lo": lo, "hi": hi, "n": int(s.sum()), "x": float(np.median(x[s])),
+                         "bias": float(err[s].mean()), "rmse": float(np.sqrt(np.mean(err[s] ** 2)))})
+    return rows
+
+
 def band_of(lat):
     b = np.full(lat.shape, -1)
     for k, (a, c) in enumerate(BANDS):
@@ -140,6 +209,8 @@ def main():
     ap.add_argument("--iri-out", required=True)
     ap.add_argument("--hpx-grid", required=True)
     ap.add_argument("--hpx-out", required=True)
+    ap.add_argument("--hpx-cal", default="", help="parts of a second HEALPix chain (the calibrated parameters)")
+    ap.add_argument("--wind", default="", help="the wind forcing of the HEALPix grid (ww3_prnc format)")
     ap.add_argument("--l3", required=True)
     ap.add_argument("--l3-var", default=ci.L3_VAR)
     ap.add_argument("--from", dest="t0", default="2019010100")
@@ -160,6 +231,8 @@ def main():
     # the HEALPix grid and its nodes matched to the owned IRI points
     hg = ci.Grid(os.path.basename(os.path.normpath(a.hpx_grid)), a.hpx_grid, 0)
     hpx = gpu_index(a.hpx_out, "")
+    hcal = gpu_index(a.hpx_cal, "") if a.hpx_cal else {}
+    runs = list(RUNS) + (["hpxcal"] if a.hpx_cal else [])
     tree_i = cKDTree(co.xyz(lon[own], lat[own]))
     dist, j = tree_i.query(co.xyz(hg.lon, hg.lat))
     hmatch = dist <= 0.75 * spacing[own[j]]
@@ -173,7 +246,7 @@ def main():
     t = t0
     while t <= t1:
         tag = t.strftime("%Y%m%d%H")
-        if all(tag in ref[g.name] and tag in iri[g.name] for g in grids) and tag in hpx:
+        if all(tag in ref[g.name] and tag in iri[g.name] for g in grids) and tag in hpx and (not a.hpx_cal or tag in hcal):
             tags.append(tag)
         t += datetime.timedelta(hours=a.every)
     print("%d common times, %s to %s" % (len(tags), tags[0], tags[-1]), flush=True)
@@ -192,10 +265,17 @@ def main():
         if h.size != hg.n:
             raise SystemExit("%s: %d values for %d nodes" % (hpx[tag], h.size, hg.n))
         h[~(h > -900)] = np.nan
-        return {"ww3": w, "iri": x, "hpx": h}
+        out = {"ww3": w, "iri": x, "hpx": h}
+        if a.hpx_cal:
+            c = np.fromfile(hcal[tag], "<f4").astype(np.float64)
+            c[~(c > -900)] = np.nan
+            out["hpxcal"] = c
+        return out
 
     # model against model
     pairs = {"iri-ww3": ("iri", "ww3"), "hpx-ww3": ("hpx", "ww3"), "hpx-iri": ("hpx", "iri")}
+    if a.hpx_cal:
+        pairs["hpxcal-ww3"] = ("hpxcal", "ww3")
     acc = {p: {"all": Acc(), "months": {}, "bands": [Acc() for _ in BANDS]} for p in pairs}
     bo = band_of(lat[own])
     bh = band_of(hg.lat[hnode])
@@ -232,7 +312,7 @@ def main():
     S = {k: v[order] for k, v in S.items()}
     ns = S["t"].size
     print("%d altimeter samples within reach of both grids" % ns, flush=True)
-    model = {r: np.full(ns, np.nan) for r in RUNS}
+    model = {r: np.full(ns, np.nan) for r in runs}
     slot = np.searchsorted(np.array(tsec), S["t"], side="right") - 1
     slot = np.clip(slot, 0, len(tags) - 2)
 
@@ -245,7 +325,7 @@ def main():
             if p == "iri-ww3":
                 xu, xv, b = x["iri"], x["ww3"], bo
             else:
-                xu = F["hpx"][hnode]
+                xu = F[u][hnode]
                 xv = F[v][hiri]
                 b = bh
             ok = np.isfinite(xu) & np.isfinite(xv)
@@ -263,8 +343,8 @@ def main():
         if prev is not None:
             s = np.flatnonzero(slot == k - 1)
             w = (S["t"][s] - tsec[k - 1]) / (tsec[k] - tsec[k - 1])
-            for r in RUNS:
-                idx = S["ih"][s] if r == "hpx" else own[S["ii"][s]]
+            for r in runs:
+                idx = S["ih"][s] if r.startswith("hpx") else own[S["ii"][s]]
                 model[r][s] = (1 - w) * prev[r][idx] + w * F[r][idx]
         prev = F
         if k % 40 == 0:
@@ -281,8 +361,8 @@ def main():
         print("%s: bias %+.4f m, RMS %.4f m, SI %.4f, r %.5f over %d values" % (p, r["bias"], r["rmse"], r["si"], r["r"], r["n"]))
 
     # the altimeters: samples where all three runs are defined
-    ok = np.isfinite(model["ww3"]) & np.isfinite(model["iri"]) & np.isfinite(model["hpx"])
-    print("%d samples defined in the three runs" % ok.sum())
+    ok = np.logical_and.reduce([np.isfinite(model[r]) for r in runs])
+    print("%d samples defined in all %d runs" % (ok.sum(), len(runs)))
     dnum = (S["t"] // 86400).astype(np.int64)
     udays, day = np.unique(dnum, return_inverse=True)
     daylab = [(co.EPOCH + datetime.timedelta(days=int(d))).strftime("%Y%m%d") for d in udays]
@@ -311,7 +391,7 @@ def main():
 
     bobs = blockmean(S["obs"])
     bfirst = np.flatnonzero(inb)[::7]
-    for r in RUNS:
+    for r in runs:
         out = {}
         for kind, (xm, yo, sel) in {"samples": (model[r], S["obs"], ok),
                                     "blocks": (blockmean(np.where(inb, model[r], 0.0)), bobs, np.ones(nb, bool))}.items():
@@ -330,6 +410,23 @@ def main():
         res["alt"][r] = out
         s, b = out["samples"]["all"], out["blocks"]["all"]
         print("alt %s: samples %d bias %+.4f RMSE %.4f; blocks %d bias %+.4f RMSE %.4f" % (r, s["n"], s["bias"], s["rmse"], b["n"], b["bias"], b["rmse"]))
+    # the altimeter error by the wind and its trend in time at the samples
+    if a.wind:
+        uw, dw = wind_at_samples(a.wind, S["t"], S["ih"])
+        bu = blockmean(np.where(inb, uw, 0.0))
+        bd = blockmean(np.where(inb, dw, 0.0))
+        print("wind at the blocks: U median %.2f m/s, dU/dt p01 %.2f p50 %.2f p99 %.2f m/s/h"
+              % tuple([np.nanmedian(bu)] + list(np.nanpercentile(bd, [1, 50, 99]))), flush=True)
+        res["wind"] = {"dudt_edges": DUDT_EDGES, "u_edges": U_EDGES, "runs": {}}
+        for r in runs:
+            err = blockmean(np.where(inb, model[r], 0.0)) - bobs
+            res["wind"]["runs"][r] = {
+                "dudt": binned_rows(bd, err, DUDT_EDGES),
+                "u": binned_rows(bu, err, U_EDGES),
+                "u_dudt": {"%g..%g" % (lo, hi): binned_rows(bd[(bu >= lo) & (bu < hi)], err[(bu >= lo) & (bu < hi)], DUDT_EDGES)
+                           for lo, hi in zip(U_EDGES[:-1], U_EDGES[1:])}}
+            for row in res["wind"]["runs"][r]["dudt"]:
+                print("  %s dU/dt %6.2f: n %7d bias %+.3f RMSE %.3f" % (r, row["x"], row["n"], row["bias"], row["rmse"]))
     with open(os.path.join(a.out, "p0_compare.json"), "w") as f:
         json.dump(res, f, indent=1)
 
@@ -355,7 +452,10 @@ def main():
         fig.savefig(os.path.join(a.out, "p0_hpx_ww3_rms.png"), dpi=150, bbox_inches="tight")
         plt.close(fig)
         fig, ax = plt.subplots(figsize=(11, 4))
-        for r, lab in (("ww3", "WW3 (IRI grids, CPU)"), ("iri", "HWW3, IRI grids (GPU)"), ("hpx", "HWW3, HEALPix grid (GPU)")):
+        labels = {"ww3": "WW3 (IRI grids, CPU)", "iri": "HWW3, IRI grids (GPU)", "hpx": "HWW3, HEALPix grid (GPU)",
+                  "hpxcal": "HWW3, HEALPix grid, calibrated"}
+        for r in runs:
+            lab = labels[r]
             dd = res["alt"][r]["blocks"]["days"]
             ks = sorted(dd)
             # the days with altimeter files only: points, no line across the gaps
@@ -366,6 +466,27 @@ def main():
         fig.autofmt_xdate()
         fig.savefig(os.path.join(a.out, "p0_alt_daily.png"), dpi=150, bbox_inches="tight")
         plt.close(fig)
+        if "wind" in res:
+            fig, axs = plt.subplots(1, 2, figsize=(12, 4.2))
+            for r in runs:
+                if r == "iri":
+                    continue
+                rows = res["wind"]["runs"][r]["dudt"]
+                axs[0].plot([q["x"] for q in rows], [q["bias"] for q in rows], marker="o", label=labels[r])
+            axs[0].axhline(0, color="k", lw=0.5)
+            axs[0].set_xlabel("dU/dt of the forcing at the block (m/s per hour)")
+            axs[0].set_ylabel("bias of $H_s$, model - altimeter (m)")
+            axs[0].legend(fontsize=8)
+            r = "hpxcal" if "hpxcal" in runs else "hpx"
+            for key, rows in res["wind"]["runs"][r]["u_dudt"].items():
+                if rows:
+                    axs[1].plot([q["x"] for q in rows], [q["bias"] for q in rows], marker=".", label="U %s m/s" % key)
+            axs[1].axhline(0, color="k", lw=0.5)
+            axs[1].set_xlabel("dU/dt of the forcing at the block (m/s per hour)")
+            axs[1].set_title(labels[r] + ", by wind speed", fontsize=9)
+            axs[1].legend(fontsize=8)
+            fig.savefig(os.path.join(a.out, "p0_alt_dudt.png"), dpi=150, bbox_inches="tight")
+            plt.close(fig)
     except ImportError:
         pass
 

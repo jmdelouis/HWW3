@@ -34,8 +34,8 @@ WW3 to the precision of its outputs: the RMS difference of $\Hs$ is
 \SI{0.0006}{m}. On the HEALPix grid it differs from WW3 by
 \SI{0.114}{m} RMS, mostly along the coasts and among islands, with a mean
 excess of \SI{0.039}{m}. Against the altimeters, WW3 and HWW3 on the IRI
-grids have the same RMSE, \SI{0.369}{m}, and HWW3 on the HEALPix grid has
-\SI{0.377}{m}. One A100 runs a model day in \SI{356}{s} on the IRI grids
+grids have the same RMSE, \SI{0.376}{m}, and HWW3 on the HEALPix grid has
+\SI{0.385}{m}. One A100 runs a model day in \SI{356}{s} on the IRI grids
 and \SI{340}{s} on the HEALPix grid, against \SI{985}{s} for WW3 on 252
 cores. These are the scores before any calibration of the parameters.
 The buoys are left out of this note.
@@ -187,9 +187,8 @@ February 2019. The colour scale stops at the 99th percentile.}
 The altimeter data are the L3 files of the ESA Sea State CCI distributed
 by CMEMS (\url{WAVE_GLO_PHY_SWH_L3_MY_014_005}, denoised $\Hs$).
 They come from six missions: CryoSat-2, Jason-2, Jason-3, SARAL,
-Sentinel-3A and Sentinel-3B. Only the 16 days of the calibration windows
-are on hpc at present (1--2, 9--10, 17--18 and 25--26 January; 2--3,
-10--11, 18--19 and 26--27 February).
+Sentinel-3A and Sentinel-3B. All 59 days of January and February 2019
+are used.
 
 Each sample takes, in each run:
 \begin{itemize}
@@ -198,10 +197,10 @@ Each sample takes, in each run:
 \item interpolated linearly in time between the two 3-hourly outputs
   around it.
 \end{itemize}
-The samples where the three runs all have a value are kept: 4\,049\,475.
-As in the cost of the calibration, they are averaged in blocks of 7
-consecutive samples of a mission, about \SI{40}{km} of track, which gives
-570\,999 blocks. The three runs are scored on the same blocks.
+The samples where the three runs all have a value are kept:
+15\,028\,117. As in the cost of the calibration, they are averaged in
+blocks of 7 consecutive samples of a mission, about \SI{40}{km} of track,
+which gives 2\,119\,250 blocks. The three runs are scored on the same blocks.
 
 \begin{table}[H]
 \centering
@@ -210,27 +209,27 @@ consecutive samples of a mission, about \SI{40}{km} of track, which gives
  & \multicolumn{2}{c}{WW3} & \multicolumn{2}{c}{HWW3, IRI grids} & \multicolumn{2}{c}{HWW3, HEALPix} \\
  & bias & RMSE & bias & RMSE & bias & RMSE \\
 \midrule
-all blocks & +0.168 & 0.369 & +0.168 & 0.369 & +0.193 & 0.377 \\
-January & +0.166 & 0.368 & +0.166 & 0.368 & +0.191 & 0.374 \\
-February & +0.170 & 0.370 & +0.170 & 0.370 & +0.197 & 0.381 \\
+all blocks & +0.171 & 0.376 & +0.171 & 0.376 & +0.196 & 0.385 \\
+January & +0.170 & 0.377 & +0.170 & 0.377 & +0.194 & 0.385 \\
+February & +0.172 & 0.374 & +0.172 & 0.374 & +0.199 & 0.385 \\
 \midrule
-90°S--50°S & +0.435 & 0.564 & +0.435 & 0.564 & +0.447 & 0.573 \\
-50°S--20°S & +0.173 & 0.320 & +0.173 & 0.320 & +0.191 & 0.328 \\
-20°S--20°N & +0.024 & 0.188 & +0.024 & 0.188 & +0.067 & 0.199 \\
-20°N--50°N & +0.091 & 0.351 & +0.091 & 0.351 & +0.109 & 0.355 \\
-50°N--90°N & +0.114 & 0.404 & +0.114 & 0.404 & +0.157 & 0.424 \\
+90°S--50°S & +0.437 & 0.574 & +0.437 & 0.574 & +0.449 & 0.583 \\
+50°S--20°S & +0.173 & 0.325 & +0.173 & 0.326 & +0.190 & 0.333 \\
+20°S--20°N & +0.027 & 0.189 & +0.027 & 0.189 & +0.071 & 0.201 \\
+20°N--50°N & +0.090 & 0.360 & +0.090 & 0.360 & +0.107 & 0.365 \\
+50°N--90°N & +0.131 & 0.417 & +0.131 & 0.417 & +0.175 & 0.440 \\
 \midrule
-CryoSat-2 & +0.150 & 0.342 & +0.150 & 0.342 & +0.174 & 0.349 \\
-Jason-2 & +0.177 & 0.381 & +0.177 & 0.381 & +0.203 & 0.389 \\
-Jason-3 & +0.195 & 0.389 & +0.195 & 0.389 & +0.220 & 0.399 \\
-SARAL & +0.139 & 0.364 & +0.139 & 0.364 & +0.165 & 0.372 \\
-Sentinel-3A & +0.176 & 0.368 & +0.176 & 0.368 & +0.202 & 0.377 \\
-Sentinel-3B & +0.165 & 0.366 & +0.165 & 0.366 & +0.191 & 0.374 \\
+CryoSat-2 & +0.151 & 0.345 & +0.151 & 0.345 & +0.176 & 0.353 \\
+Jason-2 & +0.179 & 0.385 & +0.179 & 0.385 & +0.204 & 0.394 \\
+Jason-3 & +0.201 & 0.399 & +0.201 & 0.399 & +0.226 & 0.409 \\
+SARAL & +0.140 & 0.374 & +0.140 & 0.374 & +0.166 & 0.382 \\
+Sentinel-3A & +0.176 & 0.375 & +0.176 & 0.375 & +0.202 & 0.384 \\
+Sentinel-3B & +0.168 & 0.373 & +0.168 & 0.373 & +0.195 & 0.381 \\
 \bottomrule
 \end{tabular}
 \caption{$\Hs$ of the three runs minus the altimeters, in metres, on the
-same 570\,999 blocks of 7 samples (16 days). Per sample (4\,049\,475) the
-RMSE is 0.375, 0.375 and 0.384~m.}
+same 2\,119\,250 blocks of 7 samples (59 days). Per sample (15\,028\,117)
+the RMSE is 0.382, 0.382 and 0.391~m.}
 \label{tab:alt}
 \end{table}
 
@@ -238,22 +237,22 @@ RMSE is 0.375, 0.375 and 0.384~m.}
 \centering
 \includegraphics[width=\textwidth]{fig/p0_alt_daily.png}
 \caption{Daily RMSE of $\Hs$ against the altimeters (blocks of 7 samples)
-on the 16 days with altimeter data. The marks of WW3 and of HWW3 on the
+from 1 January to 28 February 2019. The marks of WW3 and of HWW3 on the
 IRI grids coincide.}
 \label{fig:daily}
 \end{figure}
 
 \textbf{The three runs share one error.} All three runs overestimate $\Hs$
 by about \SI{0.17}{m}. The bias is largest in the Southern Ocean, at
-\SI{0.43}{m} south of 50°S, and smallest in the tropics. This is the error
+\SI{0.44}{m} south of 50°S, and smallest in the tropics. This is the error
 that the calibration of the ST4 parameters addresses, in the same way on
 both grids.
 
 \textbf{WW3 and HWW3 on the IRI grids cannot be told apart.} They agree to
 the millimetre on every day, mission and band.
 
-\textbf{The HEALPix grid costs a little.} Its RMSE is \SI{0.008}{m} higher
-(+2.2\,\%), and its bias \SI{0.025}{m} higher. Most of the gap is in the
+\textbf{The HEALPix grid costs a little.} Its RMSE is \SI{0.009}{m} higher
+(+2.4\,\%), and its bias \SI{0.025}{m} higher. Most of the gap is in the
 tropics and north of 50°N, where the run has more energy than WW3
 (Table~\ref{tab:model}). The daily RMSE follows that of WW3 day by day,
 \SIrange{0.002}{0.017}{m} above it (Figure~\ref{fig:daily}).
@@ -263,21 +262,21 @@ tropics and north of 50°N, where the run has more energy than WW3
 \begin{itemize}
 \item \textbf{HWW3 reproduces WW3 on the IRI grids.} Over two months, the
   RMS difference of $\Hs$ is \SI{0.6}{mm}, so the same errors against the
-  altimeters (RMSE \SI{0.369}{m}). It runs 2.8 times faster on one A100
+  altimeters (RMSE \SI{0.376}{m}). It runs 2.8 times faster on one A100
   than WW3 on 252 cores.
 \item \textbf{HWW3 on the HEALPix grid stays close to WW3.} It differs by
   \SI{0.114}{m} RMS, mostly at the coasts, among islands and at the ice
-  edge. It is \SI{0.008}{m} worse against the altimeters (RMSE
-  \SI{0.377}{m}). It runs a model day in \SI{340}{s} on one A100 for
+  edge. It is \SI{0.009}{m} worse against the altimeters (RMSE
+  \SI{0.385}{m}). It runs a model day in \SI{340}{s} on one A100 for
   3.0~million nodes.
 \item \textbf{The starting point is the same on both grids.} Before
-  calibration, the three runs overestimate $\Hs$ by 0.17--\SI{0.19}{m}
-  against the altimeters, \SI{0.43}{m} in the Southern Ocean. The
+  calibration, the three runs overestimate $\Hs$ by 0.17--\SI{0.20}{m}
+  against the altimeters, \SI{0.44}{m} in the Southern Ocean. The
   calibration of the ST4 parameters starts from these numbers.
 \end{itemize}
 
 \paragraph{Reproduction.} \texttt{scripts/p0\_compare.py} (run on hpc by
-\texttt{scripts/p0\_compare\_hpc.slurm}, 258~s on the CPU partition)
+\texttt{scripts/p0\_compare\_hpc.slurm}, 244~s on the CPU partition)
 computes every number of Tables~\ref{tab:model} and~\ref{tab:alt} and both
 figures. It reads:
 \begin{itemize}
