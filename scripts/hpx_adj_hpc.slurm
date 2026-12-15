@@ -38,7 +38,12 @@
 #   trend   a 6 h run on GRID from the restart with BETAMAX(dU/dt) (BDU),
 #           its trend of the forcing wind speed (udot_*.f32) against the
 #           definition of scripts/p0_compare.py --wind at every node
-#           (scripts/wind_trend_check.py).
+#           (scripts/wind_trend_check.py);
+#   split   the f64 tangent along STL (default BETADU3) on GRID from the
+#           restart with BETAMAX(dU/dt) (BDU), 3 h in one run against 2 h
+#           with --state-out then 1 h with --state-in, as the parts a and b
+#           of scripts/hpx_window_hpc.slurm: the files of both, bit for bit
+#           (the trend of the wind speed taken up from the state).
 # With BDU (KNOTS:COEFS of hww3-prop --betadu, + or commas between the
 # values, as sbatch --export splits at commas), adj-step on the aquaplanet
 # (with BIN) and on GRID runs with BETAMAX(dU/dt): two more directions, the
@@ -143,8 +148,22 @@ for part in $(echo ${PARTS:-aqua regress lean step} | tr "+" " "); do
       $B/hww3-prop run $G $IN $XB --hours 6 --out $O/trend > $O/trend.log 2>&1 || { tail -5 $O/trend.log; exit 1; }
       grep -E "per model day|rror|panick" $O/trend.log | tail -3
       $PY $SC/wind_trend_check.py $FO/wind.ww3 $O/trend --json $O/trend_check.json ;;
+    split)
+      : ${BDU:?set BDU (KNOTS:COEFS)}
+      TL="--f64 --out64 --tangent ${STL:-BETADU3}"
+      $B/hww3-prop run $G $IN $XB $TL --hours 3 --out $O/split_one > $O/split_one.log 2>&1 || { tail -5 $O/split_one.log; exit 1; }
+      $B/hww3-prop run $G $IN $XB $TL --hours 2 --out $O/split_two --state-out $O/split_state > $O/split_a.log 2>&1 || { tail -5 $O/split_a.log; exit 1; }
+      $B/hww3-prop run $G --state-in $O/split_state $F $PAR $XB $TL --hours 1 --out $O/split_two > $O/split_b.log 2>&1 || { tail -5 $O/split_b.log; exit 1; }
+      grep -hE "per model day|^state|rror|panick" $O/split_one.log $O/split_a.log $O/split_b.log | tail -6
+      n=0; d=0
+      for f in $O/split_one/*.f32 $O/split_one/*.f64; do
+        [ -f "$f" ] || continue
+        n=$((n + 1))
+        cmp -s "$f" "$O/split_two/$(basename "$f")" || { d=$((d + 1)); echo "differs: $(basename "$f")"; }
+      done
+      echo "split along ${STL:-BETADU3}: $d of $n files differ (in one run against two)" ;;
   esac
   echo "part $part: $SECONDS s"
 done
 du -sh $O
-rm -rf "${O:?}"/regress_* "${O:?}"/regtl_* "${O:?}"/aqtl_* "${O:?}"/trend
+rm -rf "${O:?}"/regress_* "${O:?}"/regtl_* "${O:?}"/aqtl_* "${O:?}"/trend "${O:?}"/split_*

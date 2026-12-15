@@ -36,6 +36,9 @@
 # when it is complete, else those of the first complete tangent run (an f64
 # tangent run writes the values too, hs_ and t02_), so that the first
 # iteration needs no value run.
+# OPN: the operators of the cost in $S/cal/hpx (default op_W0.npz; for
+# instance opalt_W0.npz, built with BUOYS empty); SCRIPTS: the directory of
+# the Python scripts (default src_hpx/scripts).
 # BETADU: BETAMAX(dU/dt), hww3-prop --betadu KNOTS:COEFS with / between the
 # values (sharing BETAU_GRID; TANGENT=BETADU<k> for its coefficients), with
 # BIN a build that has it (target_bdu).
@@ -44,7 +47,7 @@
 # HUBER (threshold of the Huber loss in observation errors, default 1.5):
 # options of cal_obs_iri.py build, the cost of the IRI windows; build takes
 # the grid directory in place of the configuration of multi. The Python
-# scripts are those of src_hpx/scripts (cal_obs_iri.py, cal_obs.py,
+# scripts are those of SCRIPTS (cal_obs_iri.py, cal_obs.py,
 # validate_buoys.py).
 # Disk: about 3.6 GB per tangent run and 1.8 GB per value run (f64 and f32
 # fields of 25 hours), plus the state of a tangent between its parts.
@@ -67,14 +70,14 @@ SPLIT=${SPLIT:-18}
 EXCLUDE=${EXCLUDE-$S/configs/buoy_exclude_iri.csv}
 HUBER=${HUBER-1.5}
 PY=$S/pyenv/bin/python
-SC=$S/src_hpx/scripts
+SC=${SCRIPTS:-$S/src_hpx/scripts}
 C=$S/cal/hpx
 O=$C/$TAG/$W0
 RST=$CHAIN/rst_$W0
 H=$((LEAD + COST))
 T0=$(date -u -d "$W0 +$LEAD hours" +%Y%m%d%H)
 T1=$(date -u -d "$W0 +$((H - 1)) hours" +%Y%m%d%H)
-OP=$C/op_$W0.npz
+OP=$C/${OPN:-op_$W0.npz}
 source /etc/profile.d/modules.sh
 module load cuda/13.0.0
 export CUDA_PATH=$(dirname $(dirname $(which nvcc)))
