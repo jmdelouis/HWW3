@@ -30,9 +30,22 @@
 #   step    adj-step on GRID over STEPS steps (default 1) from the same
 #           restart, in the lean plan (taken by default with --ref1-ug): the
 #           dot products for the spectra, BETAMAX, SDSC2, NLPROP, BJGAM and
-#           ICEF, with the times of each part and the peak of the GPU memory.
+#           ICEF, with the times of each part and the peak of the GPU memory;
+#   src     hww3-src adj-src on the harness of 8 January (m2) with
+#           BETAMAX(dU/dt) (BDU), alone and with BETAMAX(U): the CUDA C
+#           adjoint of the source terms against the CubeCL tangent, the
+#           direction BETADU included;
+#   trend   a 6 h run on GRID from the restart with BETAMAX(dU/dt) (BDU),
+#           its trend of the forcing wind speed (udot_*.f32) against the
+#           definition of scripts/p0_compare.py --wind at every node
+#           (scripts/wind_trend_check.py).
+# With BDU (KNOTS:COEFS of hww3-prop --betadu, + or commas between the
+# values, as sbatch --export splits at commas), adj-step on the aquaplanet
+# (with BIN) and on GRID runs with BETAMAX(dU/dt): two more directions, the
+# coefficients of its curve and the forcing wind at every node.
 #   sbatch --nice=100 --export=ALL,W0=20190101 scripts/hpx_adj_hpc.slurm
-# BIN (default target_adj), BASE (default target_hpx), GRID (default
+# BIN (default target_adj), BASE (default target_hpx), SCRIPTS (default
+# src_adj/scripts), GRID (default
 # src_hpx/grids/glob_hpx1024), CHAIN (default src_hpx/runs/hpxlong),
 # BETAMAX, FSDSC2, FNLPROP, FBJGAM as in scripts/hpx_window_hpc.slurm.
 S=/scratch/jmdeloui/HWW3
@@ -46,6 +59,10 @@ W0=${W0:-20190101}
 RST=$CHAIN/rst_$W0
 A=$S/src_hpx/grids/aqua128
 O=$S/cal/hpx/adj/$SLURM_JOB_ID
+PY=$S/pyenv/bin/python
+SC=${SCRIPTS:-$S/src_adj/scripts}
+BDU=${BDU//+/,}
+XB=${BDU:+--betadu $BDU}
 source /etc/profile.d/modules.sh
 module load cuda/13.0.0
 export CUDA_PATH=$(dirname $(dirname $(which nvcc)))
@@ -84,6 +101,7 @@ for part in $(echo ${PARTS:-aqua regress lean step} | tr "+" " "); do
         bin=$B; X=""
         [ $c = base ] && bin=$BASE
         [ $c = lean ] && X="--lean --batch 20000"
+        [ $c = base ] || X="$X $XB"
         echo "-- adj-step on the aquaplanet: $c"
         $bin/hww3-prop adj-step $A $AQ --steps 2 --k1 1 $X 2>&1 | grep -vE "^\s*$|^\{" | tail -12
       done ;;
@@ -112,9 +130,21 @@ for part in $(echo ${PARTS:-aqua regress lean step} | tr "+" " "); do
       done
       peak lean $B/hww3-prop adj-lean $G $IN --iks 0,20,35 2>&1 | grep -vE "^\s*$|^\{|ice update" | tail -24 ;;
     step)
-      peak step $B/hww3-prop adj-step $G $IN --steps ${STEPS:-1} --k1 1 2>&1 | grep -vE "^\s*$|^\{|ice update" | tail -24 ;;
+      peak step $B/hww3-prop adj-step $G $IN $XB --steps ${STEPS:-1} --k1 1 2>&1 | grep -vE "^\s*$|^\{|ice update" | tail -26 ;;
+    src)
+      : ${BDU:?set BDU (KNOTS:COEFS)}
+      HS=$S/m2/harness/src_8jan_full.bin
+      echo "-- BETAMAX(dU/dt)"
+      $B/hww3-src adj-src $HS --betadu $BDU --masks 0,157
+      echo "-- BETAMAX(U) and BETAMAX(dU/dt)"
+      $B/hww3-src adj-src $HS --betau 0,5,10,15,20,30:0.1,-0.05,0.08,-0.1,0.05,0.02 --betadu $BDU --masks 0,157 ;;
+    trend)
+      : ${BDU:?set BDU (KNOTS:COEFS)}
+      $B/hww3-prop run $G $IN $XB --hours 6 --out $O/trend > $O/trend.log 2>&1 || { tail -5 $O/trend.log; exit 1; }
+      grep -E "per model day|rror|panick" $O/trend.log | tail -3
+      $PY $SC/wind_trend_check.py $FO/wind.ww3 $O/trend --json $O/trend_check.json ;;
   esac
   echo "part $part: $SECONDS s"
 done
 du -sh $O
-rm -rf "${O:?}"/regress_* "${O:?}"/regtl_* "${O:?}"/aqtl_*
+rm -rf "${O:?}"/regress_* "${O:?}"/regtl_* "${O:?}"/aqtl_* "${O:?}"/trend

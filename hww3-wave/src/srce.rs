@@ -1690,6 +1690,7 @@ pub fn srce<F: Float>(
     ice: &[F],
     d50: &[F],
     psic: &[F],
+    lnb: &[F],
     nflag: &[u32],
     ust: &mut [F],
     dtdyn: &mut [F],
@@ -1772,8 +1773,9 @@ pub fn srce<F: Float>(
             let c = ice[i];
             let sd50 = d50[i];
             let spsic = psic[i];
-            // BETAMAX of the node (P_BBETA when BETAMAX does not depend on the wind)
-            let beta = par[P_BBETA] * betau_ln::<F>(par, u).exp();
+            // BETAMAX of the node (P_BBETA when BETAMAX does not depend on the
+            // wind): BETAMAX(U) and the extra ln BETAMAX of the node
+            let beta = par[P_BBETA] * (betau_ln::<F>(par, u) + lnb[i]).exp();
             let mut isc_ln = one;
             let mut isc_in = one;
             let mut isc_nl = one;
@@ -2066,8 +2068,9 @@ pub(crate) fn bf(h: &Handle, n: usize) -> BufferArg {
 /// (`[(ik + 1) np + i]`, `ik = 0 .. NK - 1`), depth `dw`, wind speed and
 /// direction relative to the current `u10`, `u10d`, ice concentration `ice`,
 /// sediment diameter `d50` and critical Shields number `psic` (`SED_D50`,
-/// `SED_PSIC`), node flags `nflag` (bit 2: `MAPSTA = 1`) and the outputs
-/// `ust`, `dtdyn`.
+/// `SED_PSIC`), the extra `ln BETAMAX` of the node `lnb` (`BETAMAX(dU/dt)`,
+/// [`crate::sources::P_BD_NK`]; zeros without it), node flags `nflag` (bit 2:
+/// `MAPSTA = 1`) and the outputs `ust`, `dtdyn`.
 pub struct SrceArgs<'a> {
     /// See [`SrceArgs`].
     pub va: &'a Handle,
@@ -2087,6 +2090,8 @@ pub struct SrceArgs<'a> {
     pub d50: &'a Handle,
     /// See [`SrceArgs`].
     pub psic: &'a Handle,
+    /// See [`SrceArgs`].
+    pub lnb: &'a Handle,
     /// See [`SrceArgs`].
     pub nflag: &'a Handle,
     /// See [`SrceArgs`].
@@ -2208,6 +2213,7 @@ impl<F: Real> SourceKernel<F> {
                 bf(s.ice, np),
                 bf(s.d50, np),
                 bf(s.psic, np),
+                bf(s.lnb, np),
                 bf(s.nflag, np),
                 bf(s.ust, np),
                 bf(s.dtdyn, np),

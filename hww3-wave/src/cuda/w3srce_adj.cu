@@ -103,7 +103,7 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
     __syncthreads();
     double d_inp = in.dw[i], depth = fmax(par[P_DMIN], d_inp);
     double u = in.u10[i], udir = in.u10d[i], c = in.ice[i], sd50 = in.d50[i], spsic = in.psic[i];
-    double beta = par[P_BBETA] * exp(betau_ln(par, u));
+    double beta = par[P_BBETA] * exp(betau_ln(par, u) + in.lnb[i]);
     double isc_ln = 1.0, isc_in = 1.0, isc_nl = 1.0, isc_ds = 1.0;
     if (par[P_ICE_FORCING] > 0.0) {
         isc_ln = fmax(0.0, fmin(1.0, 1.0 - c * par[P_ICESCALES]));
@@ -341,7 +341,8 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
         uint nbk = (uint)par[P_BU_NK];
         double bb = scb[B_BETA], ub = scb[B_U];
         double *pb = pbar + (unsigned long long)i * NPB;
-        pb[0] = (nbk > 0 ? bb * beta / par[P_BBETA] : bb) + scb[B_BETATAB];
+        // with BETAMAX(dU/dt), pb[0] P_BBETA is the cotangent of the extra ln BETAMAX of the node
+        pb[0] = (nbk > 0 || par[P_BD_NK] > 0.0 ? bb * beta / par[P_BBETA] : bb) + scb[B_BETATAB];
         pb[1] = scb[B_SDSC2];
         pb[2] = scb[B_SNLC1];
         pb[3] = scb[B_SDBC2];

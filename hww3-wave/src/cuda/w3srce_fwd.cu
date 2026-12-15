@@ -8,7 +8,7 @@
 // The block b handles node i0 + b (the nodes of a batch).
 
 struct SrceIn {
-    const double *wn, *cg, *dw, *u10, *u10d, *ice, *d50, *psic;
+    const double *wn, *cg, *dw, *u10, *u10d, *ice, *d50, *psic, *lnb;
     const uint *nflag;
     const double *par, *sig, *dden, *ecos, *esin, *sig2k, *dden2k, *fwtab, *erftab, *satw;
     const uint *sati, *dia_ip, *dia_ic;
@@ -69,12 +69,13 @@ __device__ void srce_init_kb(const SrceIn &in, double *kb, uint i, uint np)
 
 #define SRCE_IN_ARGS                                                                                                  \
     const double *wn, const double *cg, const double *dw, const double *u10, const double *u10d, const double *ice,   \
-        const double *d50, const double *psic, const uint *nflag, const double *par, const double *sig,               \
-        const double *dden, const double *ecos, const double *esin, const double *sig2k, const double *dden2k,        \
-        const double *fwtab, const double *erftab, const double *satw, const uint *sati, const uint *dia_ip,          \
-        const uint *dia_ic, const double *af11, const double *taut, const double *tauhf, const double *cumw
+        const double *d50, const double *psic, const double *lnb, const uint *nflag, const double *par,               \
+        const double *sig, const double *dden, const double *ecos, const double *esin, const double *sig2k,           \
+        const double *dden2k, const double *fwtab, const double *erftab, const double *satw, const uint *sati,        \
+        const uint *dia_ip, const uint *dia_ic, const double *af11, const double *taut, const double *tauhf,          \
+        const double *cumw
 #define SRCE_IN_MAKE                                                                                                  \
-    SrceIn in = {wn, cg, dw, u10, u10d, ice, d50, psic, nflag, par, sig, dden, ecos, esin, sig2k, dden2k, fwtab,       \
+    SrceIn in = {wn, cg, dw, u10, u10d, ice, d50, psic, lnb, nflag, par, sig, dden, ecos, esin, sig2k, dden2k, fwtab, \
                  erftab, satw, sati, dia_ip, dia_ic, af11, taut, tauhf, cumw}
 
 extern "C" __global__ void __launch_bounds__(NU, MINB_FWD)
@@ -95,7 +96,8 @@ srce_fwd(double *va, SRCE_IN_ARGS, double *ust_out, double *dtdyn_out, double dt
     __syncthreads();
     double d_inp = in.dw[i], depth = fmax(par[P_DMIN], d_inp);
     double u = in.u10[i], udir = in.u10d[i], c = in.ice[i], sd50 = in.d50[i], spsic = in.psic[i];
-    double beta = par[P_BBETA] * exp(betau_ln(par, u));
+    // BETAMAX of the node: BETAMAX(U) and the extra ln BETAMAX of the node (BETAMAX(dU/dt))
+    double beta = par[P_BBETA] * exp(betau_ln(par, u) + in.lnb[i]);
     double isc_ln = 1.0, isc_in = 1.0, isc_nl = 1.0, isc_ds = 1.0;
     if (par[P_ICE_FORCING] > 0.0) {
         isc_ln = fmax(0.0, fmin(1.0, 1.0 - c * par[P_ICESCALES]));

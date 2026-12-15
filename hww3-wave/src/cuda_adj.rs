@@ -57,7 +57,7 @@ fn par_defs() -> Vec<String> {
         P_SDSC3, P_SDSC5, P_SDSC21, P_SDSC2, P_SDSC6, P_DIKCUMUL, P_SSDSBM, P_SSDSP, P_RO, P_DSIP, P_SDBC2, P_FDONLY,
         P_SDBC1, P_SED_SG, P_SBTCX, P_XERFMAX, P_DELXERF, P_NERF, P_FACP, P_DMIN, P_ICE_FORCING, P_ICESCALES, P_FFXFM,
         P_FFXPM, P_FACTI1, P_FACTI2, P_XFLT, P_DTMAX, P_XREL, P_DTMIN, P_FFXFA, P_FHMAX, P_FACHFA, P_TLFREEZE, P_BBETA,
-        P_SINTABLE, BU_MAXK,
+        P_SINTABLE, BU_MAXK, P_BD_NK,
     ]
 }
 
@@ -149,6 +149,8 @@ pub struct SrceHost<'a> {
     pub d50: &'a [f64],
     /// Critical Shields numbers.
     pub psic: &'a [f64],
+    /// Extra `ln BETAMAX` of the nodes (`BETAMAX(dU/dt)`, zeros without).
+    pub lnb: &'a [f64],
     /// Node flags.
     pub nflag: &'a [u32],
 }
@@ -174,6 +176,8 @@ pub struct SrceDev {
     pub d50: u64,
     /// Critical Shields numbers.
     pub psic: u64,
+    /// Extra `ln BETAMAX` of the nodes.
+    pub lnb: u64,
     /// Node flags.
     pub nflag: u64,
 }
@@ -390,8 +394,8 @@ impl SrceCuda {
 
     fn upload(&self, h: &SrceHost) -> Result<(Vec<CudaSlice<f64>>, CudaSlice<u32>, SrceDev)> {
         let st = &self.st;
-        let mut v = Vec::with_capacity(8);
-        for x in [h.wn, h.cg, h.dw, h.u10, h.u10d, h.ice, h.d50, h.psic] {
+        let mut v = Vec::with_capacity(9);
+        for x in [h.wn, h.cg, h.dw, h.u10, h.u10d, h.ice, h.d50, h.psic, h.lnb] {
             v.push(st.clone_htod(x)?);
         }
         let nf = st.clone_htod(h.nflag)?;
@@ -404,6 +408,7 @@ impl SrceCuda {
             ice: raw(&v[5], st),
             d50: raw(&v[6], st),
             psic: raw(&v[7], st),
+            lnb: raw(&v[8], st),
             nflag: raw(&nf, st),
         };
         Ok((v, nf, d))
@@ -411,7 +416,7 @@ impl SrceCuda {
 
     /// The arguments `SRCE_IN_ARGS` of the kernels.
     fn push_in<'a>(&'a self, b: &mut LaunchArgs<'a>, d: &'a SrceDev) {
-        b.arg(&d.wn).arg(&d.cg).arg(&d.dw).arg(&d.u10).arg(&d.u10d).arg(&d.ice).arg(&d.d50).arg(&d.psic).arg(&d.nflag);
+        b.arg(&d.wn).arg(&d.cg).arg(&d.dw).arg(&d.u10).arg(&d.u10d).arg(&d.ice).arg(&d.d50).arg(&d.psic).arg(&d.lnb).arg(&d.nflag);
         b.arg(&self.par).arg(&self.sig).arg(&self.dden).arg(&self.ecos).arg(&self.esin).arg(&self.sig2k).arg(&self.dden2k);
         b.arg(&self.fwtab).arg(&self.erftab).arg(&self.satw).arg(&self.sati).arg(&self.dia_ip).arg(&self.dia_ic).arg(&self.af11);
         b.arg(&self.taut).arg(&self.tauhf).arg(&self.cumw);

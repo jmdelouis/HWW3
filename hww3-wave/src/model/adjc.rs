@@ -705,6 +705,7 @@ impl Model<f64> {
             d_dut: e(ne * nth),
             d_du10: self.upd(&vec![0.0; np]),
             d_du10d: self.upd(&vec![0.0; np]),
+            d_dlnb: self.upd(&vec![0.0; np]),
             d_dpar: self.upd(dpar),
             d_dtauhf: self.upd(dtab),
             d_dhs: e(np),

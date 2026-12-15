@@ -208,6 +208,10 @@ pub struct Config {
     /// `BETAMAX(U)` ([`crate::sources::BetaU`]): `BETAMAX` depending on the
     /// wind speed at the node, around the `BETAMAX` of the run.
     pub betau: Option<crate::sources::BetaU>,
+    /// `BETAMAX(dU/dt)` ([`crate::sources::BetaDu`]): `BETAMAX` depending
+    /// on the trend of the speed of the forcing wind at the node (`run` and
+    /// `adj-grad` on one grid).
+    pub betadu: Option<crate::sources::BetaDu>,
     /// The unstable interactions of the tangent
     /// ([`crate::sources::P_TLNLCUT`]; 0: off).
     pub tl_nlcut: f64,
@@ -290,6 +294,7 @@ impl Default for Config {
             init_factor: 1.0,
             betamax: None,
             betau: None,
+            betadu: None,
             tl_nlcut: 0.0,
             tl_nlnode: false,
             par_red: false,
@@ -419,6 +424,29 @@ struct RingDev {
     d_dutr: Handle,
 }
 
+/// The host side of `BETAMAX(dU/dt)` ([`Config::betadu`]): the record of
+/// the wind file before `TW0`, the trends of the wind speed at `TW0` and
+/// `TWN` ([`crate::sources::dudt_record`]) and at the nodes in the step, and
+/// the tangent of the coefficients of a run along `BETADU<k>`.
+struct BduState {
+    /// The record before `TW0`: its time and wind speeds.
+    prev: Option<(Time, Vec<f32>)>,
+    /// The trend at `TW0` (m/s per hour).
+    r0: Vec<f64>,
+    /// The trend at `TWN`.
+    r1: Vec<f64>,
+    /// The trend in the step, interpolated as the wind speed.
+    udot: Vec<f64>,
+    /// The tangent of the coefficients `d_k` (zeros but along `BETADU<k>`).
+    dcoef: Vec<f64>,
+}
+
+/// The wind speeds of a record of the wind file, as [`Model::wind_coefficients`]
+/// computes them.
+fn record_speeds(x: &[f32], y: &[f32]) -> Vec<f32> {
+    x.iter().zip(y).map(|(a, b)| (a * a + b * b).sqrt()).collect()
+}
+
 /// Tangent state of a run with [`Config::tangent`]: the tangent of the
 /// spectrum and of its propagated form, the tangent inputs of the source
 /// kernel and the tangent outputs.
@@ -431,6 +459,8 @@ struct Tangent {
     d_dut: Handle,
     d_du10: Handle,
     d_du10d: Handle,
+    /// The tangent of the extra `ln BETAMAX` of the node (`BETAMAX(dU/dt)`).
+    d_dlnb: Handle,
     d_dpar: Handle,
     d_dtauhf: Handle,
     d_dhs: Handle,
@@ -445,7 +475,8 @@ struct Tangent {
 /// wind is perturbed. The coefficients of `BETAMAX(U)` (`BETAU<k>`) are
 /// already logarithms: their tangent is for a change of 1 of `c_k`, and
 /// `BETAU` changes all of them at once (with all the hat functions adding
-/// up to 1, the same as `BETAMAX`). With tables in `BETAMAX`
+/// up to 1, the same as `BETAMAX`); so are those of `BETAMAX(dU/dt)`
+/// (`BETADU<k>`, `BETADU`). With tables in `BETAMAX`
 /// ([`crate::sources::P_BT_N`] > 1) the kernel interpolates the derivative
 /// of the tables itself.
 fn tangent_seeds(name: &str, q: &SrcePar, t: &SrceTables) -> Result<(Vec<f64>, Vec<f64>, bool)> {
@@ -453,6 +484,17 @@ fn tangent_seeds(name: &str, q: &SrcePar, t: &SrceTables) -> Result<(Vec<f64>, V
     let mut dpar = vec![0.0; NPAR];
     let mut dtab = vec![0.0; t.tauhf.len()];
     let nbk = t.par[P_BU_NK] as usize;
+    let nbd = t.par[crate::sources::P_BD_NK] as usize;
+    if name == "BETADU" {
+        if nbd == 0 {
+            bail!("tangent BETADU without BETAMAX(dU/dt) (--betadu)");
+        }
+        for k in 0..nbd {
+            dpar[crate::sources::P_BD_COEF + k] = 1.0;
+        }
+        eprintln!("tangent: change of 1 of the {nbd} coefficients of ln BETAMAX(dU/dt)");
+        return Ok((dpar, dtab, false));
+    }
     if name == "BETAU" {
         if nbk == 0 {
             bail!("tangent BETAU without BETAMAX(U) (--betau)");
@@ -472,6 +514,14 @@ fn tangent_seeds(name: &str, q: &SrcePar, t: &SrceTables) -> Result<(Vec<f64>, V
         return Ok((dpar, dtab, false));
     }
     let i = par_index(name)?;
+    if i >= crate::sources::P_BD_COEF {
+        if i - crate::sources::P_BD_COEF >= nbd {
+            bail!("tangent {name}: BETAMAX(dU/dt) has {nbd} knots");
+        }
+        dpar[i] = 1.0;
+        eprintln!("tangent: change of 1 of the coefficient {} of ln BETAMAX(dU/dt) ({})", i - crate::sources::P_BD_COEF, t.par[i]);
+        return Ok((dpar, dtab, false));
+    }
     if i >= P_BU_COEF {
         if i - P_BU_COEF >= nbk {
             bail!("tangent {name}: BETAMAX(U) has {nbk} knots");
@@ -691,6 +741,11 @@ pub struct Model<F: Real> {
     d_ice: Handle,
     d_d50: Handle,
     d_psic: Handle,
+    /// The extra `ln BETAMAX` of the node in the step (`BETAMAX(dU/dt)`;
+    /// zeros without it).
+    d_lnb: Handle,
+    /// The trend of the wind speed of `BETAMAX(dU/dt)` on the host.
+    bdu: Option<BduState>,
     /// u* of the last source call per node on the device.
     pub d_ust: Handle,
     /// Mean dynamic step of the last source call per node on the device.
@@ -1022,6 +1077,9 @@ impl<F: Real> Model<F> {
                 if let Some(bu) = &cfg.betau {
                     crate::sources::betau_tables(&q, &mut t, bu)?;
                 }
+                if let Some(bd) = &cfg.betadu {
+                    crate::sources::betadu_tables(&q, &mut t, bd, cfg.betau.as_ref())?;
+                }
                 if cfg.tl_nlcut != 0.0 {
                     let (w, c) = if cfg.tl_nlcut > 0.0 { ("DTG D_nl", cfg.tl_nlcut) } else { ("DTG |D_nl|", -cfg.tl_nlcut) };
                     let at = if cfg.tl_nlnode { "in every bin of a node where one bin has" } else { "where" };
@@ -1076,6 +1134,10 @@ impl<F: Real> Model<F> {
             (s, _) => s,
         };
         let init = cfg.tangent.as_deref() == Some("INIT");
+        let tl_dcoef = match (&seeds, &cfg.betadu) {
+            (Some((dpar, _, _)), Some(b)) => Some(dpar[crate::sources::P_BD_COEF..crate::sources::P_BD_COEF + b.knots.len()].to_vec()),
+            _ => None,
+        };
         let tl = seeds.map(|(dpar, dtab, wind)| Tangent {
             wind,
             // INIT: the tangent starts as the spectra themselves
@@ -1085,6 +1147,7 @@ impl<F: Real> Model<F> {
             d_dut: upf(&vec![0.0; ne.max(1) * nth]),
             d_du10: upf(&vec![0.0; np]),
             d_du10d: upf(&vec![0.0; np]),
+            d_dlnb: upf(&vec![0.0; np]),
             d_dpar: upd(&dpar),
             d_dtauhf: upd(&dtab),
             d_dhs: upf(&vec![0.0; np]),
@@ -1222,6 +1285,14 @@ impl<F: Real> Model<F> {
             d_ice: upf(&rs.ice),
             d_d50,
             d_psic,
+            d_lnb: upf(&vec![0.0; np]),
+            bdu: cfg.betadu.as_ref().map(|b| BduState {
+                prev: None,
+                r0: vec![0.0; np],
+                r1: vec![0.0; np],
+                udot: vec![0.0; np],
+                dcoef: tl_dcoef.clone().unwrap_or_else(|| vec![0.0; b.knots.len()]),
+            }),
             d_ust: upf(&vec![0.0; np]),
             d_dtdyn: upf(&vec![0.0; np]),
             tl,
@@ -1667,11 +1738,17 @@ impl<F: Real> Model<F> {
                 if !need {
                     break;
                 }
-                if !f.advance()? {
+                // (a record read ahead for BETAMAX(dU/dt) is the next one)
+                if f.next.is_none() && !f.advance()? {
                     bail!("wind file ends before {t0}");
                 }
                 let (t, flds) = f.next.take().unwrap();
                 if self.twn.is_some() {
+                    if let (Some(b), Some(t0)) = (self.bdu.as_mut(), self.tw0) {
+                        if t0 < self.twn.expect("TWN") {
+                            b.prev = Some((t0, record_speeds(&self.w0.0, &self.w0.1)));
+                        }
+                    }
                     self.tw0 = self.twn;
                     std::mem::swap(&mut self.w0, &mut self.wnx);
                 } else {
@@ -1683,6 +1760,9 @@ impl<F: Real> Model<F> {
                 changed = true;
             }
             if changed {
+                if self.bdu.is_some() && f.next.is_none() {
+                    f.advance()?;
+                }
                 self.wind_coefficients();
             }
         }
@@ -1840,6 +1920,32 @@ impl<F: Real> Model<F> {
         self.d_uai = self.upd(&uai);
         self.d_ud0 = self.upf(&ud0);
         self.d_udi = self.upf(&udi);
+        if self.bdu.is_some() {
+            self.wind_trends();
+        }
+    }
+
+    /// `BETAMAX(dU/dt)`: the trends of the wind speed at `TW0` and `TWN`
+    /// from the record before `TW0`, those at `TW0` and `TWN` and the record
+    /// after `TWN` read ahead (in the reader of the wind file), with the
+    /// factor of the wind speeds ([`Config::wind_factor`]).
+    fn wind_trends(&mut self) {
+        let (Some(t0), Some(tn)) = (self.tw0, self.twn) else { return };
+        let fac = self.cfg.wind_factor;
+        let sp = |v: &[f32]| -> Vec<f64> { v.iter().map(|&x| x as f64 * fac).collect() };
+        let s0 = sp(&record_speeds(&self.w0.0, &self.w0.1));
+        let sn = sp(&record_speeds(&self.wnx.0, &self.wnx.1));
+        let ahead = self.wnd.as_ref().and_then(|f| f.next.as_ref()).map(|(t, v)| (*t, sp(&record_speeds(&v[0], &v[1]))));
+        let b = self.bdu.as_mut().expect("BETAMAX(dU/dt)");
+        let prev = b.prev.as_ref().filter(|(t, _)| *t < t0).map(|(t, v)| (t.secs() as f64, sp(v)));
+        let secs = |t: Time| t.secs() as f64;
+        if tn <= t0 {
+            b.r0 = crate::sources::dudt_record(prev.as_ref().map(|(t, v)| (*t, &v[..])), (secs(t0), &s0), None);
+            b.r1 = b.r0.clone();
+            return;
+        }
+        b.r0 = crate::sources::dudt_record(prev.as_ref().map(|(t, v)| (*t, &v[..])), (secs(t0), &s0), Some((secs(tn), &sn)));
+        b.r1 = crate::sources::dudt_record(Some((secs(t0), &s0)), (secs(tn), &sn), ahead.as_ref().map(|(t, v)| (secs(*t), &v[..])));
     }
 
     /// `W3UWND`: the wind of the step, relative to the current of the step.
@@ -1905,6 +2011,44 @@ impl<F: Real> Model<F> {
                 tl.d_du10d = hd;
             }
         }
+        if self.bdu.is_some() {
+            self.update_lnb(rd as f64);
+        }
+    }
+
+    /// `BETAMAX(dU/dt)` in the step: the trend of the wind speed at the
+    /// nodes, interpolated between `TW0` and `TWN` with the factor `rd` of
+    /// the wind speed, the extra `ln BETAMAX` of the node and, in a tangent
+    /// run, its tangent: along `BETADU<k>` the hat function `k` of the trend;
+    /// along `WIND` the derivative of the curve times the change of the
+    /// trend, which a relative change of the forcing wind constant in time
+    /// (weighted by [`Model::set_wind_mask`]) makes the trend times that
+    /// change.
+    fn update_lnb(&mut self, rd: f64) {
+        let bd = self.cfg.betadu.as_ref().expect("BETAMAX(dU/dt)");
+        let b = self.bdu.as_mut().expect("BETAMAX(dU/dt)");
+        let (r0, r1) = (&b.r0, &b.r1);
+        b.udot.par_iter_mut().enumerate().for_each(|(i, u)| *u = (1.0 - rd) * r0[i] + rd * r1[i]);
+        let udot = &b.udot;
+        let lnb: Vec<f64> = udot.par_iter().map(|&r| bd.ln(r)).collect();
+        let dlnb: Option<Vec<f64>> = self.tl.as_ref().map(|tl| {
+            let (wind, mask, dc) = (tl.wind, self.wind_mask.as_deref(), &b.dcoef);
+            udot.par_iter()
+                .enumerate()
+                .map(|(i, &r)| {
+                    let mut v: f64 = dc.iter().enumerate().map(|(k, d)| d * crate::sources::hat_phi(&bd.knots, r, k)).sum();
+                    if wind {
+                        v += bd.dln(r) * r * mask.map_or(1.0, |m| m[i]);
+                    }
+                    v
+                })
+                .collect()
+        });
+        self.d_lnb = self.upd(&lnb);
+        if let Some(d) = dlnb {
+            let h = self.upd(&d);
+            self.tl.as_mut().expect("the tangent").d_dlnb = h;
+        }
     }
 
     /// `W3SRCE` at every node with `MAPSTA = 1` (call after the propagation).
@@ -1926,13 +2070,15 @@ impl<F: Real> Model<F> {
             ice: &self.d_ice,
             d50: &self.d_d50,
             psic: &self.d_psic,
+            lnb: &self.d_lnb,
             nflag: &self.d_nflag,
             ust: &self.d_ust,
             dtdyn: &self.d_dtdyn,
         };
         match self.tl.as_ref() {
             Some(tl) => {
-                let targs = TangentArgs { vad: &tl.d_vad, du10: &tl.d_du10, du10d: &tl.d_du10d, dpar: &tl.d_dpar, dtauhf: &tl.d_dtauhf };
+                let targs =
+                    TangentArgs { vad: &tl.d_vad, du10: &tl.d_du10, du10d: &tl.d_du10d, dlnb: &tl.d_dlnb, dpar: &tl.d_dpar, dtauhf: &tl.d_dtauhf };
                 k.launch_tl(&self.client, &args, &targs, self.cfg.dtg, self.np, self.nk, self.nth);
                 // the ice and reflection step and its tangent (the value
                 // is the value kernel's to the bit)
@@ -3478,10 +3624,11 @@ impl<F: Real> Model<F> {
         let nflag: Vec<u32> = idx.iter().map(|&i| nflag_all[i]).collect();
         let (wn, cg) = (sel_k(&self.d_wn), sel_k(&self.d_cg));
         let (dw, u10, u10d, ice) = (sel(&self.d_dw), sel(&self.d_u10), sel(&self.d_u10d), sel(&self.d_ice));
-        let (d50, psic) = (sel(&self.d_d50), sel(&self.d_psic));
+        let (d50, psic, lnb) = (sel(&self.d_d50), sel(&self.d_psic), sel(&self.d_lnb));
         let zeros = vec![0.0; n];
         let (d_wn, d_cg, d_dw, d_u10, d_u10d, d_ice, d_d50, d_psic) =
             (self.upd(&wn), self.upd(&cg), self.upd(&dw), self.upd(&u10), self.upd(&u10d), self.upd(&ice), self.upd(&d50), self.upd(&psic));
+        let d_lnb = self.upd(&lnb);
         let d_nflag = self.client.create_from_slice(u32::as_bytes(&nflag));
         let run = |v: &[f64], dv: Option<&[f64]>| -> (Vec<f64>, Option<Vec<f64>>) {
             let (d_va, d_ust, d_dt) = (self.upd(&to_k(v)), self.upd(&zeros), self.upd(&zeros));
@@ -3495,6 +3642,7 @@ impl<F: Real> Model<F> {
                 ice: &d_ice,
                 d50: &d_d50,
                 psic: &d_psic,
+                lnb: &d_lnb,
                 nflag: &d_nflag,
                 ust: &d_ust,
                 dtdyn: &d_dt,
@@ -3509,7 +3657,7 @@ impl<F: Real> Model<F> {
                     let (d_du, d_dud) = (self.upd(&zeros), self.upd(&zeros));
                     let d_dpar = self.upd(&vec![0.0; crate::sources::NPAR]);
                     let d_dtab = self.upd(&vec![0.0; self.src_ntab]);
-                    let targs = TangentArgs { vad: &d_vad, du10: &d_du, du10d: &d_dud, dpar: &d_dpar, dtauhf: &d_dtab };
+                    let targs = TangentArgs { vad: &d_vad, du10: &d_du, du10d: &d_dud, dlnb: &d_du, dpar: &d_dpar, dtauhf: &d_dtab };
                     k.launch_tl(&self.client, &args, &targs, self.cfg.dtg, n, nk, nth);
                     (to_n(&self.download_f64(&d_va)), Some(to_n(&self.download_f64(&d_vad))))
                 }
@@ -3562,6 +3710,7 @@ impl<F: Real> Model<F> {
                     ice: &d_ice,
                     d50: &d_d50,
                     psic: &d_psic,
+                    lnb: &d_lnb,
                     nflag: &d_nflag,
                     ust: &d_ust,
                     dtdyn: &d_dt,
@@ -3570,7 +3719,7 @@ impl<F: Real> Model<F> {
                 let (d_du, d_dud) = (self.upd(&zeros), self.upd(&zeros));
                 let d_dpar = self.upd(&vec![0.0; crate::sources::NPAR]);
                 let d_dtab = self.upd(&vec![0.0; self.src_ntab]);
-                let targs = TangentArgs { vad: &d_vad, du10: &d_du, du10d: &d_dud, dpar: &d_dpar, dtauhf: &d_dtab };
+                let targs = TangentArgs { vad: &d_vad, du10: &d_du, du10d: &d_dud, dlnb: &d_du, dpar: &d_dpar, dtauhf: &d_dtab };
                 k2.launch_tl(&self.client, &args, &targs, self.cfg.dtg, n, nk, nth);
                 let o = to_n(&self.download_f64(&d_vad));
                 for (j, amp) in amps.iter_mut().enumerate() {
@@ -4107,6 +4256,12 @@ impl<F: Real> Model<F> {
     pub fn tangent_outputs(&self) -> Option<(Vec<f32>, f64)> {
         let (dhs, _, de) = self.tangent_outputs_f64()?;
         Some((dhs.iter().map(|&x| x as f32).collect(), de))
+    }
+
+    /// With `BETAMAX(dU/dt)` ([`Config::betadu`]), the trend of the speed of
+    /// the forcing wind at the nodes in the last step (m/s per hour).
+    pub fn wind_trend(&self) -> Option<&[f64]> {
+        self.bdu.as_ref().map(|b| &b.udot[..])
     }
 
     /// [`Model::tangent_outputs`] in double precision, with the tangent of

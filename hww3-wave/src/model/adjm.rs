@@ -303,6 +303,7 @@ impl<F: Real> Model<F> {
                 d_dut: e(ne * nth),
                 d_du10: e(np),
                 d_du10d: e(np),
+                d_dlnb: e(np),
                 d_dpar: e(1),
                 d_dtauhf: e(1),
                 d_dhs: e(np),
@@ -477,6 +478,10 @@ pub struct Snap {
     twn: Option<Time>,
     w0: (Vec<f32>, Vec<f32>),
     wnx: (Vec<f32>, Vec<f32>),
+    /// With `BETAMAX(dU/dt)`, the record of the wind file before `tw0` (its
+    /// time and speeds); `None` in a state read from disk, which finds it in
+    /// the file.
+    wprev: Option<(Time, Vec<f32>)>,
     tbpi0: Option<Time>,
     tbpin: Option<Time>,
     bbpi0: Vec<f32>,
@@ -489,6 +494,7 @@ impl Snap {
         8 * (self.va.len() + self.wn.len() + self.cg.len() + self.icef.len())
             + 4 * (self.dw.len() + self.wlv.len() + self.mapsta.len() + self.mapst2.len() + self.ice_c.len())
             + 4 * (self.c0.0.len() * 4 + self.w0.0.len() * 4 + self.bbpi0.len() + self.bbpin.len())
+            + self.wprev.as_ref().map_or(0, |(_, v)| 4 * v.len())
             + self.uq_bb.as_ref().map_or(0, |(a, b)| 8 * (a.len() + b.len()))
     }
 
@@ -496,6 +502,23 @@ impl Snap {
     pub fn time(&self) -> Time {
         self.time
     }
+}
+
+/// The record of the wind file `p` before `tw0`: its time and wind speeds
+/// (for `BETAMAX(dU/dt)` after a state read from disk); `None` at the start
+/// of the file or without `tw0`.
+fn wind_record_before(p: &PathBuf, tw0: Option<Time>) -> Result<Option<(Time, Vec<f32>)>> {
+    let Some(t0) = tw0 else { return Ok(None) };
+    let mut f = Fields::open(p)?;
+    let mut last = None;
+    while f.advance()? {
+        let (t, v) = f.next.take().expect("a record");
+        if t >= t0 {
+            break;
+        }
+        last = Some((t, v));
+    }
+    Ok(last.map(|(t, v)| (t, record_speeds(&v[0], &v[1]))))
 }
 
 /// A forcing file reopened and read up to the record of time `until` (none:
@@ -553,6 +576,10 @@ pub struct StepBar {
     /// coefficients of `BETAMAX(U)` ([`crate::cuda_adj::NPB`] values, summed
     /// over the nodes and the steps).
     pub par: Vec<f64>,
+    /// Cotangents of the coefficients `d_k` of `BETAMAX(dU/dt)`
+    /// ([`crate::sources::BU_MAXK`] values, summed over the nodes and the
+    /// steps; zeros without it).
+    pub bdu: Vec<f64>,
     /// Time of the adjoint of the source terms, of the propagation and of the
     /// recomputed steps (s).
     pub secs: [f64; 3],
@@ -645,6 +672,29 @@ impl StepBar {
             }
         }
     }
+
+    /// `BETAMAX(dU/dt)` (`bd`): the cotangents of its coefficients from
+    /// those of the source terms of the nodes `i0 ..` of a step (`pb`), the
+    /// trends `udot` of the step (all the nodes) and `BETAMAX` of the run
+    /// `bbeta`. With it on, `pb[0] bbeta` is the cotangent of `ln BETAMAX` of
+    /// the node, so that of `d_k` is its sum times the hat function `k` of
+    /// the trend; with [`StepBar::fields`], the cotangent of a relative
+    /// change of the forcing wind gets that of the trend it scales.
+    fn add_betadu(&mut self, i0: usize, pb: &[f64], udot: &[f64], bbeta: f64, bd: &crate::sources::BetaDu) {
+        use crate::cuda_adj::NPB;
+        let nb = pb.len() / NPB;
+        let nk = bd.knots.len();
+        for i in 0..nb {
+            let g = pb[i * NPB] * bbeta;
+            let r = udot[i0 + i];
+            for k in 0..nk {
+                self.bdu[k] += g * crate::sources::hat_phi(&bd.knots, r, k);
+            }
+            if let Some(f) = self.fields.as_mut() {
+                f.wind[i0 + i] += g * bd.dln(r) * r;
+            }
+        }
+    }
 }
 
 /// The names of the parts of [`StepBar::parts`]: the restore of the
@@ -659,6 +709,7 @@ impl StepBar {
     pub fn new() -> StepBar {
         StepBar {
             par: vec![0.0; crate::cuda_adj::NPB],
+            bdu: vec![0.0; crate::sources::BU_MAXK],
             secs: [0.0; 3],
             secs_runs: [0.0; 3],
             icef: vec![],
@@ -949,6 +1000,7 @@ impl<F: Real> Model<F> {
             twn: self.twn,
             w0: self.w0.clone(),
             wnx: self.wnx.clone(),
+            wprev: self.bdu.as_ref().and_then(|b| b.prev.clone()),
             tbpi0: self.tbpi0,
             tbpin: self.tbpin,
             bbpi0: self.bbpi0.clone(),
@@ -1020,11 +1072,23 @@ impl<F: Real> Model<F> {
         if let Some(p) = &inp.wind {
             let mut f = reopen(p, s.twn, false)?;
             f.next = None;
+            // BETAMAX(dU/dt): the record after TWN read ahead, as the run
+            // holds it, and the record before TW0
+            if self.bdu.is_some() && s.twn.is_some() {
+                f.advance()?;
+            }
             self.wnd = Some(f);
             self.tw0 = s.tw0;
             self.twn = s.twn;
             self.w0 = s.w0.clone();
             self.wnx = s.wnx.clone();
+            if self.bdu.is_some() {
+                let prev = match &s.wprev {
+                    Some(w) => Some(w.clone()),
+                    None => wind_record_before(p, s.tw0)?,
+                };
+                self.bdu.as_mut().expect("BETAMAX(dU/dt)").prev = prev;
+            }
             if s.twn.is_some() {
                 self.wind_coefficients();
             }
@@ -1138,7 +1202,16 @@ impl<F: Real> Model<F> {
         } else {
             bar.add_source(0, pb, &[], &[], &[], &[]);
         }
+        self.add_betadu_bar(bar, 0, pb);
         Ok(())
+    }
+
+    /// With `BETAMAX(dU/dt)`, [`StepBar::add_betadu`] for the nodes `i0 ..`
+    /// of the step (the trends of the step as [`Model::prepare`] left them).
+    pub(crate) fn add_betadu_bar(&self, bar: &mut StepBar, i0: usize, pb: &[f64]) {
+        if let (Some(b), Some(bd), Some(t)) = (self.bdu.as_ref(), self.cfg.betadu.as_ref(), self.src_tables.as_ref()) {
+            bar.add_betadu(i0, pb, &b.udot, t.par[crate::sources::P_BBETA], bd);
+        }
     }
 
     /// The tangent of the wind speed and direction of the step the source
@@ -1340,6 +1413,7 @@ impl<F: Real> Model<F> {
                 ice: self.dptr(&self.d_ice),
                 d50: self.dptr(&self.d_d50),
                 psic: self.dptr(&self.d_psic),
+                lnb: self.dptr(&self.d_lnb),
                 nflag: self.dptr(&self.d_nflag),
             };
             // with the ice step and the reflection: ICEF at the start of the step
@@ -1506,6 +1580,7 @@ impl<F: Real> Model<F> {
                 ice: self.dptr(&self.d_ice),
                 d50: self.dptr(&self.d_d50),
                 psic: self.dptr(&self.d_psic),
+                lnb: self.dptr(&self.d_lnb),
                 nflag: self.dptr(&self.d_nflag),
             };
             let x = st.alloc_zeros::<f64>(n)?;
@@ -1734,6 +1809,7 @@ impl<F: Real> Model<F> {
             ice: self.dptr(&self.d_ice),
             d50: self.dptr(&self.d_d50),
             psic: self.dptr(&self.d_psic),
+            lnb: self.dptr(&self.d_lnb),
             nflag: self.dptr(&self.d_nflag),
         };
         let (pva, pust, pdt) = (self.dptr(&self.d_va), self.dptr(&self.d_ust), self.dptr(&self.d_dtdyn));
@@ -2064,7 +2140,7 @@ impl<F: Real> Model<F> {
             write_raw(dir, "field_wind.f64", &f.wind)?;
             write_raw(dir, "field_wdir.f64", &f.wdir)?;
         }
-        let j = serde_json::json!({"time": time_json(t), "np": self.np, "nk": self.nk, "nth": self.nth, "par": bar.par});
+        let j = serde_json::json!({"time": time_json(t), "np": self.np, "nk": self.nk, "nth": self.nth, "par": bar.par, "betadu": bar.bdu});
         std::fs::write(dir.join("bar.json"), serde_json::to_string_pretty(&j)?)?;
         Ok(())
     }
@@ -2088,6 +2164,11 @@ impl<F: Real> Model<F> {
                 *b = x.as_f64().unwrap_or(0.0);
             }
         }
+        if let Some(p) = j["betadu"].as_array() {
+            for (b, x) in bar.bdu.iter_mut().zip(p) {
+                *b = x.as_f64().unwrap_or(0.0);
+            }
+        }
         if dir.join("icefb.f64").exists() {
             bar.icef = read_raw(dir, "icefb.f64")?;
         }
@@ -2108,7 +2189,10 @@ impl<F: Real> Model<F> {
     /// `BETAMAX` (for the tangent of `BETAMAX`, laid out as the table). On a
     /// structured grid with boundary data that depend on the state
     /// ([`Model::uq_boundary_test_data`]), the boundary data along their
-    /// tangents are one more direction.
+    /// tangents are one more direction; with `BETAMAX(dU/dt)`, a random
+    /// change of the coefficients of its curve and a relative change of the
+    /// forcing wind at every node (which changes the trend of the speed as
+    /// well) are two more.
     #[allow(clippy::too_many_arguments)]
     pub fn adj_step_check(&mut self, inp: &Inputs, nsteps: usize, k1: usize, dtauhf: &[f64], tight: Option<bool>, lean: Option<bool>, batch: usize) -> Result<serde_json::Value> {
         use crate::sources::{NPAR, P_BBETA, P_BT_N, P_SDBC2, P_SDSC2, P_SNLC1};
@@ -2150,6 +2234,17 @@ impl<F: Real> Model<F> {
         if dbb.is_some() {
             classes.push("boundary");
         }
+        // BETAMAX(dU/dt): random coefficients of its curve, and the forcing
+        // wind (relative change at every node), whose tangent changes the
+        // trend too
+        let rbd = match self.cfg.betadu.as_ref() {
+            Some(b) => {
+                classes.push("BETADU");
+                classes.push("WIND");
+                rng.vec(b.knots.len(), -1.0, 1.0)
+            }
+            None => vec![],
+        };
         let mut rhs = vec![];
         let mut t_tl = 0.0;
         for &name in &classes {
@@ -2169,14 +2264,18 @@ impl<F: Real> Model<F> {
                 _ => {}
             }
             self.restore(&s0, inp)?;
+            if let Some(b) = self.bdu.as_mut() {
+                b.dcoef = if name == "BETADU" { rbd.clone() } else { vec![0.0; rbd.len()] };
+            }
             let tl = Tangent {
-                wind: false,
+                wind: name == "WIND",
                 d_vad: self.upd(&dv),
                 d_dac: e(np * nth),
                 d_dac2: e(np * nth),
                 d_dut: e(ne * nth),
                 d_du10: self.upd(&vec![0.0; np]),
                 d_du10d: self.upd(&vec![0.0; np]),
+                d_dlnb: self.upd(&vec![0.0; np]),
                 d_dpar: self.upd(&dpar),
                 d_dtauhf: self.upd(&dtab),
                 d_dhs: e(np),
@@ -2216,10 +2315,15 @@ impl<F: Real> Model<F> {
             free0 as f64 / 1e9,
             crate::cuda_adj::free_mem() as f64 / 1e9
         );
+        if let Some(b) = self.bdu.as_mut() {
+            b.dcoef = vec![0.0; rbd.len()];
+        }
         self.restore(&s0, inp)?;
         let mut ab = st.clone_htod(&ybar)?;
         let t = std::time::Instant::now();
-        let (bar, held) = self.adjoint_run(&k, inp, nsteps, k1, &mut ab, &|_| Ok(None))?;
+        // the cotangent of the wind per node for the direction WIND
+        let bar0 = if rbd.is_empty() { None } else { Some(self.step_bar(true)) };
+        let (bar, held, _) = self.adjoint_window(&k, inp, WindowEnd::Steps(nsteps), k1, &mut ab, &|_| Ok(None), bar0)?;
         let t_adj = t.elapsed().as_secs_f64();
         let t_fwd = t_tl / classes.len() as f64;
         self.tl = saved;
@@ -2249,6 +2353,8 @@ impl<F: Real> Model<F> {
                     (Some(b), Some((d0, dn))) => dot(&st.clone_dtoh(&b.b0)?, d0) + dot(&st.clone_dtoh(&b.bn)?, dn),
                     _ => bail!("no cotangents of the boundary data"),
                 },
+                "BETADU" => dot(&bar.bdu[..rbd.len()], &rbd),
+                "WIND" => bar.fields.as_ref().map_or(0.0, |f| f.wind.iter().sum()),
                 _ => dot(&bar.icef, &dicef),
             };
             let rel = (l - r).abs() / r.abs().max(1e-300);
@@ -2510,6 +2616,7 @@ impl<F: Real> Model<F> {
             twn: json_otime(&j["twn"])?,
             w0: (read_raw(dir, "w0x.f32")?, read_raw(dir, "w0y.f32")?),
             wnx: (read_raw(dir, "wnx.f32")?, read_raw(dir, "wny.f32")?),
+            wprev: None,
             tbpi0: json_otime(&j["tbpi0"])?,
             tbpin: json_otime(&j["tbpin"])?,
             bbpi0: read_raw(dir, "bbpi0.f32")?,

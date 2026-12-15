@@ -2005,8 +2005,22 @@ pub const P_RO: usize = 157;
 pub const P_DSIP: usize = 173;
 /// Largest `NK` of [`P_DSIP`].
 pub const MAX_DSIP: usize = 64;
+/// `BETAMAX` depending on the trend of the wind speed (`BETAMAX(dU/dt)`,
+/// [`BetaDu`]): number of knots (0: off). With knots `R_0 < ... < R_{n-1}`
+/// (m/s per hour) and coefficients `d_k`, `ln BETAMAX` of the node gains
+/// `sum_k d_k psi_k(R)`, with `R` the trend of the speed of the forcing wind
+/// at the node and step and `psi_k` the hat functions of the knots (as
+/// those of [`P_BU_NK`]). The kernels get that sum per node as the extra
+/// `ln BETAMAX` of [`crate::srce::SrceArgs::lnb`]; they read only this
+/// count, which makes them give the cotangent of `ln BETAMAX` of the node.
+pub const P_BD_NK: usize = P_DSIP + MAX_DSIP;
+/// Knots of `BETAMAX(dU/dt)` (m/s per hour), [`BU_MAXK`] entries.
+pub const P_BD_KNOT: usize = P_BD_NK + 1;
+/// Coefficients `d_k` of `BETAMAX(dU/dt)` (in `ln BETAMAX`), [`BU_MAXK`]
+/// entries.
+pub const P_BD_COEF: usize = P_BD_KNOT + BU_MAXK;
 /// Number of scalar parameters.
-pub const NPAR: usize = P_DSIP + MAX_DSIP;
+pub const NPAR: usize = P_BD_COEF + BU_MAXK;
 
 /// The parameters and tables of [`SrcePar`] laid out for the GPU source
 /// kernel: scalars at the `P_*` indices, per-frequency factors, the
@@ -2135,6 +2149,87 @@ impl BetaU {
     }
 }
 
+/// Hat function `k` of the increasing `knots` at `x`: piecewise linear, 1 at
+/// knot `k`, 0 at the others, constant below the first knot and above the
+/// last, so that the functions add up to 1 (as [`crate::srce`] evaluates
+/// those of `BETAMAX(U)`).
+pub fn hat_phi(knots: &[f64], x: f64, k: usize) -> f64 {
+    let n = knots.len();
+    let xc = x.max(knots[0]).min(knots[n - 1]);
+    if xc >= knots[k] {
+        if k + 1 < n {
+            ((knots[k + 1] - xc) / (knots[k + 1] - knots[k])).max(0.0)
+        } else {
+            1.0
+        }
+    } else if k > 0 {
+        ((xc - knots[k - 1]) / (knots[k] - knots[k - 1])).max(0.0)
+    } else {
+        1.0
+    }
+}
+
+/// Derivative with respect to `x` of [`hat_phi`] (0 beyond the end knots).
+pub fn hat_dphi(knots: &[f64], x: f64, k: usize) -> f64 {
+    let n = knots.len();
+    if x <= knots[0] || x >= knots[n - 1] {
+        return 0.0;
+    }
+    if x >= knots[k] {
+        if k + 1 < n && x < knots[k + 1] {
+            -1.0 / (knots[k + 1] - knots[k])
+        } else {
+            0.0
+        }
+    } else if k > 0 && x > knots[k - 1] {
+        1.0 / (knots[k] - knots[k - 1])
+    } else {
+        0.0
+    }
+}
+
+/// `BETAMAX(dU/dt)`: `ln BETAMAX` gains `sum_k d_k psi_k(R)` at each node
+/// and step, with `psi_k` the hat functions of the knots ([`hat_phi`]; m/s
+/// per hour, constant below the first knot and above the last, adding up to
+/// 1) and `R` the trend of the speed of the forcing wind at the node: the
+/// centred difference of the speeds of the records around each record of
+/// the wind file (one-sided at its ends), interpolated linearly in time
+/// between the two records around the step. With both `BETAMAX(U)` and
+/// `BETAMAX(dU/dt)` the factors multiply; the tail-stress tables are the
+/// grid `b0`, `db`, `n` of both.
+#[derive(Clone, Debug)]
+pub struct BetaDu {
+    /// Knots (m/s per hour), increasing, at most [`BU_MAXK`].
+    pub knots: Vec<f64>,
+    /// Coefficients `d_k` of `ln BETAMAX`, one per knot.
+    pub coefs: Vec<f64>,
+    /// First `BETAMAX` of the tables.
+    pub b0: f64,
+    /// Step of `BETAMAX` between the tables.
+    pub db: f64,
+    /// Number of tables.
+    pub n: usize,
+}
+
+impl BetaDu {
+    /// From `KNOTS:COEFS` (comma-separated lists; `COEFS` may be left empty
+    /// for zeros) and the grid of the tables `B0:DB:N`, as [`BetaU::parse`].
+    pub fn parse(s: &str, grid: &str) -> Result<BetaDu> {
+        let b = BetaU::parse(s, grid).map_err(|e| anyhow::anyhow!("BETAMAX(dU/dt): {e}"))?;
+        Ok(BetaDu { knots: b.knots, coefs: b.coefs, b0: b.b0, db: b.db, n: b.n })
+    }
+
+    /// `ln BETAMAX(dU/dt) - ln BETAMAX_0` at the trend `r` (m/s per hour).
+    pub fn ln(&self, r: f64) -> f64 {
+        (0..self.knots.len()).map(|k| self.coefs[k] * hat_phi(&self.knots, r, k)).sum()
+    }
+
+    /// Its derivative with respect to `r`.
+    pub fn dln(&self, r: f64) -> f64 {
+        (0..self.knots.len()).map(|k| self.coefs[k] * hat_dphi(&self.knots, r, k)).sum()
+    }
+}
+
 /// Set `BETAMAX(U)` in the tables of the source kernel: the knots and
 /// coefficients, and with `SINTABLE = 1` the tail-stress tables and their
 /// derivatives in `BETAMAX` at the grid of `bu`, laid out as the `n` tables
@@ -2156,6 +2251,55 @@ pub fn betau_tables(q: &SrcePar, t: &mut SrceTables, bu: &BetaU) -> Result<()> {
     if bmin < bu.b0 || bmax > top {
         bail!("BETAMAX(U) from {bmin} to {bmax} outside the tables ({} to {top})", bu.b0);
     }
+    beta_grid_tables(q, t, bu.b0, bu.db, bu.n)
+}
+
+/// `BETAMAX(dU/dt)` ([`BetaDu`]) in the tables of the source kernel: the
+/// knots and coefficients ([`P_BD_NK`]) and, with `SINTABLE = 1`, the
+/// tail-stress tables in `BETAMAX` at the grid of `bd` as [`betau_tables`]
+/// makes them (kept if `BETAMAX(U)`, `bu`, made them already: the grids
+/// must then be the same). The range of `BETAMAX` checked against the
+/// tables is that of both factors.
+pub fn betadu_tables(q: &SrcePar, t: &mut SrceTables, bd: &BetaDu, bu: Option<&BetaU>) -> Result<()> {
+    let nk = bd.knots.len();
+    t.par[P_BD_NK] = nk as f64;
+    t.par[P_BD_KNOT..P_BD_KNOT + nk].copy_from_slice(&bd.knots);
+    t.par[P_BD_COEF..P_BD_COEF + nk].copy_from_slice(&bd.coefs);
+    let b = t.par[P_BBETA];
+    let span = |c: &[f64]| (c.iter().cloned().fold(0.0, f64::min), c.iter().cloned().fold(0.0, f64::max));
+    let (lo_d, hi_d) = span(&bd.coefs);
+    let (lo_u, hi_u) = bu.map_or((0.0, 0.0), |u| span(&u.coefs));
+    let (bmin, bmax) = (b * (lo_u + lo_d).exp(), b * (hi_u + hi_d).exp());
+    eprintln!(
+        "sources: BETAMAX(dU/dt) = {b} exp(sum d_k psi_k(dU/dt)){}, knots {:?} m/s per hour, d {:?}, BETAMAX from {bmin:.4} to {bmax:.4}",
+        if bu.is_some() { " times the factor of BETAMAX(U)" } else { "" },
+        bd.knots,
+        bd.coefs
+    );
+    if t.par[P_SINTABLE] <= 0.0 {
+        return Ok(());
+    }
+    if let Some(u) = bu {
+        if (u.b0, u.db, u.n) != (bd.b0, bd.db, bd.n) {
+            bail!("BETAMAX(U) and BETAMAX(dU/dt) with different grids of tables");
+        }
+    }
+    let top = bd.b0 + (bd.n - 1) as f64 * bd.db;
+    if bmin < bd.b0 || bmax > top {
+        bail!("BETAMAX(dU/dt) from {bmin} to {bmax} outside the tables ({} to {top})", bd.b0);
+    }
+    if t.par[P_BT_N] >= 2.0 {
+        return Ok(());
+    }
+    beta_grid_tables(q, t, bd.b0, bd.db, bd.n)
+}
+
+/// The tail-stress tables at `BETAMAX = b0 + m db`, `m = 0 .. n-1`, then
+/// their derivatives in `BETAMAX`, in place of the table of `P_BBETA`
+/// ([`P_BT_N`] .. [`P_BT_STRIDE`]).
+fn beta_grid_tables(q: &SrcePar, t: &mut SrceTables, b0: f64, db: f64, n: usize) -> Result<()> {
+    let bu = BetaU { knots: vec![], coefs: vec![], b0, db, n };
+    let top = bu.b0 + (bu.n - 1) as f64 * bu.db;
     let p = &q.st;
     let st = p.tables.as_ref().ok_or_else(|| anyhow::anyhow!("no stress tables"))?;
     let t0 = std::time::Instant::now();
@@ -2190,9 +2334,16 @@ pub fn par_index(name: &str) -> Result<usize> {
         "SDSC2" => P_SDSC2,
         "NLPROP" => P_SNLC1,
         "BJGAM" => P_SDBC2,
-        _ => match name.strip_prefix("BETAU").and_then(|k| k.parse::<usize>().ok()) {
-            Some(k) if k < BU_MAXK => P_BU_COEF + k,
-            _ => bail!("unknown source parameter {name} (BETAMAX, SDSC2, NLPROP, BJGAM, BETAU0 .. BETAU{})", BU_MAXK - 1),
+        _ => match (
+            name.strip_prefix("BETAU").and_then(|k| k.parse::<usize>().ok()),
+            name.strip_prefix("BETADU").and_then(|k| k.parse::<usize>().ok()),
+        ) {
+            (Some(k), _) if k < BU_MAXK => P_BU_COEF + k,
+            (_, Some(k)) if k < BU_MAXK => P_BD_COEF + k,
+            _ => bail!(
+                "unknown source parameter {name} (BETAMAX, SDSC2, NLPROP, BJGAM, BETAU0 .. BETAU{0}, BETADU0 .. BETADU{0})",
+                BU_MAXK - 1
+            ),
         },
     })
 }
@@ -2521,4 +2672,75 @@ pub fn rebuild_stress_tables(p: &mut St4) -> Result<()> {
         tm.tauhft2 = h2;
     }
     Ok(())
+}
+
+/// The trend of the wind speed at a record of the wind file, per node (m/s
+/// per hour) for [`BetaDu`]: the centred difference
+/// `(|U_{n+1}| - |U_{n-1}|) / (t_{n+1} - t_{n-1})` of the speeds of the
+/// records around record `n`, one-sided (with record `n` itself) where one
+/// of them is missing at an end of the file, zero with neither. Each
+/// record is its time (s) and its speeds.
+pub fn dudt_record(prev: Option<(f64, &[f64])>, cur: (f64, &[f64]), next: Option<(f64, &[f64])>) -> Vec<f64> {
+    let (a, b) = match (prev, next) {
+        (Some(p), Some(n)) => (p, n),
+        (Some(p), None) => (p, cur),
+        (None, Some(n)) => (cur, n),
+        (None, None) => return vec![0.0; cur.1.len()],
+    };
+    let f = 3600.0 / (b.0 - a.0);
+    a.1.iter().zip(b.1).map(|(x, y)| (y - x) * f).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hats_add_up_to_one_and_are_flat_beyond_the_ends() {
+        let k = [-1.2, -0.6, 0.0, 0.6, 1.2];
+        for &x in &[-5.0, -1.2, -0.9, -0.6, -0.1, 0.0, 0.25, 0.6, 1.0, 1.2, 3.0] {
+            let s: f64 = (0..k.len()).map(|j| hat_phi(&k, x, j)).sum();
+            assert!((s - 1.0).abs() < 1e-15, "sum {s} at {x}");
+            let ds: f64 = (0..k.len()).map(|j| hat_dphi(&k, x, j)).sum();
+            if x <= k[0] || x >= k[4] {
+                assert_eq!(ds, 0.0);
+            }
+        }
+        assert_eq!(hat_phi(&k, -5.0, 0), 1.0);
+        assert_eq!(hat_phi(&k, 5.0, 4), 1.0);
+        assert_eq!(hat_phi(&k, 0.3, 2), 0.5);
+        assert_eq!(hat_phi(&k, 0.3, 3), 0.5);
+        // the slopes between the knots, and the values of a curve
+        assert!((hat_dphi(&k, 0.3, 2) + 1.0 / 0.6).abs() < 1e-12);
+        assert!((hat_dphi(&k, 0.3, 3) - 1.0 / 0.6).abs() < 1e-12);
+        let b = BetaDu { knots: k.to_vec(), coefs: vec![0.2, 0.1, 0.0, -0.1, -0.3], b0: 0.75, db: 0.25, n: 13 };
+        assert!((b.ln(-0.9) - 0.15).abs() < 1e-12);
+        assert!((b.ln(0.9) + 0.2).abs() < 1e-12);
+        assert!((b.ln(-4.0) - 0.2).abs() < 1e-12 && (b.ln(4.0) + 0.3).abs() < 1e-12);
+        assert!((b.dln(0.9) + 0.2 / 0.6).abs() < 1e-12);
+        assert_eq!(b.dln(2.0), 0.0);
+    }
+
+    #[test]
+    fn betadu_parse_and_names() {
+        let b = BetaDu::parse("-1.2,-0.6,0,0.6,1.2:", "0.75:0.25:13").unwrap();
+        assert_eq!(b.coefs, vec![0.0; 5]);
+        assert!(BetaDu::parse("0,-1:", "0.75:0.25:13").is_err());
+        assert_eq!(par_index("BETADU3").unwrap(), P_BD_COEF + 3);
+        assert_eq!(par_index("BETAU3").unwrap(), P_BU_COEF + 3);
+        assert!(par_index("BETADU10").is_err());
+        assert!(P_BD_NK >= P_DSIP + MAX_DSIP && NPAR == P_BD_COEF + BU_MAXK);
+    }
+
+    #[test]
+    fn wind_trend_at_a_record() {
+        let (u0, u1, u2) = ([5.0, 10.0], [6.0, 10.0], [8.0, 7.0]);
+        // centred over two hours
+        let d = dudt_record(Some((0.0, &u0)), (3600.0, &u1), Some((7200.0, &u2)));
+        assert_eq!(d, vec![1.5, -1.5]);
+        // one-sided at the ends of the file
+        assert_eq!(dudt_record(None, (0.0, &u0), Some((3600.0, &u1))), vec![1.0, 0.0]);
+        assert_eq!(dudt_record(Some((3600.0, &u1)), (7200.0, &u2), None), vec![2.0, -3.0]);
+        assert_eq!(dudt_record(None, (0.0, &u0), None), vec![0.0, 0.0]);
+    }
 }

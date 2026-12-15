@@ -10,7 +10,7 @@
 //! hww3-src check-ice-tl HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--h H] [--units N]
 //! hww3-src adj-ice HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--units N]
 //! hww3-src check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn]
-//! hww3-src adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS [--betau-grid B0:DB:N]] [--masks M1,M2,...]
+//! hww3-src adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M1,M2,...]
 //! hww3-src adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]
 //! hww3-src tables BASE.params [OTHER.params ...]
 //! hww3-src params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+NAME:F]
@@ -281,7 +281,7 @@ fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: us
         client.create_from_slice(F::as_bytes(&w))
     };
     let (d_va, d_wn, d_cg, d_dw, d_u10, d_u10d, d_ice) = (up(&va), up(&wn), up(&cg), up(&dw), up(&u10), up(&u10d), up(&ice));
-    let (d_d50, d_psic) = (up(&d50), up(&psic));
+    let (d_d50, d_psic, d_lnb) = (up(&d50), up(&psic), up(&vec![0.0; n]));
     let d_nflag = client.create_from_slice(u32::as_bytes(&vec![4u32; n]));
     let (d_ust, d_dtdyn) = (up(&vec![0.0; n]), up(&vec![0.0; n]));
     let args = SrceArgs {
@@ -294,6 +294,7 @@ fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: us
         ice: &d_ice,
         d50: &d_d50,
         psic: &d_psic,
+        lnb: &d_lnb,
         nflag: &d_nflag,
         ust: &d_ust,
         dtdyn: &d_dtdyn,
@@ -393,12 +394,14 @@ fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: us
 /// `BETAMAX(U)`): `<adjoint(y), x>` against `<y, tangent(x)>` over all the
 /// nodes and node by node.
 #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
-fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, masks: &[u32]) -> Result<()> {
+fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, betadu: Option<(String, String)>, masks: &[u32]) -> Result<()> {
     use burn::tensor::Device;
     use cubecl::prelude::CubeElement;
     use hww3_wave::adjoint::Lcg;
     use hww3_wave::cuda_adj::{SrceCuda, SrceHost, NPB};
-    use hww3_wave::sources::{betau_tables, tabu_tauhf2, BetaU, SrceTables, NPAR, P_BBETA, P_BT_N, P_BU_COEF, P_BU_NK, P_RO, P_SDBC2, P_SDSC2, P_SNLC1, P_TLFREEZE};
+    use hww3_wave::sources::{
+        betadu_tables, betau_tables, hat_phi, tabu_tauhf2, BetaDu, BetaU, SrceTables, NPAR, P_BBETA, P_BT_N, P_BU_COEF, P_BU_NK, P_RO, P_SDBC2, P_SDSC2, P_SNLC1, P_TLFREEZE,
+    };
     use hww3_wave::srce::{SourceKernel, SrceArgs};
     use hww3_wave::srce_tl::TangentArgs;
     let h = Harness::read(&path)?;
@@ -417,12 +420,18 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, mas
     let mut t = SrceTables::new(&q)?;
     let mut dunit = if shelter { d2 } else { d1 };
     t.tauhf = if shelter { h2 } else { h1 };
-    if let Some((kn, g)) = &betau {
-        let bu = BetaU::parse(kn, g)?;
-        betau_tables(&q, &mut t, &bu)?;
+    let bu = betau.as_ref().map(|(kn, g)| BetaU::parse(kn, g)).transpose()?;
+    if let Some(b) = bu.as_ref() {
+        betau_tables(&q, &mut t, b)?;
+        dunit = vec![0.0; t.tauhf.len()];
+    }
+    let bd = betadu.as_ref().map(|(kn, g)| BetaDu::parse(kn, g)).transpose()?;
+    if let Some(b) = bd.as_ref() {
+        betadu_tables(&q, &mut t, b, bu.as_ref())?;
         dunit = vec![0.0; t.tauhf.len()];
     }
     let nbk = t.par[P_BU_NK] as usize;
+    let nbd = bd.as_ref().map_or(0, |b| b.knots.len());
     let n = n0 * replicate;
     let mut va = vec![0f64; nspec * n];
     let mut wn = vec![0f64; (nk + 2) * n];
@@ -445,6 +454,14 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, mas
         d50[j] = inp.v[10] as f64;
         psic[j] = inp.v[11] as f64;
     }
+    // BETAMAX(dU/dt): a trend of the wind speed per node, from -2 to 2 m/s
+    // per hour (beyond the end knots too)
+    let mut rng = Lcg(777);
+    let udot: Vec<f64> = (0..n).map(|_| 4.0 * rng.next() - 2.0).collect();
+    let lnb: Vec<f64> = match bd.as_ref() {
+        Some(b) => udot.iter().map(|&r| b.ln(r)).collect(),
+        None => vec![0.0; n],
+    };
     let nflag = vec![4u32; n];
     // CubeCL, f64
     let device = Device::cuda(0);
@@ -452,11 +469,25 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, mas
     let k = SourceKernel::<f64>::new(&client, &t, 128);
     let up = |v: &[f64]| client.create_from_slice(f64::as_bytes(v));
     let (d_wn, d_cg, d_dw, d_u10, d_u10d, d_ice) = (up(&wn), up(&cg), up(&dw), up(&u10), up(&u10d), up(&ice));
-    let (d_d50, d_psic) = (up(&d50), up(&psic));
+    let (d_d50, d_psic, d_lnb) = (up(&d50), up(&psic), up(&lnb));
     let d_nflag = client.create_from_slice(u32::as_bytes(&nflag));
     let (d_ust, d_dtdyn) = (up(&vec![0.0; n]), up(&vec![0.0; n]));
     let d_va = up(&va);
-    let args = SrceArgs { va: &d_va, wn: &d_wn, cg: &d_cg, dw: &d_dw, u10: &d_u10, u10d: &d_u10d, ice: &d_ice, d50: &d_d50, psic: &d_psic, nflag: &d_nflag, ust: &d_ust, dtdyn: &d_dtdyn };
+    let args = SrceArgs {
+        va: &d_va,
+        wn: &d_wn,
+        cg: &d_cg,
+        dw: &d_dw,
+        u10: &d_u10,
+        u10d: &d_u10d,
+        ice: &d_ice,
+        d50: &d_d50,
+        psic: &d_psic,
+        lnb: &d_lnb,
+        nflag: &d_nflag,
+        ust: &d_ust,
+        dtdyn: &d_dtdyn,
+    };
     let sync = || futures_lite::future::block_on(client.sync()).expect("device sync");
     k.launch(&client, &args, h.dtg, false, n, nk, nth);
     sync();
@@ -471,7 +502,7 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, mas
     // CUDA C
     let mut sc = SrceCuda::new(&t, nk, nth)?;
     sc.set_dtauhf(&dunit)?;
-    let host = SrceHost { va: &va, wn: &wn, cg: &cg, dw: &dw, u10: &u10, u10d: &u10d, ice: &ice, d50: &d50, psic: &psic, nflag: &nflag };
+    let host = SrceHost { va: &va, wn: &wn, cg: &cg, dw: &dw, u10: &u10, u10d: &u10d, ice: &ice, d50: &d50, psic: &psic, lnb: &lnb, nflag: &nflag };
     let _ = sc.forward(&host, h.dtg as f64, n)?;
     let (gva, gust, gdt, tcu) = sc.forward(&host, h.dtg as f64, n)?;
     let mut worst = 0f64;
@@ -501,6 +532,7 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, mas
     let du_dir: Vec<f64> = u10.iter().map(|u| u * sym()).collect();
     let dd_dir: Vec<f64> = (0..n).map(|_| sym()).collect();
     let bu_dir: Vec<f64> = (0..nbk).map(|_| sym()).collect();
+    let bd_dir: Vec<f64> = (0..nbd).map(|_| sym()).collect();
     let mut ybar = vec![0f64; nspec * n];
     for j in 0..n {
         let m = (0..nspec).map(|is| gva[((is / nth) * n + j) * nth + is % nth].abs()).fold(0f64, f64::max).max(1e-30);
@@ -512,9 +544,12 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, mas
     if nbk > 0 {
         classes.push("BETAU");
     }
+    if nbd > 0 {
+        classes.push("BETADU");
+    }
     let zeros = vec![0f64; n];
     println!(
-        "adjoint against tangent, {n} nodes ({nbk} coefficients of BETAMAX(U)), per freeze mask (1 SLN1, 2 SIN4, 4 SNL1, 8 SDS4, 16 SBT4, 32 u* z0, 64 denominators, 128 SDB1):"
+        "adjoint against tangent, {n} nodes ({nbk} coefficients of BETAMAX(U), {nbd} of BETAMAX(dU/dt)), per freeze mask (1 SLN1, 2 SIN4, 4 SNL1, 8 SDS4, 16 SBT4, 32 u* z0, 64 denominators, 128 SDB1):"
     );
     println!(
         "{:>5} {:<9} {:>13} {:>13} {:>10} {:>10} {:>10} {:>10} {:>6} {:>7}",
@@ -530,7 +565,7 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, mas
         for name in &classes {
             let mut dpar = vec![0f64; NPAR];
             let mut dtab = vec![0f64; tb.tauhf.len()];
-            let (mut dv, mut du, mut dd) = (vec![0f64; nspec * n], zeros.clone(), zeros.clone());
+            let (mut dv, mut du, mut dd, mut dl) = (vec![0f64; nspec * n], zeros.clone(), zeros.clone(), zeros.clone());
             match *name {
                 "spectrum" => dv.copy_from_slice(&dva),
                 "wind" => du.copy_from_slice(&du_dir),
@@ -544,6 +579,13 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, mas
                 "SDSC2" => dpar[P_SDSC2] = tb.par[P_SDSC2],
                 "NLPROP" => dpar[P_SNLC1] = tb.par[P_SNLC1],
                 "BJGAM" => dpar[P_SDBC2] = tb.par[P_SDBC2],
+                "BETADU" => {
+                    // the tangent of ln BETAMAX of each node
+                    let b = bd.as_ref().expect("BETAMAX(dU/dt)");
+                    for j in 0..n {
+                        dl[j] = bd_dir.iter().enumerate().map(|(kk, r)| r * hat_phi(&b.knots, udot[j], kk)).sum();
+                    }
+                }
                 _ => {
                     for (kk, r) in bu_dir.iter().enumerate() {
                         dpar[P_BU_COEF + kk] = *r;
@@ -551,9 +593,10 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, mas
                 }
             }
             let (d_va3, d_vad, d_du, d_dud, d_dpar, d_dtab) = (up(&va), up(&dv), up(&du), up(&dd), up(&dpar), up(&dtab));
+            let d_dl = up(&dl);
             let (d_ust3, d_dt3) = (up(&zeros), up(&zeros));
             let args3 = SrceArgs { va: &d_va3, ust: &d_ust3, dtdyn: &d_dt3, ..args };
-            let targs = TangentArgs { vad: &d_vad, du10: &d_du, du10d: &d_dud, dpar: &d_dpar, dtauhf: &d_dtab };
+            let targs = TangentArgs { vad: &d_vad, du10: &d_du, du10d: &d_dud, dlnb: &d_dl, dpar: &d_dpar, dtauhf: &d_dtab };
             kt.launch_tl(&client, &args3, &targs, h.dtg, n, nk, nth);
             sync();
             let tl = down(&d_vad);
@@ -568,6 +611,7 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, mas
                         "SDSC2" => pb[1] * dpar[P_SDSC2],
                         "NLPROP" => pb[2] * dpar[P_SNLC1],
                         "BJGAM" => pb[3] * dpar[P_SDBC2],
+                        "BETADU" => pb[0] * tb.par[P_BBETA] * dl[j],
                         _ => (0..nbk).map(|kk| pb[4 + kk] * dpar[P_BU_COEF + kk]).sum::<f64>(),
                     }
                 })
@@ -746,6 +790,7 @@ fn check_tl(path: PathBuf, nu: usize, h1: f64, nlcut: f64, nlnode: bool, unit_dn
     let sync = || futures_lite::future::block_on(client.sync()).expect("device sync");
     let down = |hd: &cubecl::server::Handle| -> Vec<f64> { f64::from_bytes(&client.read_one(hd.clone()).expect("device read")).to_vec() };
     let (d_wn, d_cg, d_dw, d_u10d, d_ice, d_d50, d_psic) = (up(&wn), up(&cg), up(&dw), up(&u10d), up(&ice), up(&d50), up(&psic));
+    let d_lnb = up(&vec![0.0; n]);
     let d_nflag = client.create_from_slice(u32::as_bytes(&vec![4u32; n]));
     let zeros = vec![0f64; n];
     // one step of the value kernel with tables `tb`, spectra `v`, wind speeds `u`
@@ -763,6 +808,7 @@ fn check_tl(path: PathBuf, nu: usize, h1: f64, nlcut: f64, nlnode: bool, unit_dn
             ice: &d_ice,
             d50: &d_d50,
             psic: &d_psic,
+            lnb: &d_lnb,
             nflag: &d_nflag,
             ust: &d_ust,
             dtdyn: &d_dt,
@@ -852,11 +898,12 @@ fn check_tl(path: PathBuf, nu: usize, h1: f64, nlcut: f64, nlnode: bool, unit_dn
             ice: &d_ice,
             d50: &d_d50,
             psic: &d_psic,
+            lnb: &d_lnb,
             nflag: &d_nflag,
             ust: &d_ust,
             dtdyn: &d_dt,
         };
-        let targs = TangentArgs { vad: &d_vad, du10: &d_du, du10d: &d_dud, dpar: &d_dpar, dtauhf: &d_dtab };
+        let targs = TangentArgs { vad: &d_vad, du10: &d_du, du10d: &d_dud, dlnb: &d_lnb, dpar: &d_dpar, dtauhf: &d_dtab };
         sync();
         let t = std::time::Instant::now();
         k.launch_tl(&client, &args, &targs, h.dtg, n, nk, nth);
@@ -1891,12 +1938,13 @@ fn main() -> Result<()> {
         (Some("adj-src"), Some(f)) => {
             let rep: usize = opt("--replicate").map(|s| s.parse()).transpose()?.unwrap_or(1);
             let bu = opt("--betau").map(|k| (k, opt("--betau-grid").unwrap_or_else(|| "0.75:0.25:13".to_string())));
+            let bd = opt("--betadu").map(|k| (k, opt("--betau-grid").unwrap_or_else(|| "0.75:0.25:13".to_string())));
             let masks: Vec<u32> = opt("--masks")
                 .unwrap_or_else(|| "0,158,157,155,151,143,31,159,32,64".to_string())
                 .split(',')
                 .map(|x| x.trim().parse())
                 .collect::<std::result::Result<_, _>>()?;
-            adj_src(PathBuf::from(f), rep, bu, &masks)
+            adj_src(PathBuf::from(f), rep, bu, bd, &masks)
         }
         #[cfg(feature = "cubecl")]
         (Some("adj-dia"), Some(f)) => {
@@ -1942,7 +1990,7 @@ fn main() -> Result<()> {
             check_tl(PathBuf::from(f), nu, h, cut, a.iter().any(|x| x == "--tl-nlnode"), a.iter().any(|x| x == "--dia-unit-dn"))
         }
         _ => bail!(
-            "usage: hww3-src check HARNESS | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS [--betau-grid B0:DB:N]] [--masks M,...] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]"
+            "usage: hww3-src check HARNESS | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M,...] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]"
         ),
     }
 }

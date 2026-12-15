@@ -35,8 +35,9 @@ use crate::cuda_prop::Ktp3Ptrs;
 
 /// The per-node arrays of the model gathered for a batch, in `F`: depth,
 /// wind speed and direction, ice concentration, sediment (`D50`, `PSIC`),
-/// depth gradients, currents, current gradients and the great-circle term.
-const NODE_F: usize = 15;
+/// depth gradients, currents, current gradients, the great-circle term and
+/// the extra `ln BETAMAX` of the node (`BETAMAX(dU/dt)`).
+const NODE_F: usize = 16;
 
 /// Compact copies of the arrays of a batch of at most `cap` nodes (CubeCL
 /// buffers of the model's client, which the CUDA C kernels read and write
@@ -99,6 +100,7 @@ impl<F: Real> Model<F> {
             &self.d_dcydx,
             &self.d_dcydy,
             &self.d_cthg0,
+            &self.d_lnb,
         ]
     }
 
@@ -179,7 +181,18 @@ impl<F: Real> Model<F> {
     /// The arrays of the source terms of the batch `b`.
     fn batch_srce(&self, b: &Batch) -> SrceDev {
         let f = |j: usize| self.dptr(&b.f[j]);
-        SrceDev { wn: self.dptr(&b.wn), cg: self.dptr(&b.cg), dw: f(0), u10: f(1), u10d: f(2), ice: f(3), d50: f(4), psic: f(5), nflag: self.dptr(&b.nflag) }
+        SrceDev {
+            wn: self.dptr(&b.wn),
+            cg: self.dptr(&b.cg),
+            dw: f(0),
+            u10: f(1),
+            u10d: f(2),
+            ice: f(3),
+            d50: f(4),
+            psic: f(5),
+            lnb: f(15),
+            nflag: self.dptr(&b.nflag),
+        }
     }
 
     /// One call of `W3KTP3` in CUDA C on the spectra at `pw` (in place) with
@@ -581,6 +594,7 @@ impl<F: Real> Model<F> {
                     Some((du, dd)) => bar.add_source(i0, &pb, &st.clone_dtoh(&d_ub)?, &st.clone_dtoh(&d_udb)?, &du[i0..i0 + nb], &dd[i0..i0 + nb]),
                     None => bar.add_source(i0, &pb, &[], &[], &[], &[]),
                 }
+                self.add_betadu_bar(bar, i0, &pb);
             }
             st.synchronize()?;
             let t3 = Instant::now();
@@ -738,6 +752,7 @@ impl<F: Real> Model<F> {
                 d_dut: e(ne * nth),
                 d_du10: e(np),
                 d_du10d: e(np),
+                d_dlnb: e(np),
                 d_dpar: e(1),
                 d_dtauhf: e(1),
                 d_dhs: e(np),

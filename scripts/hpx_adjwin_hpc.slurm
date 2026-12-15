@@ -41,6 +41,13 @@
 #               (cal_obs_iri.py eval on $O/val: $O/eval_windr.json) against
 #               the sum of g_WIND of the adjoint over the box
 #               (cal_ctrl.py on $O/cot_seeds/fields: $O/ctrl_windr.json).
+# BETADU (KNOTS:COEFS of hww3-prop --betadu, + or commas between the
+# values, as sbatch --export splits at commas; with BIN a build that has
+# it) makes BETAMAX depend on the trend of the forcing wind speed in the
+# runs of the window; adj then prints dJ/dd_k (BETADU<k>). COT names the
+# directory of the cotangents in $O (default cot_$SEEDS). MODE=clean
+# removes the states and the cotangents of the spectra, and keeps the
+# gradient fields per node and the logs of the parts.
 # The parts go from the last to the first, each after the one before it:
 #   v=$(sbatch --parsable --nice=100 --export=ALL,TAG=it1,W0=20190101,CMP=it1,MODE=value scripts/hpx_adjwin_hpc.slurm)
 #   p=$(sbatch --parsable --nice=100 --dependency=afterok:$v --export=ALL,TAG=it1,W0=20190101,MODE=adj,PART=5 scripts/hpx_adjwin_hpc.slurm)
@@ -70,6 +77,7 @@ OP=$C/op_$W0.npz
 SEEDS=${SEEDS:-seeds}
 SPLIT=${SPLIT:-18}
 BOX=${BOX:-30,65,-80,10}
+BETADU=${BETADU//+/,}
 source /etc/profile.d/modules.sh
 module load cuda/13.0.0
 export CUDA_PATH=$(dirname $(dirname $(which nvcc)))
@@ -78,7 +86,7 @@ export CAL_COLD_START=${CAL_COLD_START:-2018121200}
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 mkdir -p $O $C/logs
 cd $S
-PAR="${BETAMAX:+--betamax $BETAMAX} --scale-par SDSC2:${FSDSC2:-1}+NLPROP:${FNLPROP:-1}+BJGAM:${FBJGAM:-1}"
+PAR="${BETAMAX:+--betamax $BETAMAX} --scale-par SDSC2:${FSDSC2:-1}+NLPROP:${FNLPROP:-1}+BJGAM:${FBJGAM:-1}${BETADU:+ --betadu $BETADU}"
 W1=$(grep -io 'WCOR1 *= *[-+0-9.eEdD]*' $N | head -1 | sed 's/.*= *//; s/[dD]/e/; s/\.$//')
 W2=$(grep -io 'WCOR2 *= *[-+0-9.eEdD]*' $N | head -1 | sed 's/.*= *//; s/[dD]/e/; s/\.$//')
 [ -n "$W1" ] && [ -n "$W2" ] || { echo "no WCOR1, WCOR2 in $N"; exit 1; }
@@ -115,7 +123,7 @@ case $MODE in
     [ $PART -lt $NP ] || { echo "PART $PART: the window has $NP parts"; exit 1; }
     A=$((PART * SEG)); Z=$(( (PART + 1) * SEG )); [ $Z -gt $H ] && Z=$H
     TA=$(tag $A); TZ=$(tag $Z)
-    CO=$O/cot_$SEEDS
+    CO=$O/${COT:-cot_$SEEDS}
     if [ $PART -eq 0 ]; then FROM="$IN"; else FROM="--state-in $O/states/$TA $F"; fi
     X=""
     [ $Z -lt $H ] && X="--ab-in $CO/$TZ"
@@ -162,5 +170,9 @@ case $MODE in
       *) echo "PART: a or b"; exit 1 ;;
     esac ;;
   clean)
-    rm -rf "${O:?}/states" "${O:?}"/cot_* "${O:?}/state_WINDR" ;;
+    rm -rf "${O:?}/states" "${O:?}/state_WINDR"
+    for c in "${O:?}"/cot_*; do
+      rm -rf "${c:?}"/20[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]
+    done
+    du -sh $O ;;
 esac

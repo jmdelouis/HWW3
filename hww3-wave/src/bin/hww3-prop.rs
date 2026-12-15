@@ -39,7 +39,15 @@
 //!     phi_k(U)) with hat functions phi_k on the knots, the tail-stress
 //!     tables computed at --betau-grid B0:DB:N (0.75:0.25:13) and
 //!     interpolated in BETAMAX; --tangent BETAU<k> is then the tangent for
-//!     c_k, and BETAU for all of them at once. --restart
+//!     c_k, and BETAU for all of them at once. --betadu KNOTS:COEFS (m/s per
+//!     hour and coefficients d_k of ln BETAMAX) makes BETAMAX depend on the
+//!     time trend of the forcing wind speed as well, exp(sum_k d_k
+//!     psi_k(dU/dt)) more (hat functions, constant beyond the end knots),
+//!     dU/dt the centred difference of the speeds of the records of the wind
+//!     file around each one, interpolated in time as the wind; with the same
+//!     tables (--betau-grid), and --tangent BETADU<k> for d_k (BETADU for
+//!     all of them; WIND changes the trend too); the trend at the nodes goes
+//!     to DIR/udot_YYYYMMDDHH.f32 with the hourly outputs. --restart
 //!     calm starts from calm conditions (zero spectra, WW3's start without
 //!     a restart file) at --start; --restart-out writes the state at the
 //!     end as a FULL WW3 restart, from which a run continues with
@@ -277,7 +285,7 @@ fn parse() -> Result<Args> {
     let valued = [
         "--restart", "--current", "--level", "--ice", "--nest", "--hours", "--out", "--block", "--itstep0", "--start", "--ref", "--nodes",
         "--dump", "--wind", "--sources", "--units", "--scale-par", "--wind-factor", "--tangent", "--init-factor", "--betamax",
-        "--stop", "--restart-out", "--ice-ref", "--betau", "--betau-grid", "--probe", "--probe-check", "--tl-nlcut", "--ik", "--reps", "--only", "--steps", "--k1", "--seeds",
+        "--stop", "--restart-out", "--ice-ref", "--betau", "--betau-grid", "--betadu", "--probe", "--probe-check", "--tl-nlcut", "--ik", "--reps", "--only", "--steps", "--k1", "--seeds",
         "--h", "--wcor", "--icef-in", "--out-from", "--out-every", "--ckpt-dir", "--value-out", "--state-out", "--state-in",
         "--iks", "--batch", "--state-every", "--ab-in", "--ab-out", "--fields-out", "--wind-mask",
     ];
@@ -357,7 +365,8 @@ fn write_f64(p: &Path, v: &[f64]) -> Result<()> {
 }
 
 /// The hourly outputs at `tag`: H_s and T_m02 (f32), with `out64` in
-/// double precision too, and in a tangent run their tangents. Returns H_s
+/// double precision too, in a tangent run their tangents and with
+/// `BETAMAX(dU/dt)` the trend of the wind speed (`udot_`, m/s per hour). Returns H_s
 /// and the tangent outputs.
 #[allow(clippy::type_complexity)]
 fn write_hourly<F: Real>(m: &mut Model<F>, out: &Path, tag: &str, out64: bool) -> Result<(Vec<f32>, Option<(Vec<f64>, Vec<f64>, f64)>)> {
@@ -386,6 +395,11 @@ fn write_hourly<F: Real>(m: &mut Model<F>, out: &Path, tag: &str, out64: bool) -
     if out64 {
         write_f64(&out.join(format!("hs_{tag}.f64")), &f64s(&hs))?;
         write_f64(&out.join(format!("t02_{tag}.f64")), &f64s(&t02))?;
+    }
+    // BETAMAX(dU/dt): the trend of the forcing wind speed (m/s per hour)
+    if let Some(r) = m.wind_trend() {
+        let r32: Vec<f32> = r.iter().map(|&x| x as f32).collect();
+        write_f32(&out.join(format!("udot_{tag}.f32")), &f32s(&r32))?;
     }
     let tan = m.tangent_outputs_f64();
     if let Some((dhs, dt02, _)) = &tan {
@@ -846,6 +860,8 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
                    "scale_par": cfg.scale_par.iter().map(|(n, f)| json!([n, f])).collect::<Vec<_>>()},
     });
     let mut summary = summary;
+    // (outside the macro above, which reaches the recursion limit)
+    summary["config"]["betadu"] = json!(cfg.betadu.as_ref().map(|b| json!({"knots": b.knots, "coefs": b.coefs, "grid": [b.b0, b.db, b.n]})));
     if let Some(u) = m.uq() {
         summary["uq"] = json!({"nx": u.tables.nx, "ny": u.tables.ny, "nsea": u.tables.nsea, "dtmax": u.steps.dtmax, "dtkth": u.dtkth, "cfltm": u.cfltm, "steps_multi": u.steps.multi,
                                "last_dtg": m.cfg.dtg});
@@ -1291,6 +1307,10 @@ fn perturbations(a: &Args, cfg: &mut Config) -> Result<()> {
         let grid = a.opts.get("--betau-grid").map(String::as_str).unwrap_or("0.75:0.25:13");
         cfg.betau = Some(hww3_wave::sources::BetaU::parse(b, grid)?);
     }
+    if let Some(b) = a.opts.get("--betadu") {
+        let grid = a.opts.get("--betau-grid").map(String::as_str).unwrap_or("0.75:0.25:13");
+        cfg.betadu = Some(hww3_wave::sources::BetaDu::parse(b, grid)?);
+    }
     if let Some(f) = a.opts.get("--init-factor") {
         cfg.init_factor = f.parse()?;
     }
@@ -1639,6 +1659,7 @@ fn multi<F: Real>(a: &Args) -> Result<()> {
     use hww3_wave::multi::{BoundaryDev, FeedbackDev};
     use hww3_wave::uqgrid::UqSetup;
     let t_all = Instant::now();
+    anyhow::ensure!(!a.opts.contains_key("--betadu"), "--betadu: not with several grids");
     let conf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&a.grid)?)?;
     let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(PathBuf::from);
     let start = a.opts.get("--start").map(|s| Time::parse(s)).transpose()?;
@@ -1989,6 +2010,7 @@ fn main() -> Result<()> {
     }
     #[cfg(feature = "cuda-c")]
     if a.cmd == "adj-multi" || a.cmd == "adj-grad-multi" {
+        anyhow::ensure!(!a.opts.contains_key("--betadu"), "--betadu: not with several grids");
         return adj_multi(&a);
     }
     if a.cmd == "restart-copy" {
@@ -2189,6 +2211,7 @@ fn main() -> Result<()> {
                 bar0.fields = m.step_bar(true).fields;
             }
             let par_in = bar0.par.clone();
+            let bdu_in = bar0.bdu.clone();
             // the spectra at the start of the window (a part that starts from
             // a restart, not from a state), for the cotangent of their
             // relative change per node
@@ -2248,6 +2271,12 @@ fn main() -> Result<()> {
                 println!("dJ/dc{kk:<13} {v:.6e}");
                 out.insert(format!("BETAU{kk}"), json!(v));
                 own.insert(format!("BETAU{kk}"), json!(mine(4 + kk)));
+            }
+            for kk in 0..m.cfg.betadu.as_ref().map_or(0, |b| b.knots.len()) {
+                let v = bar.bdu[kk];
+                println!("dJ/dd{kk:<13} {v:.6e} (this part {:.6e})", v - bdu_in[kk]);
+                out.insert(format!("BETADU{kk}"), json!(v));
+                own.insert(format!("BETADU{kk}"), json!(v - bdu_in[kk]));
             }
             out.insert("this_part".into(), serde_json::Value::Object(own));
             out.insert("start".into(), json!(start.to_string()));

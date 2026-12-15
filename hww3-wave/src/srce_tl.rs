@@ -1956,6 +1956,8 @@ pub fn srce_tl<F: Float>(
     ice: &[F],
     d50: &[F],
     psic: &[F],
+    lnb: &[F],
+    dlnb: &[F],
     nflag: &[u32],
     ust: &mut [F],
     dtdyn: &mut [F],
@@ -2048,12 +2050,14 @@ pub fn srce_tl<F: Float>(
             let spsic = psic[i];
             // BETAMAX of the node and its tangent: with BETAMAX(U),
             // d ln beta = d ln P_BBETA + sum_k (dc_k phi_k(U) + c_k phi_k'(U) dU),
-            // so that the direction of coefficient k is the field beta phi_k(U)
-            let beta = par[P_BBETA] * betau_ln::<F>(par, u).exp();
+            // so that the direction of coefficient k is the field beta phi_k(U);
+            // with BETAMAX(dU/dt), plus the tangent of the extra ln beta of
+            // the node
+            let beta = par[P_BBETA] * (betau_ln::<F>(par, u) + lnb[i]).exp();
             let nbk = u32::cast_from(par[P_BU_NK]) as usize;
             let mut dbeta = dpar[P_BBETA];
-            if nbk > 0 {
-                let mut dln = dpar[P_BBETA] / par[P_BBETA];
+            if nbk > 0 || par[P_BD_NK] > zero {
+                let mut dln = dpar[P_BBETA] / par[P_BBETA] + dlnb[i];
                 for k in 0..nbk {
                     dln += dpar[P_BU_COEF + k] * betau_phi::<F>(par, u, k, nbk) + par[P_BU_COEF + k] * betau_dphi::<F>(par, u, k, nbk) * du;
                 }
@@ -2523,10 +2527,11 @@ use cubecl::server::Handle;
 
 /// The tangent inputs of [`srce_tl()`]: the tangent of the spectrum `vad`
 /// (laid out as `va`, updated in place), of the wind speed and direction
-/// `du10`, `du10d` (per node), of the scalar parameters `dpar` (`NPAR`
-/// values at the `P_*` indices) and of the tail-stress table `dtauhf`
-/// (laid out as the table of the kernel, `TAUHFT2` with sheltering, else
-/// `TAUHFT`).
+/// `du10`, `du10d` (per node), of the extra `ln BETAMAX` of the node `dlnb`
+/// (per node, read with `BETAMAX(dU/dt)` on), of the scalar parameters
+/// `dpar` (`NPAR` values at the `P_*` indices) and of the tail-stress table
+/// `dtauhf` (laid out as the table of the kernel, `TAUHFT2` with
+/// sheltering, else `TAUHFT`).
 pub struct TangentArgs<'a> {
     /// See [`TangentArgs`].
     pub vad: &'a Handle,
@@ -2534,6 +2539,8 @@ pub struct TangentArgs<'a> {
     pub du10: &'a Handle,
     /// See [`TangentArgs`].
     pub du10d: &'a Handle,
+    /// See [`TangentArgs`].
+    pub dlnb: &'a Handle,
     /// See [`TangentArgs`].
     pub dpar: &'a Handle,
     /// See [`TangentArgs`].
@@ -2562,6 +2569,8 @@ impl<F: Real> SourceKernel<F> {
                 bf(s.ice, np),
                 bf(s.d50, np),
                 bf(s.psic, np),
+                bf(s.lnb, np),
+                bf(d.dlnb, np),
                 bf(s.nflag, np),
                 bf(s.ust, np),
                 bf(s.dtdyn, np),
