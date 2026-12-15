@@ -3272,6 +3272,18 @@ same run gives the gradient with respect to the wind, the wind direction,
 the initial spectra and the floe diameters. It takes 3.97\,h on one A100
 (6 parts of 39--41\,min), about 8 times the value run (29\,min), whatever
 the number of controls.
+\item \textbf{Gradient per node of the adjoint against a tangent run}
+(commit cd860a3). The adjoint's field gives the derivative along any field
+control as a sum over nodes, and one such control was checked against an
+independent tangent run. The control is a relative change of the forcing
+wind in a North Atlantic box (30°N to 65°N, 80°W to 10°E: 185\,627 of
+3\,000\,671 nodes) over the same window. The tangent run
+(\texttt{--tangent WIND --wind-mask}, 48\,min on one A100) gives
+$-41\,522.228268367$. The sum of \texttt{g\_WIND} over the box gives
+$-41\,522.228268431$. The two differ by $1.5\times10^{-12}$ relative.
+More wind over the North Atlantic lowers the cost, mostly through the
+buoys of the box. The tangent run gives this single direction, while the
+six adjoint parts give every node and every field at once.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
