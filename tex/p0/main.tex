@@ -257,6 +257,65 @@ tropics and north of 50°N, where the run has more energy than WW3
 (Table~\ref{tab:model}). The daily RMSE follows that of WW3 day by day,
 \SIrange{0.002}{0.017}{m} above it (Figure~\ref{fig:daily}).
 
+\section{The error and the trend of the wind}
+
+Is a constant \texttt{BETAMAX} enough, or should the wind input depend on
+how fast the wind changes? To look for a signal, each block takes from the
+forcing of the HEALPix grid the wind speed $U$ and its trend $dU/dt$:
+\begin{itemize}
+\item both are linear in time between the hourly records;
+\item the derivative is centred at each record.
+\end{itemize}
+The median $U$ is \SI{7.4}{m/s}. 98\,\% of the blocks have $dU/dt$ between
+$-1.2$ and \SI{+1.3}{m.s^{-1}.h^{-1}}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig/p0_alt_dudt.png}
+\caption{Bias of $\Hs$ against the altimeters by the trend of the forcing
+wind at the block, over January and February 2019. Left: WW3 and HWW3 on
+the HEALPix grid (HWW3 on the IRI grids coincides with WW3). Right: HWW3
+on the HEALPix grid by classes of wind speed. Each point is a bin of
+$dU/dt$ with at least 20 blocks, placed at its median.}
+\label{fig:dudt}
+\end{figure}
+
+The bias depends on the trend, with a V shape (Figure~\ref{fig:dudt}).
+For WW3:
+\begin{itemize}
+\item \SI{+0.14}{m} where the wind is steady;
+\item \SI{+0.23}{m} at $\pm$\SI{0.7}{m.s^{-1}.h^{-1}};
+\item \SI{+0.30}{m} at $-1.2$ and \SI{+0.26}{m} at \SI{+1.2}{m.s^{-1}.h^{-1}};
+\item up to \SI{+0.48}{m} beyond \SI{+3}{m.s^{-1}.h^{-1}}.
+\end{itemize}
+The HEALPix run has the same shape, \SI{0.02}{m} higher. The shape is
+not the dependence on $U$ seen through $dU/dt$, since it holds within
+each class of wind speed:
+\begin{itemize}
+\item from 5 to \SI{10}{m/s}, \SI{+0.14}{m} for a steady wind, against
+  \SI{+0.28}{m} for a falling wind at $-1.2$ and \SI{+0.23}{m} for a
+  rising wind at \SI{+1.2}{m.s^{-1}.h^{-1}};
+\item from 15 to \SI{20}{m/s}, \SI{+0.43}{m} for a steady wind and
+  \SI{+0.70}{m} for a rising wind at \SI{+1.7}{m.s^{-1}.h^{-1}}, while a
+  falling wind changes little.
+\end{itemize}
+
+So the model has too much energy where the wind changes, in both
+directions, on top of the mean bias:
+\begin{itemize}
+\item for a rising wind, the young sea grows too fast;
+\item for a falling wind, the sea decays too slowly.
+\end{itemize}
+Part of it may come from the forcing itself: a front placed a little wrong
+in ERA5 gives errors where the wind changes fast.
+
+A \texttt{BETAMAX} that depends on $dU/dt$ is a candidate correction for
+the first case. It would take hat functions on a few knots of $dU/dt$, as
+the \texttt{BETAMAX}$(U)$ already in the model, with its own tangent, and
+be fitted on January and validated on February. The same diagnostic on
+the calibrated run will show what remains of this shape once the mean bias
+is removed.
+
 \section{Summary}
 
 \begin{itemize}
@@ -273,12 +332,16 @@ tropics and north of 50°N, where the run has more energy than WW3
   calibration, the three runs overestimate $\Hs$ by 0.17--\SI{0.20}{m}
   against the altimeters, \SI{0.44}{m} in the Southern Ocean. The
   calibration of the ST4 parameters starts from these numbers.
+\item \textbf{The error grows with the trend of the wind.} The bias rises
+  from \SI{+0.14}{m} for a steady wind to about \SI{+0.3}{m} where the
+  wind changes by \SI{1.2}{m.s^{-1}.h^{-1}}, in each class of wind speed.
+  This motivates a test of \texttt{BETAMAX} as a function of $dU/dt$.
 \end{itemize}
 
 \paragraph{Reproduction.} \texttt{scripts/p0\_compare.py} (run on hpc by
 \texttt{scripts/p0\_compare\_hpc.slurm}, 244~s on the CPU partition)
-computes every number of Tables~\ref{tab:model} and~\ref{tab:alt} and both
-figures. It reads:
+computes every number of Tables~\ref{tab:model} and~\ref{tab:alt} and the
+figures, with \texttt{--wind} for Figure~\ref{fig:dudt} (313~s). It reads:
 \begin{itemize}
 \item the $\Hs$ extracts of the \texttt{FIELD\_NC} files of the IRI run;
 \item the outputs of the GPU chains \url{scripts/iri_long_gpu_hpc.slurm}
