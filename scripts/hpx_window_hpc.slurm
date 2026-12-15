@@ -56,7 +56,7 @@ N=$S/struct/iri/work/namelists_IRIGLOB-7M.nml
 FO=${FORCING:-$G/forcing}
 CHAIN=${CHAIN:-$S/src_hpx/runs/hpxlong}
 L3=${L3:-$S/obs/l3_2019}
-BUOYS=${BUOYS:-$S/obs/insitu_2019/janfeb}
+BUOYS=${BUOYS-$S/obs/insitu_2019/janfeb}  # BUOYS= (empty): a cost of the altimeters alone
 LEAD=${LEAD:-12}
 COST=${COST:-24}
 SPLIT=${SPLIT:-18}
@@ -92,7 +92,7 @@ W2=$(grep -io 'WCOR2 *= *[-+0-9.eEdD]*' $N | head -1 | sed 's/.*= *//; s/[dD]/e/
 F="--wind $FO/wind.ww3 --current $FO/current.ww3 --ice $FO/ice.ww3 --sources $G/iri.params --ice-ref $N --ref1-ug --wcor $W1:$W2"
 IN="--restart $RST.ww3 --itstep0 $(cat $RST.itstep 2>/dev/null) --icef-in $RST.icef.f64 $F"
 OUT="--f64 --out64 --out-from ${T0}0000"
-OBSOPT="--l3 $L3 --buoys $BUOYS ${EXCLUDE:+--exclude $EXCLUDE} ${HUBER:+--huber $HUBER}"
+OBSOPT="--l3 $L3 ${BUOYS:+--buoys $BUOYS} ${EXCLUDE:+--exclude $EXCLUDE} ${HUBER:+--huber $HUBER}"
 echo "== $TAG window $W0 on $(basename $G): $LEAD h of lead-in, cost $T0 to $T1; $PAR $X; MODE $MODE ${TANGENT:+($TANGENT, part $PART)}"
 start_files() {
   for f in $RST.ww3 $RST.itstep $RST.icef.f64; do
