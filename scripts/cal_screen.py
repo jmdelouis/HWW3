@@ -45,7 +45,7 @@ def main():
             union[k] |= big
             a2 = (d / s) ** 2
             parts.append("%s: %d above 10 (%.1f %% of sum A^2), %d in (5,10], max %.2e %s" % (
-                k, int(big.sum()), 100 * a2[big].sum() / max(a2.sum(), 1e-300), int(((d > 5) & (d <= 10)).sum()), d.max(), u))
+                k, int(big.sum()), 100 * a2[big].sum() / max(a2.sum(), 1e-300), int(((d > 5) & (d <= 10)).sum()), d.max() if d.size else 0.0, u))
         print("%-8s %s" % (n, "; ".join(parts)))
     print("union of the tangents: " + ", ".join("%s %d of %d" % (k, int(union[k].sum()), union[k].size) for k, _, _ in kinds))
     gn = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cal_gn.py")
