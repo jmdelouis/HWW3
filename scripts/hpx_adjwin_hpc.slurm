@@ -17,9 +17,12 @@
 #               --state-every SEG --state-out $O/states), compared file by
 #               file with the outputs of the same point in $C/$CMP/$W0/val
 #               when CMP is set (the iteration of the tangents); then the
-#               seeds of the cost (cal_obs_iri.py seed: $O/seeds) and those
+#               cost of the run (cal_obs_iri.py eval: $O/eval_value.json and
+#               the residuals in $O/eval_value.npz, for scripts/cal_lbfgs.py),
+#               the seeds of the cost (cal_obs_iri.py seed: $O/seeds) and those
 #               of the rows of the screen --max-deriv D of the tangents of
-#               $C/$CMP/$W0/eval.npz ($O/seeds_mdD, D in SCREEN, default 10);
+#               SCREENF (default $C/$CMP/$W0/eval.npz; $O/seeds_mdD, D in
+#               SCREEN, default 10);
 #   MODE=seeds  the seeds alone, from the outputs $O/val of a value run;
 #   MODE=adj    PART j (0 for the first SEG h): adj-grad from the state at
 #               the start of the part (part 0: the restart of the chain) to
@@ -78,6 +81,7 @@ H=$((LEAD + COST))
 T0=$(date -u -d "$W0 +$LEAD hours" +%Y%m%d%H)
 OP=$C/${OPN:-op_$W0.npz}
 SEEDS=${SEEDS:-seeds}
+SCREENF=${SCREENF:-${CMP:+$C/$CMP/$W0/eval.npz}}
 SPLIT=${SPLIT:-18}
 BOX=${BOX:-30,65,-80,10}
 BETADU=$(echo "$BETADU" | tr "/+" ",,")
@@ -115,10 +119,12 @@ case $MODE in
     set -o pipefail
     SX=""; SF=""
     if [ "$ROWS" = alt ]; then SX=_alt; SF=--alt-only; fi
+    $PY $SC/cal_obs_iri.py eval $OP $G $O/val --json $O/eval_value.json --npz $O/eval_value.npz > $O/eval_value.log 2>&1 || { tail -3 $O/eval_value.log; exit 1; }
+    grep -m1 '"J"' $O/eval_value.log
     $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds$SX $SF | tail -3 || exit 1
-    if [ -n "$CMP" ] && [ -f $C/$CMP/$W0/eval.npz ]; then
+    if [ -n "$SCREENF" ] && [ -f "$SCREENF" ]; then
       for d in $(echo ${SCREEN:-10} | tr "+," "  "); do
-        $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds${SX}_md$d --screen $C/$CMP/$W0/eval.npz:$d $SF | tail -3 || exit 1
+        $PY $SC/cal_obs_iri.py seed $OP $G $O/val $O/seeds${SX}_md$d --screen $SCREENF:$d $SF | tail -3 || exit 1
       done
     fi
     du -sh $O/states $O/seeds* ;;
