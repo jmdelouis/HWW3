@@ -3271,7 +3271,11 @@ positive gradient of \texttt{BETAMAX} comes from the Southern Ocean
 same run gives the gradient with respect to the wind, the wind direction,
 the initial spectra and the floe diameters. It takes 3.97\,h on one A100
 (6 parts of 39--41\,min), about 8 times the value run (29\,min), whatever
-the number of controls.
+the number of controls. The same chain seeded with the screened cost
+(the rows whose derivative exceeds 10 left out: 2 of 31\,344 altimeter
+blocks and 2 of 5\,208 hours of $T_{m02}$) gives the gradient of the
+screened tangents to $2\times10^{-13}$--$1.2\times10^{-10}$
+(\texttt{BETAMAX} 30\,432.47).
 \item \textbf{Gradient per node of the adjoint against a tangent run}
 (commit cd860a3). The adjoint's field gives the derivative along any field
 control as a sum over nodes, and one such control was checked against an
