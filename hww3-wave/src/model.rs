@@ -437,6 +437,8 @@ struct BduState {
     r1: Vec<f64>,
     /// The trend in the step, interpolated as the wind speed.
     udot: Vec<f64>,
+    /// Whether a step has computed `udot` (not yet at the start of a run).
+    stepped: bool,
     /// The tangent of the coefficients `d_k` (zeros but along `BETADU<k>`).
     dcoef: Vec<f64>,
 }
@@ -1291,6 +1293,7 @@ impl<F: Real> Model<F> {
                 r0: vec![0.0; np],
                 r1: vec![0.0; np],
                 udot: vec![0.0; np],
+                stepped: false,
                 dcoef: tl_dcoef.clone().unwrap_or_else(|| vec![0.0; b.knots.len()]),
             }),
             d_ust: upf(&vec![0.0; np]),
@@ -2049,6 +2052,7 @@ impl<F: Real> Model<F> {
             let h = self.upd(&d);
             self.tl.as_mut().expect("the tangent").d_dlnb = h;
         }
+        self.bdu.as_mut().expect("BETAMAX(dU/dt)").stepped = true;
     }
 
     /// `W3SRCE` at every node with `MAPSTA = 1` (call after the propagation).
@@ -4259,9 +4263,11 @@ impl<F: Real> Model<F> {
     }
 
     /// With `BETAMAX(dU/dt)` ([`Config::betadu`]), the trend of the speed of
-    /// the forcing wind at the nodes in the last step (m/s per hour).
+    /// the forcing wind at the nodes in the last step (m/s per hour); `None`
+    /// before the first step of the run (from a restart or a state), which
+    /// has not computed it yet.
     pub fn wind_trend(&self) -> Option<&[f64]> {
-        self.bdu.as_ref().map(|b| &b.udot[..])
+        self.bdu.as_ref().filter(|b| b.stepped).map(|b| &b.udot[..])
     }
 
     /// [`Model::tangent_outputs`] in double precision, with the tangent of

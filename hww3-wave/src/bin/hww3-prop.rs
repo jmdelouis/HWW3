@@ -47,7 +47,8 @@
 //!     file around each one, interpolated in time as the wind; with the same
 //!     tables (--betau-grid), and --tangent BETADU<k> for d_k (BETADU for
 //!     all of them; WIND changes the trend too); the trend at the nodes goes
-//!     to DIR/udot_YYYYMMDDHH.f32 with the hourly outputs. --restart
+//!     to DIR/udot_YYYYMMDDHH.f32 with the hourly outputs after the first
+//!     step (none at the start time of the run, before any step). --restart
 //!     calm starts from calm conditions (zero spectra, WW3's start without
 //!     a restart file) at --start; --restart-out writes the state at the
 //!     end as a FULL WW3 restart, from which a run continues with
@@ -366,7 +367,8 @@ fn write_f64(p: &Path, v: &[f64]) -> Result<()> {
 
 /// The hourly outputs at `tag`: H_s and T_m02 (f32), with `out64` in
 /// double precision too, in a tangent run their tangents and with
-/// `BETAMAX(dU/dt)` the trend of the wind speed (`udot_`, m/s per hour). Returns H_s
+/// `BETAMAX(dU/dt)` the trend of the wind speed (`udot_`, m/s per hour, once
+/// a step has computed it). Returns H_s
 /// and the tangent outputs.
 #[allow(clippy::type_complexity)]
 fn write_hourly<F: Real>(m: &mut Model<F>, out: &Path, tag: &str, out64: bool) -> Result<(Vec<f32>, Option<(Vec<f64>, Vec<f64>, f64)>)> {
