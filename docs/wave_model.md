@@ -159,6 +159,9 @@ hww3-prop run <grid dir> --restart FILE|calm [--current FILE] [--level FILE] [--
           [--host-level] [--no-bccfl] [--profile] [--par-red] [--dia-unit-dn] [--uq-weights]
           [--betamax B] [--scale-par NAME:F+...] [--betau KNOTS:COEFS [--betau-grid B0:DB:N]]
           [--tangent NAME [--out64] [--tl-nlcut C [--tl-nlnode]]] [--probe N1,N2,... [--probe-check H]]
+          [--ice-ref NAMELISTS [--ref1-ug]] [--icef-in FILE] [--wcor W1:W2|off]
+          [--betadu KNOTS:COEFS] [--out-from T] [--out-every H] [--out-dir] [--wind-out]
+          [--state-out DIR [--state-every H]] [--state-in DIR] [--wind-mask FILE]
 hww3-prop restart-hs <grid dir> --restart FILE --out FILE.f32
 hww3-prop restart-copy RESTART --out FILE
 hww3-prop check-ktp3 <grid dir> --restart FILE [forcing as for run]
@@ -190,6 +193,15 @@ hww3-prop check-steps <grid dir> --restart FILE [forcing as for run]
 | `--tangent NAME` | the tangent of the model for a relative change of `WIND`, `BETAMAX`, `SDSC2`, `NLPROP`, `BJGAM` or `INIT` (the restart spectra): `dhs_` and `dt02_` files and the tangent of the total energy (milestone M3) |
 | `--out64` | also write $H_s$, $T_{m02}$ and their tangents in double precision (`.f64`) |
 | `--betau KNOTS:COEFS`, `--betau-grid B0:DB:N` | `BETAMAX`$(U)$: $\ln\beta = \ln$ `BETAMAX` $+ \sum_k c_k\phi_k(U)$ with hat functions on the knots (m/s, separated by commas) and the coefficients $c_k$ (empty: all 0), the tail-stress tables computed at `N` values of `BETAMAX` from `B0` in steps of `DB` (default `0.75:0.25:13`) and interpolated; tangents `BETAU<k>` and `BETAU` ([differentiable route](differentiable.md), section 9.7) |
+| `--ice-ref NAMELISTS` | the ice step (`IC2`, `IS2`) and the reflection settings of these namelists, after the source terms |
+| `--ref1-ug` | with `--ice-ref`, the shoreline reflection `REF1` at the coastal nodes of an unstructured grid (`&REF1` of the namelists) |
+| `--icef-in FILE` | the floe diameters of `IS2` at the start (`RST.icef.f64`, written beside the restart by `--restart-out`; not in WW3's restarts), so that a run cut into parts gives the run of one job |
+| `--wcor W1:W2`, `--wcor off` | the wind correction of `W3UWND`, $U + (U - W_1)\,W_2$ where $U \ge W_1$ (21:0.5 in the IRI runs); off by default on unstructured grids, read from the namelists of a UQ grid directory |
+| `--betadu KNOTS:COEFS` | `BETAMAX` depending also on the trend $dU/dt$ of the forcing wind speed (knots in m/s per hour): $\ln\beta$ gains $\sum_k d_k\psi_k(dU/dt)$, hat functions constant beyond the end knots, with the tables of `--betau-grid`; tangents `BETADU<k>` and `BETADU`; the trend goes to `udot_YYYYMMDDHH.f32` with the outputs after the first step |
+| `--out-from T`, `--out-every H` | no hourly outputs before `T`, and outputs only every `H` hours from 00 h (default every hour) |
+| `--out-dir`, `--wind-out` | also write the mean wave direction (`dir_`, degrees, nautical) or the wind (`uwnd_`, `vwnd_`) with the outputs |
+| `--state-out DIR`, `--state-in DIR`, `--state-every H` | the state of an `--f64` run (spectra, tangent, forcing positions) in double precision after its last step, and its continuation in another job without `--restart`, bit for bit as one run; with `--state-every`, the states of every `H` hours (the starts of the parts of `adj-grad`); feature `cuda-c` |
+| `--wind-mask FILE` | weights of the tangent `WIND` per node (`.f64`, 1 in a region, 0 elsewhere): the tangent of a regional change of the wind |
 | `--tl-nlcut C` | in the tangent, leave out the derivative of the DIA with respect to the spectrum in the bins where the global step times the DIA's own diagonal exceeds `C` (with `C < 0`, its absolute value exceeds `-C`), keeping its derivative with respect to `NLPROP`: the unstable interactions of young wind seas ([differentiable route](differentiable.md), section 9.5); 0 (default) keeps the whole tangent |
 | `--tl-nlnode` | with `--tl-nlcut`, where one bin of a node meets the criterion, leave out the DIA's derivative with respect to the spectrum in every bin of that node |
 | `--probe N1,N2,...` | with a tangent, after each part of every step (`prepare`, `ktp3a`, `geo`, `ktp3b`, `srce`) the sum and largest value of the spectrum and of its tangent at these nodes, with the node's depth, wind, $u_*$, dynamic step, ice and `MAPSTA` (`probe.csv`), and the spectra (`probe_spec.f64`); `scripts/tl_probe.py` splits the growth of the tangent by part of the step |

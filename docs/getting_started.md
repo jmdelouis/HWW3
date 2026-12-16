@@ -67,6 +67,7 @@ each can be run alone when its inputs exist.
 | [Build a grid](tutorials/build_grid.md) | workstation | under an hour, most of it for the bathymetry download |
 | [Prepare the inputs and run WW3](tutorials/run_ww3.md) | Datarmor | about 3 h of jobs for a week of model time |
 | [Run the GPU model for 48 h](tutorials/run_gpu.md) | hpc cluster | about 5 min on one A100, plus the build |
+| [Run the GPU model on a global HEALPix grid](tutorials/run_healpix.md) | Datarmor (grid), hpc cluster | about 6 min per model day on one A100, plus the grid and the forcing |
 | [Validate a run](tutorials/validate_run.md) | hpc cluster or Datarmor | a few minutes per run |
 | [Take one calibration step](tutorials/calibration_step.md) | hpc cluster | a few hours of GPU jobs |
 | [Run a WW3 structured-grid configuration](tutorials/run_structured_grid.md) | Datarmor and hpc cluster | about 2 h of GPU jobs for the three grids, plus the copy |
@@ -79,6 +80,7 @@ installation
 tutorials/build_grid
 tutorials/run_ww3
 tutorials/run_gpu
+tutorials/run_healpix
 tutorials/validate_run
 tutorials/calibration_step
 tutorials/run_structured_grid

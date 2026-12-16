@@ -41,7 +41,9 @@ its commands, the output to expect and how to check it:
 
 1. [Build a grid](tutorials/build_grid.md) for a region, on a workstation;
 2. [Prepare the inputs and run WW3](tutorials/run_ww3.md) on Datarmor;
-3. [Run the GPU model for 48 h](tutorials/run_gpu.md) on the hpc cluster;
+3. [Run the GPU model for 48 h](tutorials/run_gpu.md) on the hpc cluster,
+   or [on a global HEALPix grid](tutorials/run_healpix.md), from the JSON
+   configuration to the map of $H_s$;
 4. [Validate a run](tutorials/validate_run.md) against altimeters and buoys;
 5. [Take one calibration step](tutorials/calibration_step.md) from tangent runs.
 

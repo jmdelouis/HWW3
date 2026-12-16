@@ -53,7 +53,8 @@ altimeter and buoy scores.
 - Build, every program and every option: [GPU wave model](wave_model.md).
 - How the schemes are written for the GPU:
   [Numerics of the GPU model](wave_numerics.md), in the Reference section.
-- Hands-on: [Run the GPU model for 48 h](tutorials/run_gpu.md).
+- Hands-on: [Run the GPU model for 48 h](tutorials/run_gpu.md), and
+  [Run the GPU model on a global HEALPix grid](tutorials/run_healpix.md).
 
 ## Every command of the reference runs
 
