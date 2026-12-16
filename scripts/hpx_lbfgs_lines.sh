@@ -10,11 +10,13 @@
 #   bash scripts/hpx_lbfgs_lines.sh grad TAG [W0 ...]          --grad of observe (the gradient of the adjoint)
 # The windows are those of January by default, the runs in
 # $S/cal/hpx/adj/TAG/W0; the operators are OPN_W0.npz (default opalt, the
-# altimeters alone), the screen of the seeds and of the cost is that of the
-# tangents of $S/cal/hpx/SCR/W0/eval.npz (default it1alt) at D (default 10),
-# the same at every point; BIN (default target_bdu2) and SCRIPTS (default
-# src_bdu/scripts) as in hpx_adjwin_hpc.slurm. After the adjoint (or a
-# rejected value run), MODE=clean of each window removes its states.
+# altimeters alone) and the cost is the Huber loss of all their rows (the
+# seeds seeds_alt, ROWS=alt); with D > 0 (default 0), the rows of the screen
+# --max-deriv D of the tangents of $S/cal/hpx/SCR/W0/eval.npz (default
+# it1alt) alone, the same at every point (the seeds seeds_mdD). BIN (default
+# target_bdu2) and SCRIPTS (default src_bdu/scripts) as in
+# hpx_adjwin_hpc.slurm. After the adjoint (or a rejected value run),
+# MODE=clean of each window removes its states.
 S=/scratch/jmdeloui/HWW3
 STAGE=${1:?value, adj, j or grad}
 TAG=${2:?TAG}
@@ -25,20 +27,25 @@ esac
 WINDOWS=${*:-20190101 20190109 20190117 20190125}
 OPN=${OPN:-opalt}
 SCR=${SCR:-it1alt}
-D=${D:-10}
+D=${D:-0}
 BIN=${BIN:-$S/target_bdu2/release}
 SB=${SCRIPTS:-$S/src_bdu/scripts}
 NP=$(( (${LEAD:-12} + ${COST:-24} + ${SEG:-6} - 1) / ${SEG:-6} ))
 for w in $WINDOWS; do
-  E="--export=ALL,$V,TAG=$TAG,W0=$w,BIN=$BIN,SCRIPTS=$SB,OPN=${OPN}_$w.npz,SCREENF=$S/cal/hpx/$SCR/$w/eval.npz,SCREEN=$D"
+  if [ "$D" = 0 ]; then
+    SD=seeds_alt; X="ROWS=alt"; JS=""
+  else
+    SD=seeds_md$D; X="SCREENF=$S/cal/hpx/$SCR/$w/eval.npz,SCREEN=$D"; JS=":$S/cal/hpx/$SCR/$w/eval.npz:$D"
+  fi
+  E="--export=ALL,$V,TAG=$TAG,W0=$w,BIN=$BIN,SCRIPTS=$SB,OPN=${OPN}_$w.npz,$X"
   case $STAGE in
     value) echo "$E,MODE=value $SB/hpx_adjwin_hpc.slurm" ;;
     adj)
       for p in $(seq $((NP - 1)) -1 0); do
-        echo "$E,MODE=adj,PART=$p,SEEDS=seeds_md$D $SB/hpx_adjwin_hpc.slurm"
+        echo "$E,MODE=adj,PART=$p,SEEDS=$SD $SB/hpx_adjwin_hpc.slurm"
       done ;;
-    j) printf -- "--j %s:%s:%s:%s " $w $S/cal/hpx/adj/$TAG/$w/eval_value.npz $S/cal/hpx/$SCR/$w/eval.npz $D ;;
-    grad) printf -- "--grad %s:%s " $w $S/cal/hpx/adj/$TAG/$w/cot_seeds_md$D ;;
+    j) printf -- "--j %s:%s%s " $w $S/cal/hpx/adj/$TAG/$w/eval_value.npz "$JS" ;;
+    grad) printf -- "--grad %s:%s " $w $S/cal/hpx/adj/$TAG/$w/cot_$SD ;;
     *) echo "STAGE: value, adj, j or grad"; exit 1 ;;
   esac
 done

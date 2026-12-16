@@ -6,11 +6,11 @@ The cost is that of scripts/cal_gn.py, summed over the windows:
     J(x) = sum_w sum_kept rho(r / sigma) + sum (x / SIGMA_P)^2
 with x = ln p - ln p0 for the constants (BETAMAX, SDSC2, NLPROP, BJGAM) and
 x = d_k for the coefficients BETADU<k> of BETAMAX(dU/dt), rho the Huber loss
-of the operators (z^2 without one) and the rows kept by a fixed screen: those
-of the screen --max-deriv D of the tangents of an earlier evaluation of the
-window (SCREEN.npz:D, the rows of the seeds of hpx_adjwin_hpc.slurm SCREENF),
-the same at every point so that the gradient and the line search see one
-cost. The value of J at a point comes from the value runs of its windows
+of the operators (z^2 without one) over all the rows or, with a screen, over
+the rows that the screen --max-deriv D of the tangents of an earlier
+evaluation of the window keeps (SCREEN.npz:D, the rows of the seeds of
+hpx_adjwin_hpc.slurm SCREENF), the same at every point so that the gradient
+and the line search see one cost. The value of J at a point comes from the value runs of its windows
 (eval_value.npz, cal_obs_iri.py eval --npz without tangents), its gradient
 from the adjoint of each window (the JSON line of COT_DIR/part0.log:
 dJ/dln p of the constants and dJ/dd_k, the gradient of the seeds of the kept
