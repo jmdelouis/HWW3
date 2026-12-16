@@ -49,6 +49,7 @@ pub mod cpu;
 pub mod dia_adj;
 pub mod frames;
 pub mod geom;
+pub mod gqm;
 pub mod grid;
 pub mod harness;
 pub mod harness2;

@@ -316,6 +316,49 @@ memory. `build-params` builds the whole parameter file from the namelists
 of the run and the grid (`ww3grid`, the source-term part of `ww3_grid`),
 and with `--check` compares it record by record with a harness file.
 
+#### Namelist keys
+
+`build-params` refuses any key of the run namelists that `hww3-wave` would
+otherwise ignore (`ww3grid::check_namelists`): a group it does not read
+(another source package, such as `&SIN2` or `&SNL2`), an unknown key in a
+group it reads (`&SIN4`, `&SDS4`, `&SNL1`, `&SLN1`, `&SDB1`, `&SBT4`,
+`&MISC`, `&PRO3`, `&REF1`, `&SIC2`, `&SIS2`), the GQM nonlinear
+interactions (`&SNL1 IQTYPE <= 0`) and `&SNL1 GQMDIA`, which is not a
+key of WW3. It names the keys it leaves out because they only change
+what WW3 writes: the group `&OUTS`, `&MISC NOSW` and the settings
+`&UNST` of WW3's implicit unstructured scheme. A multi-grid run reads the
+namelists in three places: `build-params` (source terms),
+`hww3-prop run --ice-ref NAMELISTS` (`&SIC2`, `&SIS2`, `&REF1`) and the
+copy `uq_params.nml` that `hww3-pre` writes into each grid directory of
+the UQ scheme (`&PRO3`, `&MISC FLAGTR CICE0 CICEN LICE FACBERG WCOR1
+WCOR2`). A new namelist must reach all three.
+
+Support of the keys of a GQM namelist (the one a colleague runs on the IRI
+configuration, derived from WW3's regression test `ww3_ts1`
+`namelists_ST4_T707.nml`):
+
+| Keys | Status |
+|---|---|
+| `&SNL1 GQMNF1 GQMNT1 GQMNQ_OM2 TAILNL GQMTHRSAT GQMTHRCOU GQAMP1..4` | CPU transcription `gqm` checked against WW3 (below); not yet in `W3SRCE` or the GPU kernel, so `IQTYPE <= 0` is refused |
+| `&SNL1 GQMDIA` | not a key of WW3 (its `ww3_grid` stops on it; it selects the GQM by `IQTYPE = -2`): refused |
+| `&SIN4 BETAMAX TAUWSHELTER SINTABLE` | honoured (`SINTABLE = 0`: u* by Newton iterations, tail stress in line) |
+| `&SIN4 TAUWBUG = 0` | CPU only (`sources`); the GPU source kernel refuses it |
+| `&SDS4 SDSBCHOICE = 3` with `SDSCUM > 0`, `SDSC2 SDSBR CUMSIGP SDSSTRAIN SDSSTRAIN2 FXFM3 SDSFACMTF SDSMWD SDSNUW SDSC5 SDSBRF1` | honoured |
+| `&PRO3`, `&REF1` (`REFMAP = 0`), `&SIC2`, `&SIS2`, `&MISC ICEHINIT ICEHMIN CICE0 CICEN LICE FLAGTR FACBERG WCOR1 WCOR2` | honoured |
+| `&OUTS P2SF E3D I1P2SF I2P2SF`, `&MISC NOSW` | WW3 outputs only, left out |
+
+`hww3-src check-gqm FILE` compares the GQM of `gqm` (`INSNLGQM`,
+`W3SNLGQM`) with the output of `harness/gqm_harness.F90`, which compiles
+WW3's own GQM routines, copied unchanged from `w3snl1md.F90` by
+`scripts/gqm_ref_hpc.sh`. On the IRI spectral grid (`NK = NTH = 36`,
+`FR1 = 0.0339`, `XFR = 1.1`), 24 analytic spectra and five sets of
+parameters (`GQMNF1` 11, 14, 20, 26), the integer tables are identical,
+the real tables agree to 1.2e-15 and the source and diagonal to 1.2e-7 and
+0 (single precision, relative to the largest value). With the colleague's
+parameters (`GQMNF1 = 11`, `GQMNT1 = GQMNQ_OM2 = 6`, `GQMTHRCOU = 0.05`)
+202 of the 396 configurations are kept. `GQMNF1 = 40` is refused: WW3
+builds its tables with NaN there.
+
 ### `hww3-pre` (preprocessing)
 
 ```text

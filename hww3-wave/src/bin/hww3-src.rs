@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! hww3-src check HARNESS        (reads HARNESS and HARNESS.params)
+//! hww3-src check-gqm GQM_HARNESS.bin
 //! hww3-src check-ice HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml [--data DIR]
 //! hww3-src check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn]
 //! hww3-src check-ice-gpu HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--f64] [--units N]
@@ -1103,8 +1104,116 @@ fn params(base: PathBuf, out: PathBuf, betamax: Option<f64>, scale: &[(String, f
 /// The parameter file of the source terms built in Rust from the grid and
 /// the namelists (`hww3_wave::ww3grid`), compared record by record with a
 /// parameter file of the harness when `check` is given.
+/// Reader of the little-endian stream files of the Fortran harnesses.
+struct Stream {
+    b: Vec<u8>,
+    o: usize,
+}
+
+impl Stream {
+    fn take(&mut self, n: usize) -> Result<&[u8]> {
+        if self.o + n > self.b.len() {
+            anyhow::bail!("file ends at byte {} of {} wanted", self.b.len(), self.o + n);
+        }
+        self.o += n;
+        Ok(&self.b[self.o - n..self.o])
+    }
+    fn i(&mut self, n: usize) -> Result<Vec<i32>> {
+        Ok(self.take(4 * n)?.chunks(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect())
+    }
+    fn r(&mut self, n: usize) -> Result<Vec<f32>> {
+        Ok(self.take(4 * n)?.chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
+    }
+    fn d(&mut self, n: usize) -> Result<Vec<f64>> {
+        Ok(self.take(8 * n)?.chunks(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect())
+    }
+}
+
+/// `check-gqm`: the GQM of [`hww3_wave::gqm`] against the output of
+/// `harness/gqm_harness.F90` (the tables of `INSNLGQM`, then `W3SNLGQM` on
+/// its spectra): integer tables equal, real tables and the source and
+/// diagonal to round-off relative to their largest value.
+fn check_gqm(path: PathBuf) -> Result<()> {
+    use hww3_wave::gqm::{GqmParams, GqmTables};
+    let mut f = Stream { b: std::fs::read(&path)?, o: 0 };
+    if f.take(8)? != b"HWW3GQM1" {
+        anyhow::bail!("{}: not a GQM harness file", path.display());
+    }
+    let h = f.i(9)?;
+    let (nk, nth, nsp, nf1, nt1, nq, nconf, nconfm, dimbuf) =
+        (h[0] as usize, h[1] as usize, h[2] as usize, h[3] as usize, h[4] as usize, h[5] as usize, h[6] as usize, h[7] as usize, h[8] as usize);
+    let r = f.r(10)?;
+    let par = GqmParams { nf1, nt1, nq_om2: nq, thrsat: r[2], thrcou: r[3], amp: [r[4], r[5], r[6], r[7]], nltail: r[8] };
+    let dth = r[9] as f64;
+    let t = GqmTables::new(&par, nk, nth, r[0], r[1])?;
+    println!("GQM NK {nk} NTH {nth} FR1 {} XFR {} {par:?}", r[0], r[1]);
+    println!("NCONF WW3 {nconf} of {nconfm}, hww3-wave {} of {}", t.nconf(), t.nconfm);
+    let mut bad = 0;
+    let mut ints = |name: &str, a: &[i32], b: &[i32]| {
+        let n = a.iter().zip(b).filter(|(x, y)| x != y).count() + a.len().abs_diff(b.len());
+        if n > 0 {
+            bad += 1;
+        }
+        println!("  {name:<8} {:>6} values, {n} differ", a.len());
+    };
+    let id = f.i(3 * nconf)?;
+    let mine: Vec<[usize; 3]> = t.idconf.clone();
+    let idw: Vec<i32> = (0..nconf).flat_map(|c| [id[c], id[c + nconf], id[c + 2 * nconf]]).collect();
+    let idm: Vec<i32> = mine.iter().flat_map(|c| c.map(|x| x as i32)).collect();
+    ints("IDCONF", &idw, &idm);
+    ints("K_IF1", &f.i(nf1)?, &t.k_if1);
+    ints("K_1P", &f.i(nt1 * nf1)?, &t.k_1p);
+    ints("K_1M", &f.i(nt1 * nf1)?, &t.k_1m);
+    for (i, name) in ["K_IF2", "K_IF3", "K_1P2P", "K_1P3M", "K_1P2M", "K_1P3P", "K_1M2P", "K_1M3M", "K_1M2M", "K_1M3P"].iter().enumerate() {
+        ints(name, &f.i(nconfm)?, &t.k3[i]);
+    }
+    let rel = |a: &[f64], b: &[f64]| {
+        let m = a.iter().fold(0f64, |m, x| m.max(x.abs()));
+        a.iter().zip(b).fold(0f64, |e, (x, y)| e.max((x - y).abs())) / m.max(1e-300)
+    };
+    let mut worst = 0f64;
+    let mut reals = |name: &str, a: &[f64], b: &[f64]| {
+        let e = rel(a, b);
+        worst = worst.max(e);
+        println!("  {name:<8} {:>6} values, max |diff| / max |value| {e:.2e}", a.len());
+    };
+    reals("TB_V14", &f.d(nf1)?, &t.tb_v14);
+    for (i, name) in ["TB_V24", "TB_V34", "TB_TPM", "TB_TMP", "TB_FAC"].iter().enumerate() {
+        reals(name, &f.d(nconfm)?, &t.tb3[i]);
+    }
+    let fpw = f.i(dimbuf)?;
+    let tpw = f.i(dimbuf)?;
+    ints("F_POIN", &fpw, &t.f_poin);
+    ints("T_POIN", &tpw, &t.t_poin);
+    reals("F_COEF", &f.d(dimbuf)?, &t.f_coef);
+    reals("F_PROJ", &f.d(dimbuf)?, &t.f_proj);
+    reals("TB_SCA", &f.d(dimbuf)?, &t.tb_sca);
+    let sig: Vec<f64> = f.r(nk)?.iter().map(|&x| x as f64).collect();
+    let cg: Vec<f64> = f.r(nk)?.iter().map(|&x| x as f64).collect();
+    let ns = nk * nth;
+    let (mut es, mut ed) = (0f64, 0f64);
+    for isp in 0..nsp {
+        let a: Vec<f64> = f.r(ns)?.iter().map(|&x| x as f64).collect();
+        let sw: Vec<f64> = f.r(ns)?.iter().map(|&x| x as f64).collect();
+        let dw: Vec<f64> = f.r(ns)?.iter().map(|&x| x as f64).collect();
+        // as single precision, as WW3 returns them
+        let (s, d) = t.snl(&a, &cg, &sig, dth);
+        let (s, d): (Vec<f64>, Vec<f64>) = (s.iter().map(|&x| x as f32 as f64).collect(), d.iter().map(|&x| x as f32 as f64).collect());
+        let (e1, e2) = (rel(&sw, &s), rel(&dw, &d));
+        let smax = sw.iter().fold(0f64, |m, x| m.max(x.abs()));
+        println!("  spectrum {isp:>2}: max |S| {smax:.3e}, S {e1:.2e}, D {e2:.2e}");
+        es = es.max(e1);
+        ed = ed.max(e2);
+    }
+    println!("tables: {bad} integer tables differ, real tables {worst:.2e}; W3SNLGQM: S {es:.2e}, D {ed:.2e} (max |diff| / max |value| per spectrum)");
+    if bad > 0 || worst > 1e-12 || es > 1e-5 || ed > 1e-5 {
+        anyhow::bail!("GQM differs from WW3");
+    }
+    Ok(())
+}
+
 fn build_params(grid_dir: PathBuf, nml: PathBuf, out: PathBuf, grid_nml: Option<PathBuf>, check: Option<PathBuf>) -> Result<()> {
-    use hww3_wave::ww3grid::{compare, source_params, GridSetup, Namelists};
+    use hww3_wave::ww3grid::{check_namelists, compare, source_params, GridSetup, Namelists};
     let g = hww3_wave::grid::Grid::read(&grid_dir)?;
     let gn = Namelists::read(&grid_nml.unwrap_or_else(|| grid_dir.join("ww3_grid.nml")))?;
     let s = &g.spec;
@@ -1120,7 +1229,12 @@ fn build_params(grid_dir: PathBuf, nml: PathBuf, out: PathBuf, grid_nml: Option<
         nsea: g.lon.len(),
     };
     let t0 = std::time::Instant::now();
-    let p = source_params(&setup, &Namelists::read(&nml)?)?;
+    let rn = Namelists::read(&nml)?;
+    let ignored = check_namelists(&rn)?;
+    if !ignored.is_empty() {
+        eprintln!("build-params: left out (WW3 outputs only): {}", ignored.join(", "));
+    }
+    let p = source_params(&setup, &rn)?;
     println!("{:?}: {} records in {:.2} s", setup, p.map.len(), t0.elapsed().as_secs_f64());
     p.write(&out)?;
     if let Some(c) = check {
@@ -1898,6 +2012,7 @@ fn main() -> Result<()> {
     let _ = &opt;
     match (a.get(1).map(|s| s.as_str()), a.get(2)) {
         (Some("check"), Some(f)) => check(PathBuf::from(f)),
+        (Some("check-gqm"), Some(f)) => check_gqm(PathBuf::from(f)),
         (Some("build-params"), Some(gd)) => {
             let usage = "build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml WW3_GRID.nml] [--check BASE.params]";
             let nml = a.get(3).ok_or_else(|| anyhow::anyhow!(usage))?;
@@ -1990,7 +2105,7 @@ fn main() -> Result<()> {
             check_tl(PathBuf::from(f), nu, h, cut, a.iter().any(|x| x == "--tl-nlnode"), a.iter().any(|x| x == "--dia-unit-dn"))
         }
         _ => bail!(
-            "usage: hww3-src check HARNESS | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M,...] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]"
+            "usage: hww3-src check HARNESS | check-gqm GQM_HARNESS.bin | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M,...] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]"
         ),
     }
 }

@@ -410,12 +410,114 @@ fn libm_erf(x: f64) -> f64 {
     }
 }
 
+/// The keys of the run namelists (`namelists_<grid>.nml`) that `hww3-wave`
+/// reads, by group: [`source_params`] (`SIN4`, `SDS4`, `SNL1`, `SLN1`,
+/// `SDB1`, `SBT4`, `MISC`), the ice and reflection step (`SIC2`, `SIS2`,
+/// `REF1`, `MISC`), the UQ propagation (`PRO3`, `MISC`).
+const NML_KEYS: &[(&str, &[&str])] = &[
+    (
+        "SIN4",
+        &[
+            "ZWND", "ALPHA0", "BETAMAX", "ZALP", "TAUWSHELTER", "SINTHP", "Z0RAT", "Z0MAX", "SWELLF", "SWELLF2", "SWELLF3", "SWELLF4", "SWELLF5", "SWELLF6",
+            "SWELLF7", "SINTABLE", "SINTAIL1", "SINTAIL2", "TAUWBUG", "VISCSTRESS", "CAPCHA", "CHAMIN", "CHA0", "UCAP", "SIGMAUCAP",
+        ],
+    ),
+    (
+        "SDS4",
+        &[
+            "WNMEANP", "WNMEANPTAIL", "FXFM3", "FXFMAGE", "FXPM3", "SDSBCHOICE", "SDSC2", "SDSCUM", "SDSC4", "SDSC5", "SDSC6", "WHITECAPWIDTH", "SDSSTRAIN",
+            "SDSL", "SDSSTRAINA", "SDSSTRAIN2", "CUMSIGP", "SDSMWD", "SPMSS", "SDSMWPOW", "SDKOF", "WHITECAPDUR", "SDSFACMTF", "SDSNMTF", "SDSCUMP", "SDSNUW",
+            "SDSBR", "SDSBT", "SDSP", "SDSDTH", "SDSBM0", "SDSBM1", "SDSBM2", "SDSBM3", "SDSBM4", "SDSBRF1", "SDSCOS",
+        ],
+    ),
+    // IQTYPE and the GQM keys are checked in `check_namelists`
+    ("SNL1", &["LAMBDA", "NLPROP", "KDCONV", "KDMIN", "SNLCS1", "SNLCS2", "SNLCS3", "IQTYPE"]),
+    ("SLN1", &["CLIN", "RFPM", "RFHF"]),
+    ("SDB1", &["BJALFA", "BJGAM", "BJFLAG"]),
+    ("SBT4", &["RIPFAC1", "RIPFAC2", "RIPFAC3", "RIPFAC4", "SIGDEPTH", "BOTROUGHMIN", "BOTROUGHFAC", "SEDMAPD50", "SED_D50_UNIFORM"]),
+    (
+        "MISC",
+        &[
+            "XP", "XR", "XFILT", "FMICHE", "ICESLN", "ICEWIND", "ICESNL", "ICESDS", "AIRCMIN", "AIRGB", "ICEHMIN", "ICEHINIT", "ICEDISP", "ICNUMERICS", "FLAGTR",
+            "CICEN", "CICE0", "LICE", "FACBERG", "WCOR1", "WCOR2",
+        ],
+    ),
+    ("PRO3", &["CFLTM", "WDTHCG", "WDTHTH"]),
+    (
+        "REF1",
+        &["REFCOAST", "REFSUBGRID", "REFUNSTSOURCE", "REFICEBERG", "REFFREQ", "REFSLOPE", "REFCOSP_STRAIGHT", "REFRMAX", "REFFREQPOW", "REFMAP"],
+    ),
+    ("SIC2", &["IC2DISPER", "IC2TURB", "IC2ROUGH", "IC2REYNOLDS", "IC2SMOOTH", "IC2VISC", "IC2TURBS", "IC2DMAX"]),
+    (
+        "SIS2",
+        &[
+            "ISC1", "IS2BACKSCAT", "IS2BREAK", "IS2C2", "IS2C3", "IS2DISP", "IS2DAMP", "IS2FRAGILITY", "IS2DMIN", "IS2DUPDATE", "IS2CONC", "IS2CREEPB",
+            "IS2CREEPC", "IS2CREEPD", "IS2CREEPN", "IS2BREAKE", "IS2BREAKF", "IS2WIM1", "IS2FLEXSTR", "IS2ISOSCAT", "IS2ANDISD", "IS2ANDISN", "IS2ANDISB",
+            "IS2ANDISE",
+        ],
+    ),
+];
+
+/// Keys of WW3 that only change what WW3 writes, not the run: accepted and
+/// left out (`MISC NOSW`, the number of swell partitions of the outputs).
+const NML_OUTPUT_KEYS: &[(&str, &str)] = &[("MISC", "NOSW")];
+
+/// The GQM keys of `&SNL1` (WW3 7.07 and later), used only with `IQTYPE <= 0`.
+const NML_GQM_KEYS: &[&str] = &["TAILNL", "GQMNF1", "GQMNT1", "GQMNQ_OM2", "GQMTHRSAT", "GQMTHRCOU", "GQAMP1", "GQAMP2", "GQAMP3", "GQAMP4"];
+
+/// Check that `hww3-wave` honours every key of the run namelists `nml`, and
+/// fail on any it would otherwise ignore: an unknown group (another source
+/// package, such as `&SIN2` or `&SNL2`), an unknown key in a group it reads,
+/// the GQM nonlinear interactions (`&SNL1 IQTYPE <= 0`, not ported) and
+/// `&SNL1 GQMDIA` (not a key of WW3). The GQM keys with `IQTYPE >= 1` are
+/// accepted, as WW3 does not use them then. Returns the keys left out on
+/// purpose: `&OUTS` and `&UNST` (outputs of WW3 and the settings of its
+/// implicit unstructured scheme) and the keys of `NML_OUTPUT_KEYS`.
+pub fn check_namelists(nml: &Namelists) -> Result<Vec<String>> {
+    let mut ignored = Vec::new();
+    let mut bad = Vec::new();
+    let mut groups: Vec<&String> = nml.groups.keys().collect();
+    groups.sort();
+    for g in groups {
+        let mut keys: Vec<&String> = nml.groups[g].keys().collect();
+        keys.sort();
+        if g == "OUTS" || g == "UNST" {
+            ignored.extend(keys.iter().map(|k| format!("&{g} {k}")));
+            continue;
+        }
+        let Some((_, known)) = NML_KEYS.iter().find(|(n, _)| n == g) else {
+            bad.push(format!("&{g} (group not read by hww3-wave)"));
+            continue;
+        };
+        for k in keys {
+            if NML_OUTPUT_KEYS.contains(&(g.as_str(), k.as_str())) {
+                ignored.push(format!("&{g} {k}"));
+            } else if g == "SNL1" && k == "GQMDIA" {
+                bad.push("&SNL1 GQMDIA (not a key of WW3, whose &SNL1 selects GQM by IQTYPE = -2)".into());
+            } else if g == "SNL1" && NML_GQM_KEYS.contains(&k.as_str()) {
+                // used by WW3 only with IQTYPE <= 0, refused below
+            } else if !known.contains(&k.as_str()) {
+                bad.push(format!("&{g} {k}"));
+            }
+        }
+    }
+    let iqtype = nml.f("SNL1", "IQTYPE", 1.0)?;
+    if iqtype <= 0.0 {
+        bad.push(format!("&SNL1 IQTYPE = {iqtype} (the GQM nonlinear interactions are not ported; the DIA is IQTYPE >= 1)"));
+    }
+    if !bad.is_empty() {
+        bail!("namelist keys hww3-wave does not honour: {}", bad.join(", "));
+    }
+    Ok(ignored)
+}
+
 /// The parameter file of the source terms for the grid `g` and the
 /// namelists `nml` (those of `namelists_<grid>.nml`; anything not set takes
 /// the WW3 default of the HWW3 switches): every record the harness writes,
 /// with the stress tables (`TAUT`, `TAUHFT`, `TAUHFT2`) computed for its
-/// `BETAMAX`.
+/// `BETAMAX`. Fails on any key [`check_namelists`] refuses.
 pub fn source_params(g: &GridSetup, nml: &Namelists) -> Result<Params> {
+    check_namelists(nml)?;
     let mut p = Params::default();
     let (nk, nth) = (g.nk, g.nth);
     let nspec = nk * nth;
@@ -845,4 +947,48 @@ pub fn compare(ours: &Params, reference: &Params) -> Vec<(String, String)> {
         out.push((name.clone(), line));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IRI: &str = "&SIN4 BETAMAX = 1.57, SWELLF = 0.66, TAUWSHELTER = 0.3,
+      SWELLF3 = 0.022,  SWELLF4 = 115000.0, SWELLF7 = 432000.00 /
+&SDS4 SDSBCHOICE = 3, SDSC2 = -3.80, FXFM3 = 20.00,
+      SDSSTRAINA = 0.00, SDSSTRAIN = 0.00, SDSSTRAIN2 = 0.00,
+      SDSBR = 0.005, SDSBT = 0.0011, SDSCUM = 0.300, SDSC5 = 1.0,
+      SDSMWD = 0.00, SDSFACMTF = 400 /
+&SNL1 NLPROP = 25000000.0 /
+&OUTS P2SF = 1, E3D = 1, I1P2SF = 1, I2P2SF = 36 /
+&PRO3 WDTHCG = 1.50, WDTHTH = 1.50  /
+&REF1 REFCOAST = 0.05, REFCOSP_STRAIGHT = 4, REFFREQ = 1., REFICEBERG = 0.2,
+      REFMAP = 0., REFSLOPE = 0., REFSUBGRID = 0.1, REFRMAX = 0.5 /
+&SIC2 IC2DISPER = F, IC2TURB = 1.0 , IC2ROUGH = 0.001 ,
+      IC2REYNOLDS = 150000, IC2SMOOTH  = 200000., IC2VISC = 2.0  /
+&SIS2 ISC1 = 0.2, IS2C2 = 0.000000, IS2C3 = 0. , IS2BACKSCAT = 1. ,
+      IS2BREAK = T, IS2DUPDATE = F , IS2CREEPB = 2E7 , IS2CREEPD = 0.5 /
+&MISC ICEHINIT = 0.5, ICEHMIN = 0.1, CICE0 = 0.25, NOSW =6,
+      CICEN = 2.00, LICE = 40000., FLAGTR = 4, FACBERG = 0.2 ,
+      WCOR1=21., WCOR2=0.5  /
+END OF NAMELISTS
+";
+
+    #[test]
+    fn check_namelists_iri_and_gqm() {
+        let ign = check_namelists(&Namelists::parse(IRI)).unwrap();
+        assert_eq!(ign.len(), 5, "{ign:?}");
+        assert!(ign.contains(&"&MISC NOSW".to_string()));
+        // the GQM namelist of WW3 (IQTYPE = -2) and the GQMDIA variant
+        let gqm = " &SNL1 IQTYPE = -2, GQMNF1 = 11, GQMNT1 =  6, GQMNQ_OM2 =  6,\n TAILNL=-5.0, GQMTHRSAT=5E-5, GQMTHRCOU = 0.05, GQAMP1=1.,\n GQAMP2=0.0022, GQAMP3=1., GQAMP4=1.0 /\n";
+        let e = check_namelists(&Namelists::parse(gqm)).unwrap_err().to_string();
+        assert!(e.contains("IQTYPE = -2") && !e.contains("GQMNF1"), "{e}");
+        let e = check_namelists(&Namelists::parse(&gqm.replace("IQTYPE = -2", "GQMDIA = 2"))).unwrap_err().to_string();
+        assert!(e.contains("GQMDIA") && !e.contains("not ported"), "{e}");
+        // the GQM keys do nothing with the DIA, as in WW3
+        assert!(check_namelists(&Namelists::parse(&gqm.replace("IQTYPE = -2", "IQTYPE = 1"))).is_ok());
+        // a typo and another source package
+        assert!(check_namelists(&Namelists::parse("&SIN4 BETAMX = 1.4 /")).is_err());
+        assert!(check_namelists(&Namelists::parse("&SNL2 IQTYPE = 2 /")).is_err());
+    }
 }
