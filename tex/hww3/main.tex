@@ -3288,6 +3288,29 @@ $-41\,522.228268431$. The two differ by $1.5\times10^{-12}$ relative.
 More wind over the North Atlantic lowers the cost, mostly through the
 buoys of the box. The tangent run gives this single direction, while the
 six adjoint parts give every node and every field at once.
+\item \textbf{\texttt{BETAMAX} as a function of the wind trend: go/no-go.}
+With \texttt{--betadu}, \texttt{BETAMAX} is multiplied by
+$\exp\sum_k d_k\,h_k(\dot U)$, where $h_k$ are hats on the knots
+$\dot U = -1.2, -0.6, 0, 0.6, 1.2$\,m\,s$^{-1}$\,h$^{-1}$. Since the hats sum
+to one, $\sum_k \partial J/\partial d_k = \partial J/\partial\ln\texttt{BETAMAX}$.
+The window adjoint of 1 January 2019 at the point it1 ($d_k=0$, altimeter
+rows, screen $D=10$) gives $\partial J/\partial d_k$ = 1\,268.9, 6\,543.6,
+20\,514.3, 12\,021.3, 1\,339.9 (3.0, 15.7, 49.2, 28.8, 3.2\,\%). Their sum,
+41\,687.98, equals $\partial J/\partial\ln\texttt{BETAMAX}$ to
+$9.7\times10^{-13}$, on every cumulative part. All five are positive and
+peak at the centre knot: the data ask for a lower \texttt{BETAMAX} at every
+wind trend, mostly in steady wind, which is a level pull that the point
+it2alt3 already follows ($1.323\to1.144$). The ratio 1.84 between the knots
+$+0.6$ and $-0.6$ is not read as a shape, since $H_s$ is more sensitive to
+\texttt{BETAMAX} in growing seas. The shape test is the same gradient at
+the first point of the L-BFGS loop, where \texttt{BETAMAX} is fitted, with
+the bias of the calibrated chain binned by $\dot U$. In this mode the
+source term interpolates 13 tail-stress tables in \texttt{BETAMAX} (0.75 to
+3.75, step 0.25) by cubic Hermite instead of building the exact table, and
+its gradient differs from the tangents of the default model by 1.1\,\%
+(\texttt{BETAMAX}), 1.2\,\% (\texttt{SDSC2}) and 0.25\,\% (\texttt{NLPROP}),
+with \texttt{BJGAM} equal to $1.5\times10^{-6}$. A window tangent in the
+same mode checks that this gap is the table model and not the adjoint.
 \end{itemize}
 
 \paragraph{WW3 structured grids.} To compare with a global
