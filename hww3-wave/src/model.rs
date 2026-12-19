@@ -258,7 +258,7 @@ pub struct Config {
     pub dia_unit_dn: bool,
     /// In double precision with the feature `cuda-c`, the source terms of
     /// the value runs by the CUDA C value kernel of the adjoint
-    /// ([`crate::cuda_adj::SrceCuda::forward_into`]) instead of the CubeCL
+    /// (`cuda_adj::SrceCuda::forward_into`) instead of the CubeCL
     /// kernel (option `--srce-cuda`): round-off differences, off by default.
     pub srce_cuda: bool,
     /// `WCOR1`, `WCOR2` of `&MISC` with the `WCOR` switch (the bias

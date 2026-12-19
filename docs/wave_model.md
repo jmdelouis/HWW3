@@ -322,9 +322,8 @@ and with `--check` compares it record by record with a harness file.
 otherwise ignore (`ww3grid::check_namelists`): a group it does not read
 (another source package, such as `&SIN2` or `&SNL2`), an unknown key in a
 group it reads (`&SIN4`, `&SDS4`, `&SNL1`, `&SLN1`, `&SDB1`, `&SBT4`,
-`&MISC`, `&PRO3`, `&REF1`, `&SIC2`, `&SIS2`), the GQM nonlinear
-interactions (`&SNL1 IQTYPE <= 0`) and `&SNL1 GQMDIA`, which is not a
-key of WW3. It names the keys it leaves out because they only change
+`&MISC`, `&PRO3`, `&REF1`, `&SIC2`, `&SIS2`) and `&SNL1 GQMDIA`, which
+is not a key of WW3. It names the keys it leaves out because they only change
 what WW3 writes: the group `&OUTS`, `&MISC NOSW` and the settings
 `&UNST` of WW3's implicit unstructured scheme. A multi-grid run reads the
 namelists in three places: `build-params` (source terms),
@@ -339,10 +338,10 @@ configuration, derived from WW3's regression test `ww3_ts1`
 
 | Keys | Status |
 |---|---|
-| `&SNL1 GQMNF1 GQMNT1 GQMNQ_OM2 TAILNL GQMTHRSAT GQMTHRCOU GQAMP1..4` | CPU transcription `gqm` checked against WW3 (below); not yet in `W3SRCE` or the GPU kernel, so `IQTYPE <= 0` is refused |
+| `&SNL1 IQTYPE <= 0` with `GQMNF1 GQMNT1 GQMNQ_OM2 TAILNL GQMTHRSAT GQMTHRCOU GQAMP1..4` | the GQM in place of the DIA, in `W3SRCE` on the CPU (`sources::srce`, from the transcription `gqm` checked against WW3, below) and in the GPU source kernel (`srce`, value only: the tangent, the adjoint and `--dia-unit-dn` refuse it) |
 | `&SNL1 GQMDIA` | not a key of WW3 (its `ww3_grid` stops on it; it selects the GQM by `IQTYPE = -2`): refused |
 | `&SIN4 BETAMAX TAUWSHELTER SINTABLE` | honoured (`SINTABLE = 0`: u* by Newton iterations, tail stress in line) |
-| `&SIN4 TAUWBUG = 0` | CPU only (`sources`); the GPU source kernel refuses it |
+| `&SIN4 TAUWBUG = 0` | honoured on the CPU and in the GPU source kernel (value only: the tangent and the adjoint refuse it) |
 | `&SDS4 SDSBCHOICE = 3` with `SDSCUM > 0`, `SDSC2 SDSBR CUMSIGP SDSSTRAIN SDSSTRAIN2 FXFM3 SDSFACMTF SDSMWD SDSNUW SDSC5 SDSBRF1` | honoured |
 | `&PRO3`, `&REF1` (`REFMAP = 0`), `&SIC2`, `&SIS2`, `&MISC ICEHINIT ICEHMIN CICE0 CICEN LICE FLAGTR FACBERG WCOR1 WCOR2` | honoured |
 | `&OUTS P2SF E3D I1P2SF I2P2SF`, `&MISC NOSW` | WW3 outputs only, left out |
@@ -358,6 +357,34 @@ the real tables agree to 1.2e-15 and the source and diagonal to 1.2e-7 and
 parameters (`GQMNF1 = 11`, `GQMNT1 = GQMNQ_OM2 = 6`, `GQMTHRCOU = 0.05`)
 202 of the 396 configurations are kept. `GQMNF1 = 40` is refused: WW3
 builds its tables with NaN there.
+
+`build-params` writes the GQM into the parameter file as the records
+`IQTPE` (at most 0), `GQNF1`, `GQNT1`, `GQNQ_OM2`, `GQTHRSAT`, `GQTHRCOU`,
+`GQAMP` and `NLTAIL`; a file without them, or with `IQTPE > 0`, keeps the
+DIA. `hww3-src params BASE OUT --gqm NAMELISTS --tauwbug T` puts the GQM
+of a namelist file and a value of `TAUWBUG` into an existing parameter
+file. In the GPU kernel the GQM runs one configuration and one side
+(`+Delta1`, `-Delta1`) at a time: each unit computes the interactions of
+its bins, adds the one that falls on the bin itself and leaves the five
+others in shared memory, from which every bin then gathers the ones it
+receives (one source per target, a shift in frequency and a rotation in
+direction), so there are no atomic additions; the sums are WW3's in
+another order. `hww3-src check-gpu HARNESS --params P --nodes N` compares
+the kernel with the CPU `W3SRCE` on the parameters `P`, and
+`scripts/gqm_gpu_check_hpc.slurm` runs these checks, the default IRI run
+against its reference and the IRI run with a GQM namelist.
+
+Job 8713115 of this script (A100, main d3ecd02 with these changes): the
+default IRI run (DIA, 2 h from the 06h restarts) is identical byte for
+byte to its reference in single and double precision; on 400 nodes of the
+source-term harness the GPU kernel agrees with the CPU `W3SRCE` to 4.4e-8
+in double precision and 2.3e-6 in single precision (largest difference of
+a spectrum after the step, relative to its maximum) with `TAUWBUG = 0`,
+with the GQM and with both, as without them; the coupled IRI run with the
+colleague's namelist (`IQTYPE = -2`, `TAUWBUG = 0`) runs at 14,218 s per
+model day in single precision, 22 times the 638 s of the default run, and
+after one hour its mean H_s differs from the default run by -0.6 mm
+(IRIGLOB-7M), -0.2 mm (ARC-15KM) and +1.4 mm (ANTARC-15KM).
 
 ### `hww3-pre` (preprocessing)
 

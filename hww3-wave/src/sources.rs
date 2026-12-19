@@ -1386,6 +1386,10 @@ pub struct SrcePar {
     pub st: St4,
     /// Tables of `W3SNL1`.
     pub dia: Dia,
+    /// With `&SNL1 IQTYPE <= 0` (records `IQTPE` and `GQ*` of the
+    /// parameter file), the tables of the GQM, which `W3SRCE` then calls in
+    /// place of the DIA ([`crate::gqm`]).
+    pub gqm: Option<crate::gqm::GqmTables>,
     /// Largest and smallest dynamic step (`DTMAX`, `DTMIN`).
     pub dtmax: f64,
     /// See [`SrcePar::dtmax`].
@@ -1432,6 +1436,7 @@ impl SrcePar {
         Ok(SrcePar {
             st: St4::new(p)?,
             dia: Dia::new(p)?,
+            gqm: gqm_tables(p)?,
             dtmax: r("DTMAX")?,
             dtmin: r("DTMIN")?,
             xflt: r("XFLT")?,
@@ -1451,6 +1456,25 @@ impl SrcePar {
             ice_forcing: true,
         })
     }
+}
+
+/// The GQM tables of a parameter file whose `IQTPE <= 0` (`None` without
+/// the record or with the DIA).
+pub fn gqm_tables(p: &Params) -> Result<Option<crate::gqm::GqmTables>> {
+    if !p.has("IQTPE") || p.i1("IQTPE")? > 0 {
+        return Ok(None);
+    }
+    let a = p.r("GQAMP")?;
+    let par = crate::gqm::GqmParams {
+        nf1: p.i1("GQNF1")? as usize,
+        nt1: p.i1("GQNT1")? as usize,
+        nq_om2: p.i1("GQNQ_OM2")? as usize,
+        thrsat: p.r1("GQTHRSAT")?,
+        thrcou: p.r1("GQTHRCOU")?,
+        amp: [a[0], a[1], a[2], a[3]],
+        nltail: p.r1("NLTAIL")?,
+    };
+    Ok(Some(crate::gqm::GqmTables::new(&par, p.i1("NK")? as usize, p.i1("NTH")? as usize, p.r1("FR1")?, p.r1("XFR")?)?))
 }
 
 /// Inputs of `W3SRCE` at one node besides the spectrum.
@@ -1631,7 +1655,10 @@ pub fn srce(q: &SrcePar, inp: &SrceIn, spec: &mut [f64], wn: &[f64], cg: &[f64],
         nsteps += 1;
         let mut vsln = sln1(p, wn, fhigh, sp.ustar, u10dir);
         let mut si = sin4(p, spec, cg, &wn2, u10, sp.ustar, drat, u10dir, sp.z0);
-        let (mut vsnl, mut vdnl) = snl1(&q.dia, spec, cg, sp.wnmean * depth);
+        let (mut vsnl, mut vdnl) = match &q.gqm {
+            Some(g) => g.snl(spec, cg, &p.sig[1..=nk], p.dth),
+            None => snl1(&q.dia, spec, cg, sp.wnmean * depth),
+        };
         let ds = sds4(p, spec, wn, cg, depth, sp.ustar, sp.usdir, drat, sp.dlwmean).expect("W3SDS4 configuration checked by the caller");
         let (mut vsds, mut vdds) = (ds.s, ds.d);
         let (vsdb, vddb, _lbreak) = sdb1(p, spec, depth, sp.emean, sp.fmean, sp.wnmean);
@@ -2074,6 +2101,11 @@ pub struct SrceTables {
     /// direction difference only, as `cumw[(ik2 NK + ik) NTH + |ith2 - ith|]`
     /// (`SDSCUM < 0`; one zero otherwise).
     pub cumw: Vec<f64>,
+    /// The GQM tables of the kernel ([`crate::gqm::GqmTables::device_tables`])
+    /// with `&SNL1 IQTYPE <= 0`; one zero otherwise.
+    pub gq: Vec<f64>,
+    /// See [`SrceTables::gq`].
+    pub gqi: Vec<u32>,
 }
 
 /// `BETAMAX(U)`: `ln BETAMAX = ln BETAMAX_0 + sum_k c_k phi_k(U)`, with
@@ -2369,9 +2401,6 @@ impl SrceTables {
         let dia = &q.dia;
         let (nk, nth) = (p.nk, p.nth);
         let nspec = nk * nth;
-        if p.sintailpar[3] < 0.5 {
-            bail!("the GPU source kernel assumes SINTAILPAR(4) > 0.5 (TAUWBUG)");
-        }
         if p.ssdsdth >= 180.0 || p.nsat == 0 {
             bail!("the GPU source kernel needs the saturation tables of W3SDS4 (SSDSDTH < 180)");
         }
@@ -2477,6 +2506,16 @@ impl SrceTables {
                 dia_ic.push(off(v, dia.nspecx)?);
             }
         }
+        let (gq, gqi) = match &q.gqm {
+            Some(g) => {
+                // the kernel keeps F in the DIA buffer of NSPECY + NTH values
+                if dia.nspecy < nspec {
+                    bail!("GQM: NSPECY {} below NSPEC {nspec}", dia.nspecy);
+                }
+                g.device_tables(p.dth)
+            }
+            None => (vec![0.0], vec![0]),
+        };
         if dia.nspecx < nspec || dia.nspecy != dia.nfrhgh * nth {
             bail!("DIA sizes NSPECX {} NSPECY {} unlike NSPEC {nspec}, NFRHGH NTH {}", dia.nspecx, dia.nspecy, dia.nfrhgh * nth);
         }
@@ -2501,6 +2540,8 @@ impl SrceTables {
             taut,
             tauhf,
             cumw,
+            gq,
+            gqi,
         })
     }
 }

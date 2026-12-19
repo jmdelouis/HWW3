@@ -2552,6 +2552,7 @@ impl<F: Real> SourceKernel<F> {
     #[allow(clippy::too_many_arguments)]
     pub fn launch_tl(&self, client: &Client, s: &SrceArgs, d: &TangentArgs, dtg: f32, np: usize, nk: usize, nth: usize) {
         let nspec = nk * nth;
+        assert!(!self.gqm && !self.tauwbug0, "the tangent of the source terms has neither the GQM nor TAUWBUG = 0");
         unsafe {
             srce_tl::launch_unchecked::<F>(
                 client,

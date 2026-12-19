@@ -260,6 +260,9 @@ impl SrceCuda {
     /// the tables to the device. The derivative of the tail-stress table in
     /// `BETAMAX` is zero until [`SrceCuda::set_dtauhf`].
     pub fn new(t: &SrceTables, nk: usize, nth: usize) -> Result<SrceCuda> {
+        if t.gqi[0] > 0 || t.par[P_SINTAILPAR + 3] < 0.5 {
+            return Err(anyhow!("the CUDA C source terms have neither the GQM nor TAUWBUG = 0"));
+        }
         if t.par[P_SINTABLE] <= 0.0 {
             return Err(anyhow!("the CUDA C source terms need SINTABLE = 1 (the tail stress from the tables)"));
         }

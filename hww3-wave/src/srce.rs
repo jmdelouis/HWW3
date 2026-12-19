@@ -1016,6 +1016,219 @@ pub(crate) fn snl1<F: Float>(
     }
 }
 
+/// `W3SNLGQM`: the nonlinear interactions by the GQM ([`crate::gqm`]),
+/// added as `scale S` and `scale D` to `vs` and `vd`, from the tables
+/// `gq`, `gqi` of [`crate::gqm::GqmTables::device_tables`]. `f` holds the
+/// variance density `F` (`NSPEC`), `sat` the saturation and its `f^4`
+/// counterpart (`2 NK`), `tt` and `td` the sums of the source and the
+/// diagonal (`NSPEC` each) and `gs` five contributions per bin (`5 NSPEC`).
+///
+/// WW3 adds each interaction to twelve bins. Here, for each configuration
+/// and each side (`+Delta1`, `-Delta1`), every unit computes the
+/// interactions of its bins and adds the one to the bin itself; the five
+/// others go to `gs`, and after a synchronisation every bin gathers them
+/// from the five bins they come from (each target is a shift of the source
+/// in frequency and a rotation in direction, so one source per target). The
+/// source and the diagonal take two such passes. The sums are those of WW3
+/// in another order (round-off). Ends with a cube synchronisation.
+#[cube]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn snl_gqm<F: Float>(
+    gq: &[F],
+    gqi: &[u32],
+    sig: &[F],
+    a: &Shared<[F]>,
+    kb: &Shared<[F]>,
+    f: &mut Shared<[F]>,
+    sat: &mut Shared<[F]>,
+    tt: &mut Shared<[F]>,
+    td: &mut Shared<[F]>,
+    gs: &mut Shared<[F]>,
+    vs: &mut Shared<[F]>,
+    vd: &mut Shared<[F]>,
+    scale: F,
+    #[comptime] nk: usize,
+    #[comptime] nth: usize,
+    #[comptime] nu: usize,
+) {
+    let t = UNIT_POS as usize;
+    let zero = F::new(0.0f32);
+    let one = F::new(1.0f32);
+    let nspec = nk * nth;
+    let nconf = gqi[0] as usize;
+    let m = gqi[1] as usize;
+    // offsets in gq: FREQ, TB_SCA, F_COEF of the rows 1 - M .. NK + M, configurations
+    let fb = 8usize;
+    let sb = fb + nk;
+    let cb = sb + nk;
+    let kbase = cb + nk + 2 * m;
+    for r in 0..(nspec + nu - 1) / nu {
+        let is = r * nu + t;
+        if is < nspec {
+            let ik = is / nth;
+            f[is] = a[is] * sig[ik + 1] * tpi::<F>() / kb[K_CG * nk + ik];
+            tt[is] = zero;
+            td[is] = zero;
+        }
+    }
+    sync_cube();
+    if t < nk {
+        let mut s = zero;
+        for jt in 0..nth {
+            s += f[t * nth + jt];
+        }
+        let sume = s * gq[5];
+        let fr = gq[fb + t];
+        let f4 = fr * fr * fr * fr;
+        sat[t] = sume * (f4 * fr);
+        sat[nk + t] = sume * f4;
+    }
+    sync_cube();
+    let mut accmax = zero;
+    for jf in 0..nk {
+        accmax = max(accmax, sat[nk + jf]);
+    }
+    let ampfac = gq[4] * min(max(accmax / gq[2], one).powf(gq[1]), gq[3]);
+    let thrsat = gq[0];
+    for c in 0..nconf {
+        let gb = kbase + 5 * c;
+        let ib = 2 + 13 * c;
+        let v1_4 = gq[gb];
+        let v2_4 = gq[gb + 1];
+        let v3_4 = gq[gb + 2];
+        let tpm = gq[gb + 3];
+        let tmp = gq[gb + 4];
+        let o1 = gqi[ib] as usize;
+        let o2 = gqi[ib + 1] as usize;
+        let o3 = gqi[ib + 2] as usize;
+        for side in 0..2u32 {
+            let sd = side as usize;
+            let rot1 = gqi[ib + 3 + sd] as usize;
+            let r2p = gqi[ib + 5 + 4 * sd] as usize;
+            let r2m = gqi[ib + 6 + 4 * sd] as usize;
+            let r3p = gqi[ib + 7 + 4 * sd] as usize;
+            let r3m = gqi[ib + 8 + 4 * sd] as usize;
+            for sub in 0..2u32 {
+                for r in 0..(nspec + nu - 1) / nu {
+                    let is = r * nu + t;
+                    if is < nspec {
+                        let jf0 = is / nth;
+                        let jt0 = is - jf0 * nth;
+                        let mut dd = zero;
+                        let mut g0 = zero;
+                        let mut g1 = zero;
+                        let mut g2 = zero;
+                        let mut g3 = zero;
+                        let mut g4 = zero;
+                        if sat[jf0] > thrsat {
+                            let st = gq[sb + jf0];
+                            let t_2p3m = tpm * st;
+                            let t_2m3p = tmp * st;
+                            let w1 = jf0 + o1;
+                            let w2 = jf0 + o2;
+                            let w3 = jf0 + o3;
+                            let cf1 = gq[cb + w1];
+                            let cf2 = gq[cb + w2];
+                            let cf3 = gq[cb + w3];
+                            let row1 = min(max(w1, m), m + nk - 1) - m;
+                            let row2 = min(max(w2, m), m + nk - 1) - m;
+                            let row3 = min(max(w3, m), m + nk - 1) - m;
+                            let cp1 = select(w1 >= m && w1 < m + nk, one, zero);
+                            let cp2 = select(w2 >= m && w2 < m + nk, one, zero);
+                            let cp3 = select(w3 >= m && w3 < m + nk, one, zero);
+                            let sp0 = f[is];
+                            let sp1 = f[row1 * nth + (jt0 + rot1) % nth] * cf1;
+                            let sp2p = f[row2 * nth + (jt0 + r2p) % nth] * cf2;
+                            let sp2m = f[row2 * nth + (jt0 + r2m) % nth] * cf2;
+                            let sp3p = f[row3 * nth + (jt0 + r3p) % nth] * cf3;
+                            let sp3m = f[row3 * nth + (jt0 + r3m) % nth] * cf3;
+                            let aux01 = sp0 * v1_4 + sp1;
+                            let aux02 = sp0 * sp1;
+                            let aux03 = sp2p * sp3m;
+                            let aux04 = sp2p * v3_4 + sp3m * v2_4;
+                            let aux05 = sp2m * sp3p;
+                            let aux06 = sp2m * v3_4 + sp3p * v2_4;
+                            let aux07 = aux02 * v3_4;
+                            let aux08 = aux02 * v2_4;
+                            if sub == 0u32 {
+                                let s_2p3m = aux03 * aux01 - aux02 * aux04;
+                                let s_2m3p = aux05 * aux01 - aux02 * aux06;
+                                // -Delta1: the coupling coefficients swapped
+                                let q_2p3m = select(side == 0u32, t_2p3m, t_2m3p) * s_2p3m;
+                                let q_2m3p = select(side == 0u32, t_2m3p, t_2p3m) * s_2m3p;
+                                let aux00 = q_2p3m + q_2m3p;
+                                dd = aux00;
+                                g0 = aux00 * cp1;
+                                g1 = q_2p3m * cp2;
+                                g2 = q_2m3p * cp2;
+                                g3 = q_2p3m * cp3;
+                                g4 = q_2m3p * cp3;
+                            } else {
+                                dd = t_2p3m * (aux03 * v1_4 - sp1 * aux04) + t_2m3p * (aux05 * v1_4 - sp1 * aux06);
+                                // WW3 has AUX03 in the second term of AUX10, not AUX05
+                                g0 = (t_2p3m * (aux03 - sp0 * aux04) * cf1 + t_2m3p * (aux03 - sp0 * aux06) * cf1) * cp1;
+                                g1 = t_2p3m * (aux01 * sp3m - aux07) * cf2 * cp2;
+                                g2 = t_2m3p * (aux01 * sp3p - aux07) * cf2 * cp2;
+                                g3 = t_2p3m * (aux01 * sp2p - aux08) * cf3 * cp3;
+                                g4 = t_2m3p * (aux01 * sp2m - aux08) * cf3 * cp3;
+                            }
+                        }
+                        if sub == 0u32 {
+                            tt[is] += dd;
+                        } else {
+                            td[is] += dd;
+                        }
+                        gs[is] = g0;
+                        gs[nspec + is] = g1;
+                        gs[2 * nspec + is] = g2;
+                        gs[3 * nspec + is] = g3;
+                        gs[4 * nspec + is] = g4;
+                    }
+                }
+                sync_cube();
+                for r in 0..(nspec + nu - 1) / nu {
+                    let is = r * nu + t;
+                    if is < nspec {
+                        let jf0 = is / nth;
+                        let jt0 = is - jf0 * nth;
+                        let mut acc = zero;
+                        // the bin j of the source row s sends to row s + o - M,
+                        // direction rotated by rot
+                        if jf0 + m >= o1 && jf0 + m - o1 < nk {
+                            acc += gs[(jf0 + m - o1) * nth + (jt0 + nth - rot1) % nth];
+                        }
+                        if jf0 + m >= o2 && jf0 + m - o2 < nk {
+                            let s2 = (jf0 + m - o2) * nth;
+                            acc -= gs[nspec + s2 + (jt0 + nth - r2p) % nth];
+                            acc -= gs[2 * nspec + s2 + (jt0 + nth - r2m) % nth];
+                        }
+                        if jf0 + m >= o3 && jf0 + m - o3 < nk {
+                            let s3 = (jf0 + m - o3) * nth;
+                            acc -= gs[3 * nspec + s3 + (jt0 + nth - r3m) % nth];
+                            acc -= gs[4 * nspec + s3 + (jt0 + nth - r3p) % nth];
+                        }
+                        if sub == 0u32 {
+                            tt[is] += acc;
+                        } else {
+                            td[is] += acc;
+                        }
+                    }
+                }
+                sync_cube();
+            }
+        }
+    }
+    for r in 0..(nspec + nu - 1) / nu {
+        let is = r * nu + t;
+        if is < nspec {
+            let ik = is / nth;
+            vs[is] += scale * (tt[is] * ampfac * kb[K_CG * nk + ik] / (tpi::<F>() * sig[ik + 1]));
+            vd[is] += scale * (td[is] * ampfac);
+        }
+    }
+    sync_cube();
+}
+
 /// [`snl1`] with the diagonal of the DIA kept by each unit (option
 /// `--dia-unit-dn`): `dn` holds the diagonal of the elements `r nu + t` of
 /// the unit at `r` (no other unit reads it), so that it takes no shared
@@ -1711,6 +1924,8 @@ pub fn srce<F: Float>(
     taut: &[F],
     tauhf: &[F],
     cumw: &[F],
+    gq: &[F],
+    gqi: &[u32],
     dtg_: f32,
     start_: u32,
     np: usize,
@@ -1723,6 +1938,8 @@ pub fn srce<F: Float>(
     #[comptime] parred: bool,
     #[comptime] romero: bool,
     #[comptime] unit_dn: bool,
+    #[comptime] gqm: bool,
+    #[comptime] tauwbug0: bool,
 ) {
     let i = CUBE_POS as usize;
     let t = UNIT_POS as usize;
@@ -1747,6 +1964,8 @@ pub fn srce<F: Float>(
             let mut sc = Shared::<[F]>::new_slice(NSC);
             let mut dr = Shared::<[F]>::new_slice(3 * nth);
             let mut red = Shared::<[F]>::new_slice(nu);
+            // the five contributions per bin of the GQM
+            let mut gs = Shared::<[F]>::new_slice(comptime!(if gqm { 5 * nk * nth } else { 1usize }));
             for r in 0..(nspec + nu - 1) / nu {
                 let is = r * nu + t;
                 if is < nspec {
@@ -1789,15 +2008,20 @@ pub fn srce<F: Float>(
             // before the loop: W3SPR4, W3SIN4 (TAUWBUG), W3SPR4
             spr4::<F>(par, taut, sig, dden, &a, &ws, &mut kb, &mut sc, u, zero, zero, nk, nth, parred);
             if !start {
-                let ust0 = sc[S_USTAR];
-                let z00 = sc[S_Z0];
-                sin4::<F>(
-                    par, tauhf, sig, dden, ecos, esin, sig2k, dden2k, fwtab, &a, &mut vs, &mut vd, &mut ws, &mut kb, &mut sc, &mut dr, ust0, z00, udir, beta, one, false, nk,
-                    nth, parred,
-                );
-                let tauwx = sc[S_TAUWX];
-                let tauwy = sc[S_TAUWY];
-                spr4::<F>(par, taut, sig, dden, &a, &ws, &mut kb, &mut sc, u, tauwx, tauwy, nk, nth, parred);
+                if tauwbug0 {
+                    // TAUWBUG = 0: no W3SIN4 before the loop, W3SPR4 again without stress
+                    spr4::<F>(par, taut, sig, dden, &a, &ws, &mut kb, &mut sc, u, zero, zero, nk, nth, parred);
+                } else {
+                    let ust0 = sc[S_USTAR];
+                    let z00 = sc[S_Z0];
+                    sin4::<F>(
+                        par, tauhf, sig, dden, ecos, esin, sig2k, dden2k, fwtab, &a, &mut vs, &mut vd, &mut ws, &mut kb, &mut sc, &mut dr, ust0, z00, udir, beta, one, false,
+                        nk, nth, parred,
+                    );
+                    let tauwx = sc[S_TAUWX];
+                    let tauwy = sc[S_TAUWY];
+                    spr4::<F>(par, taut, sig, dden, &a, &ws, &mut kb, &mut sc, u, tauwx, tauwy, nk, nth, parred);
+                }
             }
             if t == 0 {
                 let fh = max(par[P_FFXFM] * max(sc[S_FMEAN1], sc[S_FMEANWS]), par[P_FFXPM] / sc[S_USTAR]);
@@ -1831,7 +2055,18 @@ pub fn srce<F: Float>(
                 );
                 let stauwx = sc[S_TAUWX];
                 let stauwy = sc[S_TAUWY];
-                if unit_dn {
+                if gqm {
+                    // the GQM in place of the DIA: `ue` holds F, `b1` the
+                    // saturation, `dn` and `b2` the sums, all free afterwards
+                    snl_gqm::<F>(gq, gqi, sig, &a, &kb, &mut ue, &mut b1, &mut dn, &mut b2, &mut gs, &mut vs, &mut vd, isc_nl, nk, nth, nu);
+                    if romero {
+                        sds4_romero::<F>(par, sig, ecos, esin, &a, &kb, &mut b1, &mut b2, &mut dn, &mut vs, &mut vd, ustar, udir, isc_ds, nk, nth, nu);
+                    } else {
+                        sds4::<F>(
+                            par, sig, ecos, esin, satw, sati, cumw, &a, &mut kb, &mut b1, &mut dn, &mut vs, &mut vd, depth, ustar, udir, isc_ds, nk, nth, nsat, nu,
+                        );
+                    }
+                } else if unit_dn {
                     // the diagonal of the DIA unit by unit (element `r nu + t`
                     // at `r`), and `ue` (dead after the DIA) as the scratch of W3SDS4
                     let mut dnu = Array::<F>::new((nk * nth + nu - 1) / nu);
@@ -1976,6 +2211,18 @@ pub fn srce<F: Float>(
                     }
                 }
                 sync_cube();
+                if tauwbug0 {
+                    // TAUWBUG = 0: W3SIN4 on the new spectrum, then W3SPR4 with its stress
+                    let ust2 = sc[S_USTAR];
+                    let z02 = sc[S_Z0];
+                    sin4::<F>(
+                        par, tauhf, sig, dden, ecos, esin, sig2k, dden2k, fwtab, &a, &mut vs, &mut vd, &mut ws, &mut kb, &mut sc, &mut dr, ust2, z02, udir, beta, one, false, nk,
+                        nth, parred,
+                    );
+                    let tx = sc[S_TAUWX];
+                    let ty = sc[S_TAUWY];
+                    spr4::<F>(par, taut, sig, dden, &a, &ws, &mut kb, &mut sc, u, tx, ty, nk, nth, parred);
+                }
                 if sc[S_DONE] > zero {
                     break;
                 }
@@ -2116,6 +2363,10 @@ pub struct SourceKernel<F: Real> {
     pub(crate) taut: Handle,
     pub(crate) tauhf: Handle,
     pub(crate) cumw: Handle,
+    pub(crate) gq: Handle,
+    pub(crate) gqi: Handle,
+    pub(crate) ngq: usize,
+    pub(crate) ngqi: usize,
     pub(crate) sig: Handle,
     pub(crate) dden: Handle,
     pub(crate) ecos: Handle,
@@ -2148,6 +2399,14 @@ pub struct SourceKernel<F: Real> {
     /// differences of the compiled code with 32 frequencies (off by default;
     /// the value kernel and the DIA prototype [`crate::adjoint::dia_value()`]).
     pub unit_dn: bool,
+    /// The GQM in place of the DIA (`&SNL1 IQTYPE <= 0`, `snl_gqm`),
+    /// from the tables; the value kernel only, not with
+    /// [`SourceKernel::unit_dn`].
+    pub gqm: bool,
+    /// `TAUWBUG = 0` (`SINTAILPAR(4) < 0.5`): no `W3SIN4` before the loop
+    /// and `W3SPR4` again after each sub-step with the stress of a new
+    /// `W3SIN4`, from the parameters; the value kernel only.
+    pub tauwbug0: bool,
     _f: std::marker::PhantomData<F>,
 }
 
@@ -2174,6 +2433,10 @@ impl<F: Real> SourceKernel<F> {
             taut: upd(&t.taut),
             tauhf: upd(&t.tauhf),
             cumw: upd(&t.cumw),
+            gq: upd(&t.gq),
+            gqi: upu(&t.gqi),
+            ngq: t.gq.len(),
+            ngqi: t.gqi.len(),
             ntaut: t.taut.len(),
             ntauhf: t.tauhf.len(),
             ncumw: t.cumw.len(),
@@ -2190,6 +2453,8 @@ impl<F: Real> SourceKernel<F> {
             parred: false,
             romero: t.par[P_RO] != 0.0,
             unit_dn: false,
+            gqm: t.gqi[0] > 0,
+            tauwbug0: t.par[P_SINTAILPAR + 3] < 0.5,
             _f: std::marker::PhantomData,
         }
     }
@@ -2199,6 +2464,7 @@ impl<F: Real> SourceKernel<F> {
     #[allow(clippy::too_many_arguments)]
     pub fn launch(&self, client: &Client, s: &SrceArgs, dtg: f32, start: bool, np: usize, nk: usize, nth: usize) {
         let nspec = nk * nth;
+        assert!(!(self.gqm && self.unit_dn), "the GQM does not run with --dia-unit-dn");
         unsafe {
             srce::launch_unchecked::<F>(
                 client,
@@ -2234,6 +2500,8 @@ impl<F: Real> SourceKernel<F> {
                 bf(&self.taut, self.ntaut),
                 bf(&self.tauhf, self.ntauhf),
                 bf(&self.cumw, self.ncumw),
+                bf(&self.gq, self.ngq),
+                bf(&self.gqi, self.ngqi),
                 dtg,
                 start as u32,
                 np,
@@ -2246,6 +2514,8 @@ impl<F: Real> SourceKernel<F> {
                 self.parred,
                 self.romero,
                 self.unit_dn,
+                self.gqm,
+                self.tauwbug0,
             );
         }
     }

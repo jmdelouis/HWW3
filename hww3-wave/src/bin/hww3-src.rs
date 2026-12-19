@@ -6,7 +6,7 @@
 //! hww3-src check HARNESS        (reads HARNESS and HARNESS.params)
 //! hww3-src check-gqm GQM_HARNESS.bin
 //! hww3-src check-ice HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml [--data DIR]
-//! hww3-src check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn]
+//! hww3-src check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] [--params P] [--nodes N]
 //! hww3-src check-ice-gpu HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--f64] [--units N]
 //! hww3-src check-ice-tl HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--h H] [--units N]
 //! hww3-src adj-ice HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--units N]
@@ -14,13 +14,15 @@
 //! hww3-src adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M1,M2,...]
 //! hww3-src adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]
 //! hww3-src tables BASE.params [OTHER.params ...]
-//! hww3-src params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+NAME:F]
+//! hww3-src params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+NAME:F] [--gqm NAMELISTS] [--tauwbug T]
 //! ```
 //!
 //! `check-gpu` (CubeCL build) runs the GPU kernel of the whole `W3SRCE`
 //! integration (`hww3_wave::srce`) on the harness nodes and compares the
 //! spectra after the step with WW3 and with the CPU transcription; with
-//! `--replicate R` each node is repeated `R` times for the timing.
+//! `--replicate R` each node is repeated `R` times for the timing,
+//! `--params P` takes the parameters from `P` in place of `HARNESS.params`
+//! (`params --gqm`, `--tauwbug`) and `--nodes N` keeps the first `N` nodes.
 //! `--dia-unit-dn` (`check-gpu`, `check-tl`, `adj-dia`) keeps the diagonal
 //! of the DIA with each unit of the value kernel
 //! (`hww3_wave::srce::SourceKernel::unit_dn`, the option of `hww3-prop`).
@@ -236,15 +238,18 @@ fn check(path: PathBuf) -> Result<()> {
 /// `replicate` times, for the timing), against the full `W3SRCE` of WW3 and
 /// the CPU transcription.
 #[cfg(feature = "cubecl")]
-fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: usize, parred: bool, unit_dn: bool) -> Result<()> {
+fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: usize, parred: bool, unit_dn: bool, params: Option<PathBuf>, nodes: Option<usize>) -> Result<()> {
     use burn::tensor::Device;
     use cubecl::prelude::CubeElement;
     use hww3_wave::sources::SrceTables;
     use hww3_wave::srce::{SourceKernel, SrceArgs};
-    let h = Harness::read(&path)?;
+    let mut h = Harness::read(&path)?;
+    if let Some(m) = nodes {
+        h.nodes.truncate(m);
+    }
     let mut pp = path.clone().into_os_string();
     pp.push(".params");
-    let p = Params::read(&PathBuf::from(pp))?;
+    let p = Params::read(&params.unwrap_or_else(|| PathBuf::from(pp)))?;
     let q = SrcePar::new(&p)?;
     let (nk, nth) = (h.nk, h.nth);
     let nspec = nk * nth;
@@ -1064,10 +1069,30 @@ fn tabu_stress_f64(p: &hww3_wave::sources::St4, t: &hww3_wave::sources::StressTa
 /// with `BETAMAX` set to `betamax` and its stress tables (`TAUT`, `TAUHFT`,
 /// `TAUHFT2`) computed here, and `SDSC2`, `NLPROP`, `BJGAM` multiplied by the
 /// factors of `scale`; everything else is copied. No other entry of the
-/// file depends on these parameters (`INSIN4`, `INSDS4`, `INSNL1`).
-fn params(base: PathBuf, out: PathBuf, betamax: Option<f64>, scale: &[(String, f64)]) -> Result<()> {
+/// file depends on these parameters (`INSIN4`, `INSDS4`, `INSNL1`). With
+/// `gqm`, the GQM of the `&SNL1` of that namelist file in place of the DIA
+/// (`IQTPE` and the `GQ*` records); with `tauwbug`, that `TAUWBUG`
+/// (`SINTAILPAR(4)`).
+fn params(base: PathBuf, out: PathBuf, betamax: Option<f64>, scale: &[(String, f64)], gqm: Option<PathBuf>, tauwbug: Option<f64>) -> Result<()> {
     use hww3_wave::sources::rebuild_stress_tables;
     let mut p = Params::read(&base)?;
+    if let Some(n) = gqm {
+        // the GQM of the &SNL1 of n in place of the DIA (IQTYPE = -2 unless n sets it)
+        let nml = hww3_wave::ww3grid::Namelists::read(&n)?;
+        let iq = nml.f("SNL1", "IQTYPE", -2.0)?.round() as i32;
+        if iq > 0 {
+            bail!("{}: &SNL1 IQTYPE = {iq} is the DIA", n.display());
+        }
+        let gp = hww3_wave::ww3grid::gqm_params(&nml)?;
+        println!("GQM (IQTYPE {iq}): {gp:?}");
+        hww3_wave::ww3grid::put_gqm(&mut p, iq, &gp);
+    }
+    if let Some(tb) = tauwbug {
+        let mut v: Vec<f64> = p.r("SINTAILPAR")?.iter().map(|&x| x as f64).collect();
+        println!("TAUWBUG (SINTAILPAR(4)): {} -> {tb}", v[3]);
+        v[3] = tb;
+        p.set_real("SINTAILPAR", &v)?;
+    }
     let mut q = SrcePar::new(&p)?;
     if let Some(b) = betamax {
         let t0 = std::time::Instant::now();
@@ -2026,7 +2051,7 @@ fn main() -> Result<()> {
         }
         (Some("tables"), Some(_)) => tables(&a[2..].iter().map(PathBuf::from).collect::<Vec<_>>()),
         (Some("params"), Some(f)) => {
-            let out = a.get(3).ok_or_else(|| anyhow::anyhow!("params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+NAME:F]"))?;
+            let out = a.get(3).ok_or_else(|| anyhow::anyhow!("params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+NAME:F] [--gqm NAMELISTS] [--tauwbug T]"))?;
             let b: Option<f64> = opt("--betamax").map(|s| s.parse()).transpose()?;
             let mut sc = vec![];
             if let Some(v) = opt("--scale-par") {
@@ -2035,7 +2060,8 @@ fn main() -> Result<()> {
                     sc.push((n.to_string(), x.parse::<f64>()?));
                 }
             }
-            params(PathBuf::from(f), PathBuf::from(out), b, &sc)
+            let tb: Option<f64> = opt("--tauwbug").map(|s| s.parse()).transpose()?;
+            params(PathBuf::from(f), PathBuf::from(out), b, &sc, opt("--gqm").map(PathBuf::from), tb)
         }
         #[cfg(feature = "cubecl")]
         (Some("check-gpu"), Some(f)) => {
@@ -2043,10 +2069,12 @@ fn main() -> Result<()> {
             let rep: usize = opt("--replicate").map(|s| s.parse()).transpose()?.unwrap_or(1);
             let pr = a.iter().any(|x| x == "--par-red");
             let ud = a.iter().any(|x| x == "--dia-unit-dn");
+            let pf = opt("--params").map(PathBuf::from);
+            let nn: Option<usize> = opt("--nodes").map(|s| s.parse()).transpose()?;
             if a.iter().any(|x| x == "--f64") {
-                check_gpu::<f64>(PathBuf::from(f), nu, rep, pr, ud)
+                check_gpu::<f64>(PathBuf::from(f), nu, rep, pr, ud, pf, nn)
             } else {
-                check_gpu::<f32>(PathBuf::from(f), nu, rep, pr, ud)
+                check_gpu::<f32>(PathBuf::from(f), nu, rep, pr, ud, pf, nn)
             }
         }
         #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
@@ -2105,7 +2133,7 @@ fn main() -> Result<()> {
             check_tl(PathBuf::from(f), nu, h, cut, a.iter().any(|x| x == "--tl-nlnode"), a.iter().any(|x| x == "--dia-unit-dn"))
         }
         _ => bail!(
-            "usage: hww3-src check HARNESS | check-gqm GQM_HARNESS.bin | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M,...] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]"
+            "usage: hww3-src check HARNESS | check-gqm GQM_HARNESS.bin | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] [--gqm NAMELISTS] [--tauwbug T] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] [--params P] [--nodes N] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M,...] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]"
         ),
     }
 }

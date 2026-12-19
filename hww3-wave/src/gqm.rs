@@ -497,6 +497,53 @@ impl GqmTables {
         })
     }
 
+    /// The tables of the GPU kernel (`srce` with the GQM), as
+    /// `(gq, gqi)`. `gq`: `GQMTHRSAT`, `GQAMP(1..4)`, `DTH` (from `dth`),
+    /// two zeros, `FREQ(1..NK)`, `TB_SCA(LBUF + JF)` for `JF = 1..NK`, the
+    /// coefficient `F_COEF` of the rows `1 - M .. NK + M`, then five values
+    /// per kept configuration: `TB_V14`, `TB_V24`, `TB_V34`, `TB_TPM
+    /// TB_FAC`, `TB_TMP TB_FAC`. `gqi`: `NCONF`, `M`, then thirteen values per
+    /// configuration: the row offsets `K_IF1 - LBUF + M`, `K_IF2 - LBUF + M`,
+    /// `K_IF3 - LBUF + M`, and the rotations of the directions
+    /// `(K - LBUF) mod NTH` of `K_1P`, `K_1M`, `K_1P2P`, `K_1P2M`, `K_1P3P`,
+    /// `K_1P3M`, `K_1M2P`, `K_1M2M`, `K_1M3P`, `K_1M3M`. `M` is the largest
+    /// row offset in absolute value; rows outside `1 .. NK` take the
+    /// spectrum of row 1 (coefficient 0) or `NK` (the tail) and receive
+    /// nothing (`F_PROJ = 0`).
+    pub fn device_tables(&self, dth: f64) -> (Vec<f64>, Vec<u32>) {
+        let (nk, nth) = (self.nk, self.nth);
+        let (nq, nt1) = (self.par.nq_om2, self.par.nt1);
+        let lb = LBUF;
+        let i3 = |c: &[usize; 3]| (c[2] - 1) + nq * (c[1] - 1) + nq * nt1 * (c[0] - 1);
+        let mut m = 0i32;
+        for c in &self.idconf {
+            let j = i3(c);
+            for o in [self.k_if1[c[0] - 1], self.k3[K_IF2][j], self.k3[K_IF3][j]] {
+                m = m.max((o - lb).abs());
+            }
+        }
+        let mut gq = vec![self.par.thrsat as f64];
+        gq.extend(self.par.amp.iter().map(|&x| x as f64));
+        gq.extend([dth, 0.0, 0.0]);
+        gq.extend(&self.freq);
+        gq.extend((1..=nk).map(|jf| self.tb_sca[lb as usize + jf - 1]));
+        for r in (1 - m)..=(nk as i32 + m) {
+            // F_COEF(JF + IXF) with JF + IXF - LBUF = r
+            gq.push(self.f_coef[(r + lb - 1) as usize]);
+        }
+        let mut gqi = vec![self.idconf.len() as u32, m as u32];
+        for c in &self.idconf {
+            let j = i3(c);
+            let j2 = (c[1] - 1) + nt1 * (c[0] - 1);
+            gq.extend([self.tb_v14[c[0] - 1], self.tb3[TB_V24][j], self.tb3[TB_V34][j], self.tb3[TB_TPM][j] * self.tb3[TB_FAC][j], self.tb3[TB_TMP][j] * self.tb3[TB_FAC][j]]);
+            gqi.extend([self.k_if1[c[0] - 1], self.k3[K_IF2][j], self.k3[K_IF3][j]].map(|o| (o - lb + m) as u32));
+            let rot = |k: i32| (k - lb).rem_euclid(nth as i32) as u32;
+            gqi.extend([self.k_1p[j2], self.k_1m[j2]].map(rot));
+            gqi.extend([K_1P2P, K_1P2M, K_1P3P, K_1P3M, K_1M2P, K_1M2M, K_1M3P, K_1M3M].map(|k| rot(self.k3[k][j])));
+        }
+        (gq, gqi)
+    }
+
     /// `NCONF`, the number of configurations kept.
     pub fn nconf(&self) -> usize {
         self.idconf.len()

@@ -467,10 +467,9 @@ const NML_GQM_KEYS: &[&str] = &["TAILNL", "GQMNF1", "GQMNT1", "GQMNQ_OM2", "GQMT
 
 /// Check that `hww3-wave` honours every key of the run namelists `nml`, and
 /// fail on any it would otherwise ignore: an unknown group (another source
-/// package, such as `&SIN2` or `&SNL2`), an unknown key in a group it reads,
-/// the GQM nonlinear interactions (`&SNL1 IQTYPE <= 0`, not ported) and
-/// `&SNL1 GQMDIA` (not a key of WW3). The GQM keys with `IQTYPE >= 1` are
-/// accepted, as WW3 does not use them then. Returns the keys left out on
+/// package, such as `&SIN2` or `&SNL2`), an unknown key in a group it reads
+/// and `&SNL1 GQMDIA` (not a key of WW3). The GQM keys are honoured with
+/// `IQTYPE <= 0` and, as in WW3, unused with `IQTYPE >= 1`. Returns the keys left out on
 /// purpose: `&OUTS` and `&UNST` (outputs of WW3 and the settings of its
 /// implicit unstructured scheme) and the keys of `NML_OUTPUT_KEYS`.
 pub fn check_namelists(nml: &Namelists) -> Result<Vec<String>> {
@@ -495,15 +494,11 @@ pub fn check_namelists(nml: &Namelists) -> Result<Vec<String>> {
             } else if g == "SNL1" && k == "GQMDIA" {
                 bad.push("&SNL1 GQMDIA (not a key of WW3, whose &SNL1 selects GQM by IQTYPE = -2)".into());
             } else if g == "SNL1" && NML_GQM_KEYS.contains(&k.as_str()) {
-                // used by WW3 only with IQTYPE <= 0, refused below
+                // the GQM, used with IQTYPE <= 0 (source_params)
             } else if !known.contains(&k.as_str()) {
                 bad.push(format!("&{g} {k}"));
             }
         }
-    }
-    let iqtype = nml.f("SNL1", "IQTYPE", 1.0)?;
-    if iqtype <= 0.0 {
-        bad.push(format!("&SNL1 IQTYPE = {iqtype} (the GQM nonlinear interactions are not ported; the DIA is IQTYPE >= 1)"));
     }
     if !bad.is_empty() {
         bail!("namelist keys hww3-wave does not honour: {}", bad.join(", "));
@@ -704,7 +699,16 @@ pub fn source_params(g: &GridSetup, nml: &Namelists) -> Result<Params> {
     scalar(&mut p, "SNLS1", f("SNL1", "SNLCS1", 5.5)?);
     scalar(&mut p, "SNLS2", f("SNL1", "SNLCS2", 0.833)?);
     scalar(&mut p, "SNLS3", f("SNL1", "SNLCS3", -1.25)?);
-    iscalar(&mut p, "IQTPE", 1);
+    // IQTYPE <= 0: the GQM in place of the DIA (W3SRCE), with its parameters;
+    // the DIA records are written in both cases, as WW3 does
+    let iqtype = f("SNL1", "IQTYPE", 1.0)?.round() as i32;
+    if iqtype <= 0 {
+        let gp = gqm_params(nml)?;
+        crate::gqm::GqmTables::new(&gp, nk, nth, g.fr1 as f32, g.xfr as f32)?;
+        put_gqm(&mut p, iqtype, &gp);
+    } else {
+        iscalar(&mut p, "IQTPE", 1);
+    }
     insnl1(&mut p, nk, nth, xfr, dth, &sig, lambda);
     // entrained air (MISC)
     let aircmin = f("MISC", "AIRCMIN", 2.0)?;
@@ -775,6 +779,43 @@ pub fn source_params(g: &GridSetup, nml: &Namelists) -> Result<Params> {
         }
     }
     Ok(p)
+}
+
+/// The records of the GQM in a parameter file: `IQTPE = iqtype` (at most
+/// 0) and `GQNF1`, `GQNT1`, `GQNQ_OM2`, `GQTHRSAT`, `GQTHRCOU`, `GQAMP(1:4)`,
+/// `NLTAIL` from `gp` ([`crate::sources::gqm_tables`] reads them).
+pub fn put_gqm(p: &mut Params, iqtype: i32, gp: &crate::gqm::GqmParams) {
+    iscalar(p, "IQTPE", iqtype);
+    iscalar(p, "GQNF1", gp.nf1 as i32);
+    iscalar(p, "GQNT1", gp.nt1 as i32);
+    iscalar(p, "GQNQ_OM2", gp.nq_om2 as i32);
+    scalar(p, "GQTHRSAT", gp.thrsat as f64);
+    scalar(p, "GQTHRCOU", gp.thrcou as f64);
+    rec_r(p, "GQAMP", &[1], &[4], &gp.amp.map(|x| x as f64));
+    scalar(p, "NLTAIL", gp.nltail as f64);
+}
+
+/// The GQM parameters of `&SNL1` with the defaults of `ww3_grid` (ST4:
+/// `TAILNL = -FACHF = -5`).
+pub fn gqm_params(nml: &Namelists) -> Result<crate::gqm::GqmParams> {
+    let d = crate::gqm::GqmParams::default();
+    let f = |k: &str, v: f64| nml.f("SNL1", k, v);
+    let i = |k: &str, v: usize| -> Result<usize> {
+        let x = f(k, v as f64)?;
+        if x < 0.0 || x.fract() != 0.0 {
+            bail!("&SNL1 {k} = {x}: not a count");
+        }
+        Ok(x as usize)
+    };
+    Ok(crate::gqm::GqmParams {
+        nf1: i("GQMNF1", d.nf1)?,
+        nt1: i("GQMNT1", d.nt1)?,
+        nq_om2: i("GQMNQ_OM2", d.nq_om2)?,
+        thrsat: f("GQMTHRSAT", d.thrsat as f64)? as f32,
+        thrcou: f("GQMTHRCOU", d.thrcou as f64)? as f32,
+        amp: [f("GQAMP1", d.amp[0] as f64)? as f32, f("GQAMP2", d.amp[1] as f64)? as f32, f("GQAMP3", d.amp[2] as f64)? as f32, f("GQAMP4", d.amp[3] as f64)? as f32],
+        nltail: f("TAILNL", -FACHF)? as f32,
+    })
 }
 
 /// `INSNL1`: the DIA quadruplet geometry, interpolation weights and index
@@ -981,12 +1022,21 @@ END OF NAMELISTS
         assert!(ign.contains(&"&MISC NOSW".to_string()));
         // the GQM namelist of WW3 (IQTYPE = -2) and the GQMDIA variant
         let gqm = " &SNL1 IQTYPE = -2, GQMNF1 = 11, GQMNT1 =  6, GQMNQ_OM2 =  6,\n TAILNL=-5.0, GQMTHRSAT=5E-5, GQMTHRCOU = 0.05, GQAMP1=1.,\n GQAMP2=0.0022, GQAMP3=1., GQAMP4=1.0 /\n";
-        let e = check_namelists(&Namelists::parse(gqm)).unwrap_err().to_string();
-        assert!(e.contains("IQTYPE = -2") && !e.contains("GQMNF1"), "{e}");
+        assert!(check_namelists(&Namelists::parse(gqm)).is_ok());
+        let gp = gqm_params(&Namelists::parse(gqm)).unwrap();
+        assert_eq!((gp.nf1, gp.nt1, gp.nq_om2, gp.amp, gp.nltail), (11, 6, 6, [1.0, 0.0022, 1.0, 1.0], -5.0));
         let e = check_namelists(&Namelists::parse(&gqm.replace("IQTYPE = -2", "GQMDIA = 2"))).unwrap_err().to_string();
-        assert!(e.contains("GQMDIA") && !e.contains("not ported"), "{e}");
+        assert!(e.contains("GQMDIA"), "{e}");
         // the GQM keys do nothing with the DIA, as in WW3
         assert!(check_namelists(&Namelists::parse(&gqm.replace("IQTYPE = -2", "IQTYPE = 1"))).is_ok());
+        // the namelists of the North Atlantic and HEALPix runs: &UNST alone, or
+        // with &SIN4 BETAMAX
+        let unst = "&UNST\n  UGOBCAUTO      = F,\n  UGOBCDEPTH     = -10.,\n  EXPFSN         = F,\n  IMPTOTAL       = T,\n  JGS_MAXITER    = 100,\n  JGS_PMIN       = 3.0,\n  JGS_DIFF_THR   = 1.E-6 /\n";
+        assert_eq!(check_namelists(&Namelists::parse(&format!("{unst}END OF NAMELISTS\n"))).unwrap().len(), 7);
+        assert_eq!(check_namelists(&Namelists::parse(&format!("{unst}&SIN4 BETAMAX = 1.75 /\nEND OF NAMELISTS\n"))).unwrap().len(), 7);
+        // WW3's regression test T707 (GQM with IC2 and IS2)
+        let t707 = format!("{gqm}&SIN4 BETAMAX = 1.6, TAUWSHELTER = 0.0 /\n&SDS4 SDSBCHOICE=3, SDSC2 = -2.3, SDSBR = 0.005, CUMSIGP =2.0,\n FXFM3 = 20, SDSFACMTF = 400.,\n SDSMWD = 2., SDSCUM = 0.35, SDSNUW =0, SDSC5=1., SDSBRF1=0.5 /\n&SIC2 IC2ROUGH  =  0.001000, IC2VISC = 2.000, IC2DMAX =0.300 /\n&SIS2 ISC1 =0.200E+00,  IS2BREAK =  T, IS2DUPDATE =  F, IS2CREEPB =  0.200E+08 /\n");
+        assert!(check_namelists(&Namelists::parse(&t707)).is_ok());
         // a typo and another source package
         assert!(check_namelists(&Namelists::parse("&SIN4 BETAMX = 1.4 /")).is_err());
         assert!(check_namelists(&Namelists::parse("&SNL2 IQTYPE = 2 /")).is_err());
