@@ -462,14 +462,17 @@ const NML_KEYS: &[(&str, &[&str])] = &[
 /// left out (`MISC NOSW`, the number of swell partitions of the outputs).
 const NML_OUTPUT_KEYS: &[(&str, &str)] = &[("MISC", "NOSW")];
 
-/// The GQM keys of `&SNL1` (WW3 7.07 and later), used only with `IQTYPE <= 0`.
-const NML_GQM_KEYS: &[&str] = &["TAILNL", "GQMNF1", "GQMNT1", "GQMNQ_OM2", "GQMTHRSAT", "GQMTHRCOU", "GQAMP1", "GQAMP2", "GQAMP3", "GQAMP4"];
+/// The GQM keys of `&SNL1` (WW3 7.07 and later, and `GQMDIA` with its two
+/// thresholds of the GQMDIA branch of Ifremer's WW3), used only when the
+/// GQM is selected ([`snl_choice`]).
+const NML_GQM_KEYS: &[&str] =
+    &["TAILNL", "GQMNF1", "GQMNT1", "GQMNQ_OM2", "GQMTHRSAT", "GQMTHRCOU", "GQAMP1", "GQAMP2", "GQAMP3", "GQAMP4", "GQMDIA", "GQMDIA_HS_THR", "GQMDIA_WND_THR"];
 
 /// Check that `hww3-wave` honours every key of the run namelists `nml`, and
 /// fail on any it would otherwise ignore: an unknown group (another source
-/// package, such as `&SIN2` or `&SNL2`), an unknown key in a group it reads
-/// and `&SNL1 GQMDIA` (not a key of WW3). The GQM keys are honoured with
-/// `IQTYPE <= 0` and, as in WW3, unused with `IQTYPE >= 1`. Returns the keys left out on
+/// package, such as `&SIN2` or `&SNL2`) and an unknown key in a group it
+/// reads. The GQM keys are honoured when the GQM is selected
+/// ([`snl_choice`]) and, as in WW3, unused otherwise. Returns the keys left out on
 /// purpose: `&OUTS` and `&UNST` (outputs of WW3 and the settings of its
 /// implicit unstructured scheme) and the keys of `NML_OUTPUT_KEYS`.
 pub fn check_namelists(nml: &Namelists) -> Result<Vec<String>> {
@@ -491,10 +494,8 @@ pub fn check_namelists(nml: &Namelists) -> Result<Vec<String>> {
         for k in keys {
             if NML_OUTPUT_KEYS.contains(&(g.as_str(), k.as_str())) {
                 ignored.push(format!("&{g} {k}"));
-            } else if g == "SNL1" && k == "GQMDIA" {
-                bad.push("&SNL1 GQMDIA (not a key of WW3, whose &SNL1 selects GQM by IQTYPE = -2)".into());
             } else if g == "SNL1" && NML_GQM_KEYS.contains(&k.as_str()) {
-                // the GQM, used with IQTYPE <= 0 (source_params)
+                // the GQM, used when selected (snl_choice)
             } else if !known.contains(&k.as_str()) {
                 bad.push(format!("&{g} {k}"));
             }
@@ -699,15 +700,18 @@ pub fn source_params(g: &GridSetup, nml: &Namelists) -> Result<Params> {
     scalar(&mut p, "SNLS1", f("SNL1", "SNLCS1", 5.5)?);
     scalar(&mut p, "SNLS2", f("SNL1", "SNLCS2", 0.833)?);
     scalar(&mut p, "SNLS3", f("SNL1", "SNLCS3", -1.25)?);
-    // IQTYPE <= 0: the GQM in place of the DIA (W3SRCE), with its parameters;
-    // the DIA records are written in both cases, as WW3 does
-    let iqtype = f("SNL1", "IQTYPE", 1.0)?.round() as i32;
-    if iqtype <= 0 {
-        let gp = gqm_params(nml)?;
-        crate::gqm::GqmTables::new(&gp, nk, nth, g.fr1 as f32, g.xfr as f32)?;
-        put_gqm(&mut p, iqtype, &gp);
-    } else {
-        iscalar(&mut p, "IQTPE", 1);
+    // the GQM in place of the DIA or blended with it (W3SRCE), with its
+    // parameters; the DIA records are written in every case, as WW3 does
+    match snl_choice(nml)? {
+        Some((iqtpe, gqmdia)) => {
+            let gp = gqm_params(nml)?;
+            crate::gqm::GqmTables::new(&gp, nk, nth, g.fr1 as f32, g.xfr as f32)?;
+            put_gqm(&mut p, iqtpe, &gp);
+            if let Some(d) = gqmdia {
+                put_gqmdia(&mut p, d);
+            }
+        }
+        None => iscalar(&mut p, "IQTPE", 1),
     }
     insnl1(&mut p, nk, nth, xfr, dth, &sig, lambda);
     // entrained air (MISC)
@@ -793,6 +797,44 @@ pub fn put_gqm(p: &mut Params, iqtype: i32, gp: &crate::gqm::GqmParams) {
     scalar(p, "GQTHRCOU", gp.thrcou as f64);
     rec_r(p, "GQAMP", &[1], &[4], &gp.amp.map(|x| x as f64));
     scalar(p, "NLTAIL", gp.nltail as f64);
+}
+
+/// `GQMDIA` of the GQMDIA branch of Ifremer's WW3 with its thresholds:
+/// `(GQMDIA, GQMDIA_HS_THR, GQMDIA_WND_THR)`.
+pub type GqmDia = (i32, f64, f64);
+
+/// The nonlinear interactions selected by `&SNL1`: `None` for the DIA, or
+/// the GQM as `(IQTPE, GQMDIA)`. With `GQMDIA` (the GQMDIA branch of
+/// Ifremer's WW3, which takes it in place of `IQTYPE`): 0 the DIA, 1 the
+/// DIA, the GQM or a blend of both by `H_s` and `U_10` (thresholds
+/// `GQMDIA_HS_THR`, default 6 m, and `GQMDIA_WND_THR`, default 15 m/s;
+/// [`crate::sources::snl_gqmdia`]), 2 the GQM. Without it (NOAA WW3),
+/// `IQTYPE <= 0` selects the GQM. `IQTPE` is `IQTYPE` when at most 0, -2
+/// otherwise.
+pub fn snl_choice(nml: &Namelists) -> Result<Option<(i32, Option<GqmDia>)>> {
+    let iqtype = nml.f("SNL1", "IQTYPE", 1.0)?.round() as i32;
+    let iqtpe = if iqtype <= 0 { iqtype } else { -2 };
+    if nml.s("SNL1", "GQMDIA").is_none() {
+        return Ok((iqtype <= 0).then_some((iqtpe, None)));
+    }
+    let d = nml.f("SNL1", "GQMDIA", 0.0)?;
+    if ![0.0, 1.0, 2.0].contains(&d) {
+        bail!("&SNL1 GQMDIA = {d}: 0 (DIA), 1 (DIA and GQM blended) or 2 (GQM)");
+    }
+    let hs = nml.f("SNL1", "GQMDIA_HS_THR", 6.0)?;
+    let wnd = nml.f("SNL1", "GQMDIA_WND_THR", 15.0)?;
+    if d == 1.0 && (hs <= 0.0 || wnd <= 0.0) {
+        bail!("&SNL1 GQMDIA_HS_THR = {hs}, GQMDIA_WND_THR = {wnd}: both must be positive");
+    }
+    Ok((d > 0.0).then_some((iqtpe, Some((d as i32, hs, wnd)))))
+}
+
+/// The records `GQMDIA`, `GQMDIA_HS_THR`, `GQMDIA_WND_THR` of a parameter
+/// file ([`crate::sources::gqm_tables`] reads them).
+pub fn put_gqmdia(p: &mut Params, d: GqmDia) {
+    iscalar(p, "GQMDIA", d.0);
+    scalar(p, "GQMDIA_HS_THR", d.1);
+    scalar(p, "GQMDIA_WND_THR", d.2);
 }
 
 /// The GQM parameters of `&SNL1` with the defaults of `ww3_grid` (ST4:
@@ -1025,8 +1067,25 @@ END OF NAMELISTS
         assert!(check_namelists(&Namelists::parse(gqm)).is_ok());
         let gp = gqm_params(&Namelists::parse(gqm)).unwrap();
         assert_eq!((gp.nf1, gp.nt1, gp.nq_om2, gp.amp, gp.nltail), (11, 6, 6, [1.0, 0.0022, 1.0, 1.0], -5.0));
-        let e = check_namelists(&Namelists::parse(&gqm.replace("IQTYPE = -2", "GQMDIA = 2"))).unwrap_err().to_string();
-        assert!(e.contains("GQMDIA"), "{e}");
+        assert_eq!(snl_choice(&Namelists::parse(gqm)).unwrap(), Some((-2, None)));
+        assert_eq!(snl_choice(&Namelists::parse(&gqm.replace("IQTYPE = -2", "IQTYPE = -1"))).unwrap(), Some((-1, None)));
+        // GQMDIA of Ifremer's GQMDIA branch, which overrides IQTYPE
+        let dia2 = gqm.replace("IQTYPE = -2", "GQMDIA = 2");
+        assert!(check_namelists(&Namelists::parse(&dia2)).is_ok());
+        assert_eq!(snl_choice(&Namelists::parse(&dia2)).unwrap(), Some((-2, Some((2, 6.0, 15.0)))));
+        assert_eq!(snl_choice(&Namelists::parse(&gqm.replace("IQTYPE = -2", "IQTYPE = -2, GQMDIA = 0"))).unwrap(), None);
+        let dia1 = gqm.replace("IQTYPE = -2", "GQMDIA = 1, GQMDIA_HS_THR = 4., GQMDIA_WND_THR = 12.");
+        assert_eq!(snl_choice(&Namelists::parse(&dia1)).unwrap(), Some((-2, Some((1, 4.0, 12.0)))));
+        assert!(snl_choice(&Namelists::parse(&gqm.replace("IQTYPE = -2", "GQMDIA = 3"))).is_err());
+        // the weights of the blend (thresholds 6 m, 15 m/s)
+        let e = |hs: f64| hs * hs / 16.0;
+        assert_eq!(crate::sources::snl_gqmdia(e(5.0), 14.0, 6.0, 15.0), (1.0, 0.0));
+        assert_eq!(crate::sources::snl_gqmdia(e(9.0), 10.0, 6.0, 15.0), (0.0, 1.0));
+        assert_eq!(crate::sources::snl_gqmdia(e(5.0), 21.0, 6.0, 15.0), (0.0, 1.0));
+        let (wd, wg) = crate::sources::snl_gqmdia(e(7.0), 10.0, 6.0, 15.0);
+        assert!((wg + 0.5).abs() < 1e-4 && (wd + wg - 1.0).abs() < 1e-12, "{wd} {wg}");
+        let (_, wg) = crate::sources::snl_gqmdia(e(7.0), 17.5, 6.0, 15.0);
+        assert!((wg - 0.25).abs() < 1e-4, "{wg}");
         // the GQM keys do nothing with the DIA, as in WW3
         assert!(check_namelists(&Namelists::parse(&gqm.replace("IQTYPE = -2", "IQTYPE = 1"))).is_ok());
         // the namelists of the North Atlantic and HEALPix runs: &UNST alone, or

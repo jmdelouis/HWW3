@@ -1390,6 +1390,10 @@ pub struct SrcePar {
     /// parameter file), the tables of the GQM, which `W3SRCE` then calls in
     /// place of the DIA ([`crate::gqm`]).
     pub gqm: Option<crate::gqm::GqmTables>,
+    /// With `&SNL1 GQMDIA = 1`, the thresholds `(GQMDIA_HS_THR,
+    /// GQMDIA_WND_THR)` of the blend of the DIA and the GQM
+    /// ([`snl_gqmdia`]).
+    pub gqmdia: Option<(f64, f64)>,
     /// Largest and smallest dynamic step (`DTMAX`, `DTMIN`).
     pub dtmax: f64,
     /// See [`SrcePar::dtmax`].
@@ -1437,6 +1441,7 @@ impl SrcePar {
             st: St4::new(p)?,
             dia: Dia::new(p)?,
             gqm: gqm_tables(p)?,
+            gqmdia: gqmdia_thresholds(p)?,
             dtmax: r("DTMAX")?,
             dtmin: r("DTMIN")?,
             xflt: r("XFLT")?,
@@ -1475,6 +1480,40 @@ pub fn gqm_tables(p: &Params) -> Result<Option<crate::gqm::GqmTables>> {
         nltail: p.r1("NLTAIL")?,
     };
     Ok(Some(crate::gqm::GqmTables::new(&par, p.i1("NK")? as usize, p.i1("NTH")? as usize, p.r1("FR1")?, p.r1("XFR")?)?))
+}
+
+/// The thresholds `(GQMDIA_HS_THR, GQMDIA_WND_THR)` of a parameter file
+/// with the GQM and `GQMDIA = 1` (`None` otherwise).
+pub fn gqmdia_thresholds(p: &Params) -> Result<Option<(f64, f64)>> {
+    if !p.has("GQMDIA") || p.i1("GQMDIA")? != 1 || !p.has("IQTPE") || p.i1("IQTPE")? > 0 {
+        return Ok(None);
+    }
+    Ok(Some((p.r1("GQMDIA_HS_THR")? as f64, p.r1("GQMDIA_WND_THR")? as f64)))
+}
+
+/// `FACTHR2` of the `W3SNL1` of the GQMDIA branch (a single-precision
+/// constant): the GQM alone above `FACTHR2` times a threshold.
+pub const GQMDIA_FACTHR2: f32 = 1.33333;
+
+/// The weights `(DIA, GQM)` of the `W3SNL1` of the GQMDIA branch of
+/// Ifremer's WW3 with `GQMDIA = 1`, from `H_s = 4 sqrt(EMEAN)` and `U10ABS`
+/// and the thresholds `hthr`, `wthr`: the DIA alone if `H_s < hthr` and
+/// `U < wthr`, else the GQM alone if `H_s > F hthr` or `U > F wthr` (`F =`
+/// [`GQMDIA_FACTHR2`]), else `(1 - RAT, RAT)` with `RAT = (H_s - hthr) /
+/// (hthr (F - 1)) (U - wthr) / (wthr (F - 1))`. As in the branch, `RAT` is
+/// not bounded: it is negative where only one of `H_s` and `U` is above
+/// its threshold.
+pub fn snl_gqmdia(emean: f64, u10: f64, hthr: f64, wthr: f64) -> (f64, f64) {
+    let f2 = GQMDIA_FACTHR2 as f64;
+    let hs = 4.0 * emean.sqrt();
+    if hs < hthr && u10 < wthr {
+        (1.0, 0.0)
+    } else if hs > hthr * f2 || u10 > wthr * f2 {
+        (0.0, 1.0)
+    } else {
+        let rat = (hs - hthr) / (hthr * (f2 - 1.0)) * (u10 - wthr) / (wthr * (f2 - 1.0));
+        (1.0 - rat, rat)
+    }
 }
 
 /// Inputs of `W3SRCE` at one node besides the spectrum.
@@ -1655,9 +1694,22 @@ pub fn srce(q: &SrcePar, inp: &SrceIn, spec: &mut [f64], wn: &[f64], cg: &[f64],
         nsteps += 1;
         let mut vsln = sln1(p, wn, fhigh, sp.ustar, u10dir);
         let mut si = sin4(p, spec, cg, &wn2, u10, sp.ustar, drat, u10dir, sp.z0);
-        let (mut vsnl, mut vdnl) = match &q.gqm {
-            Some(g) => g.snl(spec, cg, &p.sig[1..=nk], p.dth),
-            None => snl1(&q.dia, spec, cg, sp.wnmean * depth),
+        let (mut vsnl, mut vdnl) = match (&q.gqm, q.gqmdia) {
+            (Some(g), Some((hthr, wthr))) => {
+                // GQMDIA = 1: the DIA, the GQM or both, weighted
+                let (wd, wg) = snl_gqmdia(sp.emean, u10, hthr, wthr);
+                if wg == 0.0 {
+                    snl1(&q.dia, spec, cg, sp.wnmean * depth)
+                } else if wd == 0.0 {
+                    g.snl(spec, cg, &p.sig[1..=nk], p.dth)
+                } else {
+                    let (s1, d1) = snl1(&q.dia, spec, cg, sp.wnmean * depth);
+                    let (s2, d2) = g.snl(spec, cg, &p.sig[1..=nk], p.dth);
+                    ((0..nspec).map(|i| s1[i] * wd + s2[i] * wg).collect(), (0..nspec).map(|i| d1[i] * wd + d2[i] * wg).collect())
+                }
+            }
+            (Some(g), None) => g.snl(spec, cg, &p.sig[1..=nk], p.dth),
+            (None, _) => snl1(&q.dia, spec, cg, sp.wnmean * depth),
         };
         let ds = sds4(p, spec, wn, cg, depth, sp.ustar, sp.usdir, drat, sp.dlwmean).expect("W3SDS4 configuration checked by the caller");
         let (mut vsds, mut vdds) = (ds.s, ds.d);
@@ -2106,6 +2158,9 @@ pub struct SrceTables {
     pub gq: Vec<f64>,
     /// See [`SrceTables::gq`].
     pub gqi: Vec<u32>,
+    /// `GQMDIA = 1` ([`snl_gqmdia`]), with the thresholds in `gq[6]` and
+    /// `gq[7]`.
+    pub gqmdia: bool,
 }
 
 /// `BETAMAX(U)`: `ln BETAMAX = ln BETAMAX_0 + sum_k c_k phi_k(U)`, with
@@ -2506,7 +2561,7 @@ impl SrceTables {
                 dia_ic.push(off(v, dia.nspecx)?);
             }
         }
-        let (gq, gqi) = match &q.gqm {
+        let (mut gq, gqi) = match &q.gqm {
             Some(g) => {
                 // the kernel keeps F in the DIA buffer of NSPECY + NTH values
                 if dia.nspecy < nspec {
@@ -2516,6 +2571,10 @@ impl SrceTables {
             }
             None => (vec![0.0], vec![0]),
         };
+        if let Some((h, w)) = q.gqmdia {
+            gq[6] = h;
+            gq[7] = w;
+        }
         if dia.nspecx < nspec || dia.nspecy != dia.nfrhgh * nth {
             bail!("DIA sizes NSPECX {} NSPECY {} unlike NSPEC {nspec}, NFRHGH NTH {}", dia.nspecx, dia.nspecy, dia.nfrhgh * nth);
         }
@@ -2540,6 +2599,7 @@ impl SrceTables {
             taut,
             tauhf,
             cumw,
+            gqmdia: q.gqmdia.is_some(),
             gq,
             gqi,
         })

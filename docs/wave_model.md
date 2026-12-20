@@ -322,8 +322,7 @@ and with `--check` compares it record by record with a harness file.
 otherwise ignore (`ww3grid::check_namelists`): a group it does not read
 (another source package, such as `&SIN2` or `&SNL2`), an unknown key in a
 group it reads (`&SIN4`, `&SDS4`, `&SNL1`, `&SLN1`, `&SDB1`, `&SBT4`,
-`&MISC`, `&PRO3`, `&REF1`, `&SIC2`, `&SIS2`) and `&SNL1 GQMDIA`, which
-is not a key of WW3. It names the keys it leaves out because they only change
+`&MISC`, `&PRO3`, `&REF1`, `&SIC2`, `&SIS2`). It names the keys it leaves out because they only change
 what WW3 writes: the group `&OUTS`, `&MISC NOSW` and the settings
 `&UNST` of WW3's implicit unstructured scheme. A multi-grid run reads the
 namelists in three places: `build-params` (source terms),
@@ -339,7 +338,7 @@ configuration, derived from WW3's regression test `ww3_ts1`
 | Keys | Status |
 |---|---|
 | `&SNL1 IQTYPE <= 0` with `GQMNF1 GQMNT1 GQMNQ_OM2 TAILNL GQMTHRSAT GQMTHRCOU GQAMP1..4` | the GQM in place of the DIA, in `W3SRCE` on the CPU (`sources::srce`, from the transcription `gqm` checked against WW3, below) and in the GPU source kernel (`srce`, value only: the tangent, the adjoint and `--dia-unit-dn` refuse it) |
-| `&SNL1 GQMDIA` | not a key of WW3 (its `ww3_grid` stops on it; it selects the GQM by `IQTYPE = -2`): refused |
+| `&SNL1 GQMDIA GQMDIA_HS_THR GQMDIA_WND_THR` | the keys of the GQMDIA branch of Ifremer's WW3 (not in NOAA's, whose `ww3_grid` stops on them), honoured as there: `GQMDIA` overrides `IQTYPE`; 0 the DIA, 2 the GQM (the same as `IQTYPE <= 0`), 1 the DIA, the GQM or both at each node and sub-step by `H_s` and `U10` (below); CPU and GPU, value only |
 | `&SIN4 BETAMAX TAUWSHELTER SINTABLE` | honoured (`SINTABLE = 0`: u* by Newton iterations, tail stress in line) |
 | `&SIN4 TAUWBUG = 0` | honoured on the CPU and in the GPU source kernel (value only: the tangent and the adjoint refuse it) |
 | `&SDS4 SDSBCHOICE = 3` with `SDSCUM > 0`, `SDSC2 SDSBR CUMSIGP SDSSTRAIN SDSSTRAIN2 FXFM3 SDSFACMTF SDSMWD SDSNUW SDSC5 SDSBRF1` | honoured |
@@ -373,6 +372,37 @@ another order. `hww3-src check-gpu HARNESS --params P --nodes N` compares
 the kernel with the CPU `W3SRCE` on the parameters `P`, and
 `scripts/gqm_gpu_check_hpc.slurm` runs these checks, the default IRI run
 against its reference and the IRI run with a GQM namelist.
+
+With `GQMDIA = 1` the `W3SNL1` of the GQMDIA branch (`sources::snl_gqmdia`)
+weights the DIA and the GQM by `H_s = 4 sqrt(EMEAN)` and `U10` of the
+sub-step, with the thresholds `GQMDIA_HS_THR` (default 6 m) and
+`GQMDIA_WND_THR` (default 15 m/s) and `F = FACTHR2 = 1.33333`: the DIA
+alone if `H_s` and `U10` are both below their thresholds, the GQM alone if
+either is above `F` times its threshold, and otherwise `(1 - RAT) S_DIA +
+RAT S_GQM` (and the same for the diagonal) with `RAT = (H_s - HS_THR) /
+(HS_THR (F - 1)) (U10 - WND_THR) / (WND_THR (F - 1))`. As in the branch,
+`RAT` is not bounded: where only one of `H_s` and `U10` is above its
+threshold it is negative (`H_s = 7` m and `U10 = 10` m/s give `RAT =
+-0.5`, the source `1.5 S_DIA - 0.5 S_GQM`), which may be a bug of the
+branch (its last commit is a debugging one); a bounded blend would be
+another option. In the GPU kernel the weights are those of the node, the
+same for the whole cube, and the GQM and the DIA run one after the other
+on the same scratch arrays, each skipped when its weight is zero.
+`scripts/gqmdia_gpu_check_hpc.slurm` checks it. Jobs 9063502 (steps 1
+and 3) and 9114474 (step 2) of this script on an A100: the default IRI
+run (2 h from the 06h restarts) is identical byte for byte to its
+reference in single and double precision, with the `--uq-weights`,
+`--dia-unit-dn` and `--units 64` variants as before; on the 1,869 nodes
+of the source-term harness, given the `&SNL1` records of each namelist by
+`hww3-src params --gqm`, the GPU kernel agrees with the CPU `W3SRCE` to
+4.6e-8 (f64) and 3.3e-6 (f32) with the colleague's `GQMDIA = 1` and
+`TAUWBUG = 0` (DIA 1,850 nodes, blend 19, 16 of them with `RAT < 0`), to
+2.3e-7 and 3.3e-6 with the thresholds lowered to 1.5 m and 8 m/s (DIA
+940, blend 427, 313 with `RAT < 0`, GQM 502) and to 4.6e-8 and 2.5e-6
+with the T707 namelist and `GQMDIA = 2`; the 1 h IRI run with
+`GQMDIA = 1` takes 7,599 s per model day (the DIA 641 s, the GQM alone
+14,218 s), its `H_s` finite and within 0.9 to 2.4 mm of the default in the
+mean (rms 8 to 59 mm, at most 2.2 m where the sea is high).
 
 Job 8713115 of this script (A100, main d3ecd02 with these changes): the
 default IRI run (DIA, 2 h from the 06h restarts) is identical byte for

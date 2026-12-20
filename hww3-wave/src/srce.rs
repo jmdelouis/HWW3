@@ -1939,6 +1939,7 @@ pub fn srce<F: Float>(
     #[comptime] romero: bool,
     #[comptime] unit_dn: bool,
     #[comptime] gqm: bool,
+    #[comptime] gqmdia: bool,
     #[comptime] tauwbug0: bool,
 ) {
     let i = CUBE_POS as usize;
@@ -2058,7 +2059,37 @@ pub fn srce<F: Float>(
                 if gqm {
                     // the GQM in place of the DIA: `ue` holds F, `b1` the
                     // saturation, `dn` and `b2` the sums, all free afterwards
-                    snl_gqm::<F>(gq, gqi, sig, &a, &kb, &mut ue, &mut b1, &mut dn, &mut b2, &mut gs, &mut vs, &mut vd, isc_nl, nk, nth, nu);
+                    let mut wd = zero;
+                    let mut wg = one;
+                    if gqmdia {
+                        // GQMDIA = 1 (sources::snl_gqmdia): the weights of
+                        // the DIA and the GQM from H_s and U10, the same for
+                        // the whole cube; the two run one after the other
+                        // on the same scratch arrays
+                        let hs = F::new(4.0f32) * emean.sqrt();
+                        let hthr = gq[6];
+                        let wthr = gq[7];
+                        let f2 = F::new(1.33333f32);
+                        if hs < hthr && u < wthr {
+                            wd = one;
+                            wg = zero;
+                        } else if hs > hthr * f2 || u > wthr * f2 {
+                            wd = zero;
+                        } else {
+                            let rat = (hs - hthr) / (hthr * (f2 - one)) * (u - wthr) / (wthr * (f2 - one));
+                            wd = one - rat;
+                            wg = rat;
+                        }
+                    }
+                    if wg != zero {
+                        snl_gqm::<F>(gq, gqi, sig, &a, &kb, &mut ue, &mut b1, &mut dn, &mut b2, &mut gs, &mut vs, &mut vd, isc_nl * wg, nk, nth, nu);
+                    }
+                    if wd != zero {
+                        snl1::<F>(
+                            par, sig, dia_ip, dia_ic, af11, &a, &kb, &mut ue, &mut b1, &mut b2, &mut dn, &mut vs, &mut vd, wnmean * depth, isc_nl * wd, nk, nth, nspecx,
+                            nspecy, nu,
+                        );
+                    }
                     if romero {
                         sds4_romero::<F>(par, sig, ecos, esin, &a, &kb, &mut b1, &mut b2, &mut dn, &mut vs, &mut vd, ustar, udir, isc_ds, nk, nth, nu);
                     } else {
@@ -2403,6 +2434,10 @@ pub struct SourceKernel<F: Real> {
     /// from the tables; the value kernel only, not with
     /// [`SourceKernel::unit_dn`].
     pub gqm: bool,
+    /// `GQMDIA = 1` (with [`SourceKernel::gqm`]): the DIA, the GQM or both
+    /// weighted by `H_s` and `U10` at each node and sub-step
+    /// ([`crate::sources::snl_gqmdia`]), from the tables.
+    pub gqmdia: bool,
     /// `TAUWBUG = 0` (`SINTAILPAR(4) < 0.5`): no `W3SIN4` before the loop
     /// and `W3SPR4` again after each sub-step with the stress of a new
     /// `W3SIN4`, from the parameters; the value kernel only.
@@ -2454,6 +2489,7 @@ impl<F: Real> SourceKernel<F> {
             romero: t.par[P_RO] != 0.0,
             unit_dn: false,
             gqm: t.gqi[0] > 0,
+            gqmdia: t.gqmdia,
             tauwbug0: t.par[P_SINTAILPAR + 3] < 0.5,
             _f: std::marker::PhantomData,
         }
@@ -2515,6 +2551,7 @@ impl<F: Real> SourceKernel<F> {
                 self.romero,
                 self.unit_dn,
                 self.gqm,
+                self.gqmdia,
                 self.tauwbug0,
             );
         }

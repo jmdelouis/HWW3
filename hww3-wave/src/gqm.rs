@@ -499,7 +499,8 @@ impl GqmTables {
 
     /// The tables of the GPU kernel (`srce` with the GQM), as
     /// `(gq, gqi)`. `gq`: `GQMTHRSAT`, `GQAMP(1..4)`, `DTH` (from `dth`),
-    /// two zeros, `FREQ(1..NK)`, `TB_SCA(LBUF + JF)` for `JF = 1..NK`, the
+    /// two zeros (the thresholds of `GQMDIA = 1`, set by
+    /// [`crate::sources::SrceTables::new`]), `FREQ(1..NK)`, `TB_SCA(LBUF + JF)` for `JF = 1..NK`, the
     /// coefficient `F_COEF` of the rows `1 - M .. NK + M`, then five values
     /// per kept configuration: `TB_V14`, `TB_V24`, `TB_V34`, `TB_TPM
     /// TB_FAC`, `TB_TMP TB_FAC`. `gqi`: `NCONF`, `M`, then thirteen values per

@@ -252,6 +252,9 @@ fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: us
     let p = Params::read(&params.unwrap_or_else(|| PathBuf::from(pp)))?;
     let q = SrcePar::new(&p)?;
     let (nk, nth) = (h.nk, h.nth);
+    if (p.i1("NK")? as usize, p.i1("NTH")? as usize) != (nk, nth) {
+        bail!("the parameters are on a spectral grid of NK = {}, NTH = {}, the harness on NK = {nk}, NTH = {nth}", p.i1("NK")?, p.i1("NTH")?);
+    }
     let nspec = nk * nth;
     let n0 = h.nodes.len();
     let t = SrceTables::new(&q)?;
@@ -336,6 +339,8 @@ fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: us
     let (mut w_spec, mut w_spec_mean, mut c_spec, mut w_dhs, mut c_dhs, mut w_dt, mut w_ust) = (0f64, 0f64, 0f64, 0f64, 0f64, 0f64, 0f64);
     let mut worst = 0usize;
     let mut bad_dt = 0usize;
+    // GQMDIA = 1: nodes by the weights of their first sub-step (DIA, blend, GQM) and blends with RAT < 0
+    let mut regime = [0usize; 4];
     for (j, node) in h.nodes.iter().enumerate() {
         let g = |isp: usize| gva[((isp / nth) * n + j) * nth + isp % nth];
         let w = |isp: usize| node.srce.spec[isp] as f64;
@@ -354,6 +359,12 @@ fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: us
             psic: inp.v[11] as f64,
             coef: inp.v[8] as f64,
         };
+        if let Some((hthr, wthr)) = q.gqmdia {
+            let h0 = hs(&|i| a[i], &inp.cg);
+            let (wd, wg) = hww3_wave::sources::snl_gqmdia(h0 * h0 / 16.0, si.u10, hthr, wthr);
+            regime[if wg == 0.0 { 0 } else if wd == 0.0 { 2 } else { 1 }] += 1;
+            regime[3] += (wg < 0.0) as usize;
+        }
         let mut cpu = a.clone();
         srce(&q, &si, &mut cpu, &wnk, &cgk, inp.v[5] as f64);
         let vmax = (0..nspec).map(w).fold(0f64, f64::max).max(1e-30);
@@ -387,6 +398,12 @@ fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: us
     println!("  spectrum after the step, max |gpu - ww3| / max ww3 per node: max {w_spec:.3e} (ISEA {worst}), mean {w_spec_mean:.3e}; |dHs| max {w_dhs:.3e} m");
     println!("  spectrum after the step, max |gpu - cpu f64| / max cpu per node: max {c_spec:.3e}; |dHs| max {c_dhs:.3e} m");
     println!("  mean dynamic step against WW3: max relative difference {w_dt:.3e}, {bad_dt} nodes above 1e-3; u* max relative difference {w_ust:.3e}");
+    if let Some((hthr, wthr)) = q.gqmdia {
+        println!(
+            "  GQMDIA = 1 (H_s {hthr} m, U10 {wthr} m/s), nodes by their first weights (H_s of the input spectrum): DIA {}, blend {} ({} with RAT < 0), GQM {}",
+            regime[0], regime[1], regime[3], regime[2]
+        );
+    }
     Ok(())
 }
 
@@ -1077,15 +1094,20 @@ fn params(base: PathBuf, out: PathBuf, betamax: Option<f64>, scale: &[(String, f
     use hww3_wave::sources::rebuild_stress_tables;
     let mut p = Params::read(&base)?;
     if let Some(n) = gqm {
-        // the GQM of the &SNL1 of n in place of the DIA (IQTYPE = -2 unless n sets it)
-        let nml = hww3_wave::ww3grid::Namelists::read(&n)?;
-        let iq = nml.f("SNL1", "IQTYPE", -2.0)?.round() as i32;
-        if iq > 0 {
-            bail!("{}: &SNL1 IQTYPE = {iq} is the DIA", n.display());
+        // the GQM of the &SNL1 of n (GQMDIA, else IQTYPE, taken as -2 when absent)
+        let mut nml = hww3_wave::ww3grid::Namelists::read(&n)?;
+        if nml.s("SNL1", "GQMDIA").is_none() && nml.s("SNL1", "IQTYPE").is_none() {
+            nml.groups.entry("SNL1".into()).or_default().insert("IQTYPE".into(), "-2".into());
         }
+        let Some((iq, gqmdia)) = hww3_wave::ww3grid::snl_choice(&nml)? else {
+            bail!("{}: &SNL1 selects the DIA", n.display());
+        };
         let gp = hww3_wave::ww3grid::gqm_params(&nml)?;
-        println!("GQM (IQTYPE {iq}): {gp:?}");
+        println!("GQM (IQTPE {iq}, GQMDIA {gqmdia:?}): {gp:?}");
         hww3_wave::ww3grid::put_gqm(&mut p, iq, &gp);
+        if let Some(d) = gqmdia {
+            hww3_wave::ww3grid::put_gqmdia(&mut p, d);
+        }
     }
     if let Some(tb) = tauwbug {
         let mut v: Vec<f64> = p.r("SINTAILPAR")?.iter().map(|&x| x as f64).collect();
