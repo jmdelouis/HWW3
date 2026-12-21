@@ -316,6 +316,98 @@ be fitted on January and validated on February. The same diagnostic on
 the calibrated run will show what remains of this shape once the mean bias
 is removed.
 
+\section{The calibrated run}\label{sec:cal}
+
+The HEALPix chain was run again over the same period, from the same calm
+start on 12 December 2018, with the parameters of the calibration step
+it2alt3 of the note \texttt{tex/hww3}:
+\begin{itemize}
+\item \texttt{BETAMAX} = 1.144;
+\item \texttt{SDSC2}, \texttt{NLPROP} and \texttt{BJGAM} multiplied by
+  0.7915, 0.9903 and 1.0906.
+\end{itemize}
+These parameters were fitted on the altimeters only. The run took 20
+parts of 4 days on one A100. It is scored on the same 2\,119\,250 blocks
+as the three other runs (Table~\ref{tab:cal}).
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{HWW3, HEALPix} & \multicolumn{2}{c}{calibrated} \\
+ & bias & RMSE & bias & RMSE \\
+\midrule
+all blocks & +0.196 & 0.385 & $-$0.097 & 0.335 \\
+January & +0.194 & 0.385 & $-$0.095 & 0.332 \\
+February & +0.199 & 0.385 & $-$0.099 & 0.338 \\
+\midrule
+90°S--50°S & +0.449 & 0.583 & +0.090 & 0.370 \\
+50°S--20°S & +0.190 & 0.333 & $-$0.097 & 0.276 \\
+20°S--20°N & +0.071 & 0.201 & $-$0.128 & 0.236 \\
+20°N--50°N & +0.107 & 0.365 & $-$0.229 & 0.436 \\
+50°N--90°N & +0.175 & 0.440 & $-$0.240 & 0.488 \\
+\bottomrule
+\end{tabular}
+\caption{$\Hs$ of the HEALPix run before and after calibration minus the
+altimeters, in metres, on the blocks of Table~\ref{tab:alt}. Per sample
+the RMSE goes from 0.391 to 0.342~m.}
+\label{tab:cal}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig/p0cal_alt_daily.png}
+\caption{Daily RMSE of $\Hs$ against the altimeters, as in
+Figure~\ref{fig:daily}, with the calibrated HEALPix run in red.}
+\label{fig:caldaily}
+\end{figure}
+
+\textbf{The RMSE falls by 13\,\%.} It goes from 0.385 to \SI{0.335}{m}:
+\SI{0.041}{m} below WW3, and \SI{0.050}{m} below the run before
+calibration. February gains as much as January (0.338 against
+\SI{0.332}{m}). The calibrated run is better than WW3 on 57 of the 59 days, and better than the run before
+calibration on 58
+(Figure~\ref{fig:caldaily}). The exceptions are 24 and 25 February, with
+0.467 against \SI{0.409}{m} on the 25th.
+
+\textbf{The bias changes sign.} It goes from $+0.196$ to \SI{-0.097}{m}:
+the calibration removes more than the mean bias. The gain is largest in the
+Southern Ocean, where the RMSE falls from 0.583 to \SI{0.370}{m}, and in
+the band 50°S--20°S. North of 20°N, the run now underestimates $\Hs$ by
+\SI{0.23}{m}, and the RMSE is 0.05 to \SI{0.07}{m} higher than before
+calibration.
+One set of parameters cannot fit both hemispheres, which argues for a
+regional \texttt{BETAMAX}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig/p0cal_alt_dudt.png}
+\caption{Bias of $\Hs$ against the altimeters by the trend of the forcing
+wind, as in Figure~\ref{fig:dudt}. Left: the calibrated run added in green.
+Right: the calibrated run by classes of wind speed.}
+\label{fig:caldudt}
+\end{figure}
+
+\textbf{The V shape is gone, but strong winds are now too low.} Against the
+trend of the wind (Figure~\ref{fig:caldudt}), the bias of the calibrated
+run is flat:
+\begin{itemize}
+\item \SI{-0.10}{m} for a steady wind;
+\item \SI{-0.07}{m} at \SI{+0.7}{m.s^{-1}.h^{-1}};
+\item \SI{-0.13}{m} at \SI{-1.2}{m.s^{-1}.h^{-1}}.
+\end{itemize}
+Only the rare winds falling faster than \SI{2}{m.s^{-1}.h^{-1}} stand out,
+at \SI{-0.23}{m} and below. The excess of the uncalibrated run where the
+wind changes was carried by the mean level of \texttt{BETAMAX}.
+
+By wind speed, the picture is different. Below \SI{15}{m/s}, the bias stays
+between $-0.15$ and \SI{0}{m}. From 15 to \SI{20}{m/s}, it is
+\SI{-0.3}{m} for a steady wind. Above \SI{20}{m/s}, it is about
+\SI{-0.8}{m} unless the wind is rising fast. The lower \texttt{BETAMAX}
+fits the many moderate seas at the cost of the few strong ones. A
+dependence on $U$ or on the wave age, rather than on $dU/dt$, is the next
+candidate.
+
 \section{Summary}
 
 \begin{itemize}
@@ -336,6 +428,15 @@ is removed.
   from \SI{+0.14}{m} for a steady wind to about \SI{+0.3}{m} where the
   wind changes by \SI{1.2}{m.s^{-1}.h^{-1}}, in each class of wind speed.
   This motivates a test of \texttt{BETAMAX} as a function of $dU/dt$.
+\item \textbf{The calibration cuts the error by 13\,\%.} With the
+  parameters of the step it2alt3, the HEALPix run reaches an RMSE of
+  \SI{0.335}{m} against the altimeters, \SI{0.041}{m} below WW3, in
+  February as in January. The bias becomes \SI{-0.10}{m}, and its V shape
+  in $dU/dt$ disappears. What remains:
+  \begin{itemize}
+  \item the northern hemisphere is now too low, by \SI{0.23}{m};
+  \item winds above \SI{15}{m/s} give $\Hs$ 0.3 to \SI{0.8}{m} too low.
+  \end{itemize}
 \end{itemize}
 
 \paragraph{Reproduction.} \texttt{scripts/p0\_compare.py} (run on hpc by
@@ -348,5 +449,7 @@ figures, with \texttt{--wind} for Figure~\ref{fig:dudt} (313~s). It reads:
   and \url{scripts/hpx_long_gpu_hpc.slurm};
 \item the L3 files.
 \end{itemize}
+For Section~\ref{sec:cal}, the parts of the calibrated chain are passed with
+\texttt{--hpx-cal} (323~s).
 
 \end{document}

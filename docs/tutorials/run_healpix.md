@@ -279,4 +279,8 @@ forcing (note `tex/p0`):
   for the HEALPix run, before calibration;
 - after the calibration step it2alt3 of `BETAMAX`, `SDSC2` and `NLPROP`
   on the altimeters, the cost of the four February windows falls by 26 %
-  and the altimeter RMSE to 0.30 to 0.33 m.
+  and the altimeter RMSE to 0.30 to 0.33 m;
+- the full chain with these parameters, from calm on 12 December 2018,
+  reaches an altimeter RMSE of 0.335 m over January and February (0.385 m
+  before, 0.376 m for WW3), with a bias of -0.10 m that is largest north of
+  20°N and in winds above 15 m/s.
