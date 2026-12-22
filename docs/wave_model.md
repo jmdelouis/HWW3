@@ -404,6 +404,19 @@ with the T707 namelist and `GQMDIA = 2`; the 1 h IRI run with
 14,218 s), its `H_s` finite and within 0.9 to 2.4 mm of the default in the
 mean (rms 8 to 59 mm, at most 2.2 m where the sea is high).
 
+The IRI run with the colleague's namelist (`GQMDIA = 2`, `TAUWBUG = 0`,
+`BETAMAX = 1.3`, `WCOR2 = 0.60` by `--wcor 21:0.6`) from 1 to 3 January
+2019 is made by `scripts/gqm_iri_parts.sh 2019010100 2019010300
+runs/irilong/rst_20190101`, eight parts of 6 h of
+`scripts/gqm_iri_part_gpu_hpc.slurm` in the GPU queue, each from the
+restarts and floe diameters of the one before, from those of the long
+chain and with its forcing, H_s and T_m02 every 3 h as the long chain.
+Jobs 9279037 to 9344027 (A100): about 1,190 s a part, 4,540 s per model
+day; H_s finite everywhere, against the long chain (DIA, the default
+namelist) a mean lower by 2.5 cm on ARC-15KM and ANTARC-15KM and higher by
+1.4 cm on IRIGLOB-7M on 3 January 00h, rms differences 9 to 16 cm and
+storm maxima lower by 0.4 to 1.1 m (IRIGLOB-7M 9.05 against 9.85 m).
+
 Job 8713115 of this script (A100, main d3ecd02 with these changes): the
 default IRI run (DIA, 2 h from the 06h restarts) is identical byte for
 byte to its reference in single and double precision; on 400 nodes of the
