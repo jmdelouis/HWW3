@@ -4008,6 +4008,36 @@ The GQM of WW3 (`&SNL1 IQTYPE <= 0`, the parameters of the colleague's IRI namel
 
 On one core the GQM costs about 100 DIA calls. It scales with the cores at 93 % on 32 cores, because each node takes about 2 ms of work on little data. The DIA, at 23 µs per node, is bound by memory and by the sharing of the loop, which is why the ratio falls with the cores.
 
+### CPU: the vector loops of HWW3 (22 December)
+
+`GqmTables::snl` and `sources::snl1` now run in the vector loops of `hww3-wave/src/snl_cpu.rs`. The spectrum is stored by direction, so that the partners of an interaction are contiguous frequencies shifted by a constant and no index table is read in the inner loop. The operations on each value and the order of the sums into each bin are those of the loops in WW3's order, which are kept as `snl_ww3` and `snl1_ww3`. On the 1,869 nodes no bit of $S$ or $D$ differs between the two, for the DIA and for the GQM (`snl_time --check`). `hww3-src check` gives the same report as before, and `check-gqm` the same differences from WW3 (1.2e-7 in $S$, 0 in $D$).
+
+Times in µs per node, all from one job on an AMD EPYC 9554 (9433829; before: main at 4fc5be6):
+
+| | Fortran, 1 core | before, 1 core | now, 1 core | Fortran, 32 cores | before, 32 cores | now, 32 cores |
+|---|---|---|---|---|---|---|
+| DIA | 23.0 | 35.2 | 10.6 | 1.30 | 1.18 | 0.38 |
+| `GQMDIA = 1` (6 m, 15 m/s) | 57.6 | 78.7 | 18.9 | 4.76 | 3.83 | 0.93 |
+| `GQMDIA = 1` (1.5 m, 8 m/s) | 1,458 | 1,708 | 383 | 53.0 | 54.4 | 12.4 |
+| GQM | 2,281 | 2,665 | 610 | 77.8 | 84.3 | 19.3 |
+
+The whole source step, on 32 cores, goes from 11.4 to 9.6 µs (DIA), 34.6 to 12.8, 164 to 44.7 and 162 to 46.2 µs (GQM).
+
+The time depends on the processor. The EPYC 9554 does one 512-bit product per cycle. On the nodes of the same partition with an EPYC 9655, which does two (`compute-116-*`), the GQM takes 360 to 440 µs on one core against 1,950 to 2,410 for the loop in WW3's order, a ratio of about 5.3.
+
+There (job 9433793), of 390 µs, about 160 are the interactions, 220 the additions to the bins and 5 the rest of the routine. A further large factor therefore needs an approximation. Two were measured, and neither is used by the model:
+
+- sums in single precision (`GqmTables::snl_f32`): 1.5 times faster (396 µs on one core of the EPYC 9554, 12.7 on 32), with differences of at most 2.6e-6 of the largest value of the node, in $S$ and in $D$;
+- a larger `GQMTHRCOU`, which keeps fewer configurations. The error is the rms difference of $S$ over its rms, and the change of $H_s$ is the largest after one source step:
+
+| `GQMTHRCOU` | configurations | 1 core (µs) | error of $S$, median / 95 % | largest change of $H_s$ |
+|---|---|---|---|---|
+| 0.05 (the namelist) | 202 | 601 | 0 | 0 |
+| 0.1 | 168 | 500 | 8 % / 17 % | 3 mm |
+| 0.2 | 116 | 348 | 26 % / 35 % | 9 mm |
+| 0.3 | 85 | 257 | 43 % / 60 % | 14 mm |
+| 0.5 | 48 | 148 | 59 % / 73 % | 27 mm |
+
 ### GPU: the source kernel
 
 `scripts/gqm_gpu_scale_hpc.slurm` runs `hww3-src check-gpu` on the first 400 nodes of the harness, each repeated 1 to 256 times, in f32 on an A100 (job 8934341, 19 December). The first run uses the parameters of the harness (DIA). The second uses the GQM `params` file of `scripts/gqm_gpu_check_hpc.slurm`. The time is that of the second launch of the whole source step of 600 s: all the ST4 terms and the dynamic sub-steps, about 14 on average on these spectra with the DIA.

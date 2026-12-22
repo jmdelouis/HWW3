@@ -1241,6 +1241,8 @@ pub struct Dia {
     pub awg: [f64; 8],
     /// See [`Dia::awg`].
     pub swg: [f64; 8],
+    /// The index tables as shifts, for the CPU loop of [`snl1`].
+    pub(crate) plan: Option<crate::snl_cpu::DiaPlan>,
 }
 
 impl Dia {
@@ -1277,7 +1279,7 @@ impl Dia {
         let sig_all = p.r("SIG")?;
         let s0 = p.lbound("SIG")?;
         let sig = (1..=nk as i32).map(|ik| sig_all[(ik - s0) as usize] as f64).collect();
-        let d = Dia {
+        let mut d = Dia {
             nth,
             nfr: p.i1("NFR")? as usize,
             nfrhgh: p.i1("NFRHGH")? as usize,
@@ -1295,18 +1297,30 @@ impl Dia {
             af11: v64(p.r("AF11")?),
             awg: a8("AWG")?,
             swg: a8("SWG")?,
+            plan: None,
         };
         if d.nfr != nk || d.nspecy < d.nfrhgh * nth || d.af11.len() < d.nspecx {
             bail!("unexpected DIA dimensions");
         }
+        d.plan = crate::snl_cpu::DiaPlan::new(&d);
         Ok(d)
     }
 }
 
 /// `W3SNL1`: nonlinear interactions by the discrete interaction
 /// approximation, source `S` and diagonal `D` for the action spectrum `a`,
-/// group velocities `cg(ik)` and mean relative depth `kdmean`.
+/// group velocities `cg(ik)` and mean relative depth `kdmean`. The loop is
+/// that of the module `snl_cpu`, with the bits of [`snl1_ww3`].
 pub fn snl1(p: &Dia, a: &[f64], cg: &[f64], kdmean: f64) -> (Vec<f64>, Vec<f64>) {
+    match &p.plan {
+        Some(q) => crate::snl_cpu::snl1(q, p, a, cg, kdmean),
+        None => snl1_ww3(p, a, cg, kdmean),
+    }
+}
+
+/// [`snl1`] by the loops of WW3 through its index tables: the reference of
+/// the fast loop.
+pub fn snl1_ww3(p: &Dia, a: &[f64], cg: &[f64], kdmean: f64) -> (Vec<f64>, Vec<f64>) {
     let nth = p.nth;
     let nspec = p.nfr * nth;
     let tpiinv = 1.0 / std::f64::consts::TAU;

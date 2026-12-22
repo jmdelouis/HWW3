@@ -357,6 +357,12 @@ parameters (`GQMNF1 = 11`, `GQMNT1 = GQMNQ_OM2 = 6`, `GQMTHRCOU = 0.05`)
 202 of the 396 configurations are kept. `GQMNF1 = 40` is refused: WW3
 builds its tables with NaN there.
 
+On the CPU the GQM and the DIA run in vector loops (`snl_cpu`, AVX-512 or
+AVX2 when the processor has them) that give the bits of the loops in WW3's
+order, kept as `GqmTables::snl_ww3` and `sources::snl1_ww3`; `cargo run
+--release --example snl_time -- --check HARNESS REPS PARAMS` compares them
+on the nodes of a harness (times in *Wave model results*).
+
 `build-params` writes the GQM into the parameter file as the records
 `IQTPE` (at most 0), `GQNF1`, `GQNT1`, `GQNQ_OM2`, `GQTHRSAT`, `GQTHRCOU`,
 `GQAMP` and `NLTAIL`; a file without them, or with `IQTPE > 0`, keeps the

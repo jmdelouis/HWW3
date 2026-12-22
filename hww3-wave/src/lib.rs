@@ -60,6 +60,7 @@ pub mod ref1;
 pub mod reference;
 pub mod regrid;
 pub mod remap;
+mod snl_cpu;
 pub mod sources;
 pub mod spec;
 pub mod structgrid;

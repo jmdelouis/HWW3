@@ -15,8 +15,9 @@
 //! The scheme loops over the configurations `(JF1, JT1, IQ_OM2)` kept by
 //! the threshold `GQMTHRCOU` on their coupling coefficient, then over the
 //! frequencies and directions of the spectrum, and adds each interaction to
-//! twelve bins: the loop of [`GqmTables::snl`] follows WW3's order, so that
-//! the sums agree to round-off.
+//! twelve bins: the loop of [`GqmTables::snl_ww3`] follows WW3's order, so
+//! that the sums agree to round-off, and [`GqmTables::snl`] gives the same
+//! bits with a loop made for the processor's vectors (module `snl_cpu`).
 
 use anyhow::{bail, Result};
 
@@ -25,9 +26,9 @@ const PI_GQM: f64 = std::f32::consts::PI as f64;
 /// `GRAV` of WW3's `CONSTANTS` (single precision).
 const GRAV: f64 = 9.806f32 as f64;
 /// `TPI` of WW3's `CONSTANTS` (single precision).
-const TPI32: f32 = 2.0 * 3.141_592_7f32;
+pub(crate) const TPI32: f32 = 2.0 * 3.141_592_7f32;
 /// `LBUF`: half the margin of the frequency and direction pointers.
-const LBUF: i32 = 500;
+pub(crate) const LBUF: i32 = 500;
 /// `DIMBUF`, the length of the pointer tables.
 const DIMBUF: usize = 2 * LBUF as usize + 200;
 
@@ -103,25 +104,27 @@ pub struct GqmTables {
     pub f_proj: Vec<f64>,
     /// See [`GqmTables::f_coef`].
     pub tb_sca: Vec<f64>,
+    /// Order of the sums of the CPU loop of [`GqmTables::snl`].
+    pub(crate) plan: crate::snl_cpu::GqmPlan,
 }
 
 /// Indices in [`GqmTables::k3`].
-const K_IF2: usize = 0;
-const K_IF3: usize = 1;
-const K_1P2P: usize = 2;
-const K_1P3M: usize = 3;
-const K_1P2M: usize = 4;
-const K_1P3P: usize = 5;
-const K_1M2P: usize = 6;
-const K_1M3M: usize = 7;
-const K_1M2M: usize = 8;
-const K_1M3P: usize = 9;
+pub(crate) const K_IF2: usize = 0;
+pub(crate) const K_IF3: usize = 1;
+pub(crate) const K_1P2P: usize = 2;
+pub(crate) const K_1P3M: usize = 3;
+pub(crate) const K_1P2M: usize = 4;
+pub(crate) const K_1P3P: usize = 5;
+pub(crate) const K_1M2P: usize = 6;
+pub(crate) const K_1M3M: usize = 7;
+pub(crate) const K_1M2M: usize = 8;
+pub(crate) const K_1M3P: usize = 9;
 /// Indices in [`GqmTables::tb3`].
-const TB_V24: usize = 0;
-const TB_V34: usize = 1;
-const TB_TPM: usize = 2;
-const TB_TMP: usize = 3;
-const TB_FAC: usize = 4;
+pub(crate) const TB_V24: usize = 0;
+pub(crate) const TB_V34: usize = 1;
+pub(crate) const TB_TPM: usize = 2;
+pub(crate) const TB_TMP: usize = 3;
+pub(crate) const TB_FAC: usize = 4;
 
 /// Fortran `NINT`: nearest integer, halves away from zero.
 fn nint(x: f64) -> i32 {
@@ -475,7 +478,7 @@ impl GqmTables {
                 }
             }
         }
-        Ok(GqmTables {
+        let mut t = GqmTables {
             par: par.clone(),
             nk,
             nth,
@@ -494,7 +497,10 @@ impl GqmTables {
             f_coef,
             f_proj,
             tb_sca,
-        })
+            plan: Default::default(),
+        };
+        t.plan = crate::snl_cpu::GqmPlan::new(&t);
+        Ok(t)
     }
 
     /// The tables of the GPU kernel (`srce` with the GQM), as
@@ -550,11 +556,9 @@ impl GqmTables {
         self.idconf.len()
     }
 
-    /// `W3SNLGQM`: source `S` and diagonal `D` of the nonlinear interactions
-    /// for the action spectrum `a(ith + nth ik)`, the group velocities
-    /// `cg(ik)` and the radian frequencies `sig(ik)` (`SIG(1..NK)`),
-    /// single-precision values in `f64`. `dth` is WW3's `DTH`.
-    pub fn snl(&self, a: &[f64], cg: &[f64], sig: &[f64], dth: f64) -> (Vec<f64>, Vec<f64>) {
+    /// [`GqmTables::snl`] by the loop of WW3, bin after bin: the reference
+    /// of the fast loop, about five times slower.
+    pub fn snl_ww3(&self, a: &[f64], cg: &[f64], sig: &[f64], dth: f64) -> (Vec<f64>, Vec<f64>) {
         let (nt, nf) = (self.nth, self.nk);
         let (nq, nt1) = (self.par.nq_om2, self.par.nt1);
         let lb = LBUF as usize;
