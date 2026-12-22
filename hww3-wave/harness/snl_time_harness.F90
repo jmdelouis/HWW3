@@ -12,7 +12,11 @@
 !> the harness wrote next to its output, the GQM tables from INSNLGQM.
 !>
 !> usage: snl_time_harness HARNESS PARAMS REPS NF1 NT1 NQ_OM2 THRSAT THRCOU
-!>                         AMP1 AMP2 AMP3 AMP4 TAILNL
+!>                         AMP1 AMP2 AMP3 AMP4 TAILNL [HS_THR WND_THR ...]
+!> Each pair HS_THR WND_THR also times GQMDIA = 1 with these thresholds: the
+!> W3SNL1 and W3SNLGQM of WW3, chosen or weighted by H_s and U10 as in the
+!> GQMDIA branch (SNLMIX, written from docs/wave_model.md, not the source of
+!> the branch).
 !> Prints the time per call of each scheme (the mean over REPS sweeps of all
 !> the nodes) and the ratio GQM / DIA.
 
@@ -70,7 +74,10 @@ PROGRAM SNL_TIME_HARNESS
   INTEGER(8) :: C0, C1, CR
   REAL :: DTG, X
   REAL, ALLOCATABLE :: REC(:), A(:,:), CG(:,:), WN(:,:), DEP(:), KDM(:), S(:), D(:)
-  DOUBLE PRECISION :: TDIA, TGQM, CHK
+  REAL, ALLOCATABLE :: HS(:), U10(:)
+  REAL :: HTHR, WTHR
+  INTEGER :: IA, KIND1, NKIND(3)
+  DOUBLE PRECISION :: TDIA, TGQM, TMIX, CHK
   !
   CALL GET_COMMAND_ARGUMENT(1, FH)
   CALL GET_COMMAND_ARGUMENT(2, FP)
@@ -93,12 +100,14 @@ PROGRAM SNL_TIME_HARNESS
   IF (MAGIC .NE. 'HWW3SRC1') STOP 'not a source-term harness file'
   IF (HK .NE. NK .OR. HTH .NE. NTH) STOP 'harness and params differ'
   ALLOCATE (REC(NREC), A(NSPEC, NNODE), CG(NK, NNODE), WN(NK, NNODE), DEP(NNODE), KDM(NNODE))
-  ALLOCATE (S(NSPEC), D(NSPEC))
+  ALLOCATE (S(NSPEC), D(NSPEC), HS(NNODE), U10(NNODE))
   DO I = 1, NNODE
     READ (NU) ISEA, REC
     ! inputs DW DEPTH ... (12), WN(NK), CG(NK), SPEC0(NSPEC); then spr4a
     ! EMEAN FMEAN FMEAN1 WNMEAN
     DEP(I) = REC(2)
+    U10(I) = REC(4)
+    HS(I) = 4. * SQRT(REC(12 + 2 * NK + NSPEC + 1))
     WN(:, I) = REC(13:12 + NK)
     CG(:, I) = REC(13 + NK:12 + 2 * NK)
     A(:, I) = REC(13 + 2 * NK:12 + 2 * NK + NSPEC)
@@ -148,9 +157,51 @@ PROGRAM SNL_TIME_HARNESS
   WRITE (*, '(A,ES11.4,A)') ' DIA (W3SNL1):   ', TDIA * 1.D6, ' us per node and call (wall time / nodes)'
   WRITE (*, '(A,ES11.4,A)') ' GQM (W3SNLGQM): ', TGQM * 1.D6, ' us per node and call (wall time / nodes)'
   WRITE (*, '(A,F9.2)') ' ratio GQM / DIA:', TGQM / TDIA
+  DO IA = 14, COMMAND_ARGUMENT_COUNT() - 1, 2
+    CALL GET_COMMAND_ARGUMENT(IA, ARG); READ (ARG,*) HTHR
+    CALL GET_COMMAND_ARGUMENT(IA + 1, ARG); READ (ARG,*) WTHR
+    NKIND = 0
+    CALL SYSTEM_CLOCK(C0, CR)
+    DO IR = 1, REPS
+      !$OMP PARALLEL DO SCHEDULE(DYNAMIC, 8) PRIVATE(S, D, KIND1) REDUCTION(+:CHK, NKIND)
+      DO I = 1, NNODE
+        CALL SNLMIX(I, S, D, KIND1)
+        NKIND(KIND1) = NKIND(KIND1) + 1
+        CHK = CHK + S(1 + MOD(I, NSPEC))
+      END DO
+      !$OMP END PARALLEL DO
+    END DO
+    CALL SYSTEM_CLOCK(C1)
+    TMIX = DBLE(C1 - C0) / DBLE(CR) / DBLE(REPS) / DBLE(NNODE)
+    WRITE (*, '(A,F5.1,A,F5.1,A,ES11.4,A,3I6)') ' GQMDIA = 1 (', HTHR, ' m,', WTHR, ' m/s): ', TMIX * 1.D6, &
+         ' us per node and call; nodes DIA, blend, GQM', NKIND / REPS
+  END DO
   WRITE (*, '(A,ES12.5)') ' checksum', CHK
 
 CONTAINS
+
+  !> GQMDIA = 1 at node I: the DIA (K = 1), the GQM (K = 3) or both (K = 2)
+  SUBROUTINE SNLMIX(I, S, D, K)
+    INTEGER, INTENT(IN) :: I
+    REAL, INTENT(OUT) :: S(NSPEC), D(NSPEC)
+    INTEGER, INTENT(OUT) :: K
+    REAL, PARAMETER :: F2 = 1.33333
+    REAL :: S2(NSPEC), D2(NSPEC), RAT
+    IF (HS(I) .LT. HTHR .AND. U10(I) .LT. WTHR) THEN
+      K = 1
+      CALL W3SNL1(A(:, I), CG(:, I), KDM(I), S, D)
+    ELSE IF (HS(I) .GT. HTHR * F2 .OR. U10(I) .GT. WTHR * F2) THEN
+      K = 3
+      CALL W3SNLGQM(A(:, I), CG(:, I), WN(:, I), DEP(I), S, D)
+    ELSE
+      K = 2
+      RAT = (HS(I) - HTHR) / (HTHR * (F2 - 1.)) * (U10(I) - WTHR) / (WTHR * (F2 - 1.))
+      CALL W3SNL1(A(:, I), CG(:, I), KDM(I), S, D)
+      CALL W3SNLGQM(A(:, I), CG(:, I), WN(:, I), DEP(I), S2, D2)
+      S = (1. - RAT) * S + RAT * S2
+      D = (1. - RAT) * D + RAT * D2
+    END IF
+  END SUBROUTINE SNLMIX
 
   SUBROUTINE READ_PARAMS(FNAME)
     CHARACTER(*), INTENT(IN) :: FNAME
