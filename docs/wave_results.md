@@ -4040,7 +4040,7 @@ There (job 9433793), of 390 µs, about 160 are the interactions, 220 the additio
 
 ### GPU: the source kernel
 
-`scripts/gqm_gpu_scale_hpc.slurm` runs `hww3-src check-gpu` on the first 400 nodes of the harness, each repeated 1 to 256 times, in f32 on an A100 (job 8934341, 19 December). The first run uses the parameters of the harness (DIA). The second uses the GQM `params` file of `scripts/gqm_gpu_check_hpc.slurm`. The time is that of the second launch of the whole source step of 600 s: all the ST4 terms and the dynamic sub-steps, about 14 on average on these spectra with the DIA.
+`scripts/gqm_gpu_scale_hpc.slurm` runs `hww3-src check-gpu` on the first 400 nodes of the harness, each repeated 1 to 256 times, in f32 on an A100 (job 8934341, 19 December). The first run uses the parameters of the harness (DIA). The second uses the GQM `params` file of `scripts/gqm_gpu_check_hpc.slurm`. The time is that of the second launch of the whole source step of 600 s: all the ST4 terms and the dynamic sub-steps.
 
 | nodes | DIA (µs per node) | GQM (µs per node) | GQM / DIA |
 |---|---|---|---|
@@ -4052,4 +4052,17 @@ There (job 9433793), of 390 µs, about 160 are the interactions, 220 the additio
 
 The GQM fills the A100 from about 25,000 nodes, at about 50 µs per node and source step. The DIA, with less work per node, needs more than 100,000 nodes to fill it. At full load the ratio of 23 matches the run of the three IRI grids (2.08 million sea points) with the colleague's namelist. That run took 14,218 s per model day in f32 against 638 s for the default model, a ratio of 22 (job 8713115, 17 December).
 
-On the GPU, one source step with the GQM (about 50 µs per node, including about 14 calls of the nonlinear term) takes less time than one call of `W3SNLGQM` on 32 EPYC cores (77 µs per node). Per call of the nonlinear term, the GPU is therefore about 600 times faster than one core and about 20 times faster than 32 cores. This per-call estimate assumes the same number of sub-steps with the GQM as with the DIA.
+### GQMDIA = 0, 1 and 2 on the CPU and on the GPU (23 December)
+
+`scripts/gqmdia_time_hpc.sh` times the whole source step of 600 s (all the ST4 terms and the dynamic sub-steps, 1.7 to 2.1 per node on average) on the 1,869 nodes of the harness. On the CPU, HWW3 runs in f64 on an EPYC 9554 with the vector loops (job 9433829). On the GPU, it runs in f32 on an A100 with the nodes repeated 55 times (102,795 nodes; job 9486316), and the time is that of the second launch. Times in µs per node:
+
+| | HWW3, 1 core | HWW3, 32 cores | HWW3, A100 | 1 core / A100 | 32 cores / A100 |
+|---|---|---|---|---|---|
+| `GQMDIA = 0` (DIA) | 271 | 9.65 | 1.68 | 161 | 5.7 |
+| `GQMDIA = 1` (6 m, 15 m/s) | 301 | 12.8 | 3.19 | 94 | 4.0 |
+| `GQMDIA = 1` (1.5 m, 8 m/s) | 1,119 | 44.7 | 27.0 | 41 | 1.7 |
+| `GQMDIA = 2` (GQM) | 1,254 | 46.2 | 34.6 | 36 | 1.3 |
+
+The nodes are 1,850 with the DIA, 19 in the blend and none with the GQM at 6 m and 15 m/s, and 940, 427 and 502 at 1.5 m and 8 m/s. The spectra of the GPU are within 3.3e-6 of the CPU.
+
+The GPU kernel still has the loops in their first form, while those of the CPU were made 4.4 times faster on 22 December. With the CPU loops of before (162 µs on 32 cores), the A100 was 4.7 times faster than 32 cores with the GQM. WW3 was timed for the nonlinear term alone, not for the source step, and its selection of `GQMDIA = 1` is rewritten from [the model description](wave_model.md), as the source of that branch is not available.
