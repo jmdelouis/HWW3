@@ -81,7 +81,7 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
     if ((in.nflag[i] & 4u) == 0) {
         for (uint r = 0; r < RS; r++) {
             uint is = r * NU + t;
-            if (is < NSPEC) { uint ik = is / NTH, th = is - ik * NTH, g = (ik * np + i) * NTH + th; abar[g] = ybar[g]; }
+            if (is < NSPEC) { uint ik = is / NTH, th = is - ik * NTH; unsigned long long g = ((unsigned long long)ik * np + i) * NTH + th; abar[g] = ybar[g]; }
         }
         if (t == 0) { ubar[i] = 0.0; udbar[i] = 0.0; }
         if (t < NPB) pbar[i * NPB + t] = 0.0;
@@ -94,7 +94,7 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
     for (uint r = 0; r < RS; r++) {
         uint is = r * NU + t;
         if (is < NSPEC) {
-            uint ik = is / NTH, th = is - ik * NTH, g = (ik * np + i) * NTH + th;
+            uint ik = is / NTH, th = is - ik * NTH; unsigned long long g = ((unsigned long long)ik * np + i) * NTH + th;
             ab[is] = vout[g] > 0.0 ? ybar[g] : 0.0;
         }
     }
@@ -143,7 +143,7 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
             uint is = r * NU + t;
             if (is < nspech) {
                 uint ik = is / NTH, th = is - ik * NTH;
-                double ainit = va[(ik * np + i) * NTH + th];
+                double ainit = va[((unsigned long long)ik * np + i) * NTH + th];
                 double damax = fmin(kb[K_DAM * NK + ik], fmax(par[P_XREL] * ainit, afilt));
                 double afac = 1.0 / fmax(flt(1.0e-10f), fabs(vs[is] / damax));
                 dtl = fmin(dtl, afac / fmax(flt(1.0e-10f), 1.0 + afac * fmin(0.0, vd[is])));
@@ -333,7 +333,7 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
     // the outputs: BETAMAX = P_BBETA exp(sum_k c_k phi_k(U))
     for (uint r = 0; r < RS; r++) {
         uint is = r * NU + t;
-        if (is < NSPEC) { uint ik = is / NTH, th = is - ik * NTH; abar[(ik * np + i) * NTH + th] = ab[is]; }
+        if (is < NSPEC) { uint ik = is / NTH, th = is - ik * NTH; abar[((unsigned long long)ik * np + i) * NTH + th] = ab[is]; }
     }
     if (t < NPB) pbar[i * NPB + t] = 0.0;
     __syncthreads();

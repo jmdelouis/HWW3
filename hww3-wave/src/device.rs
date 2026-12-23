@@ -57,7 +57,7 @@ pub struct DeviceGrid<F: Real> {
 }
 
 fn bf(h: &Handle, n: usize) -> BufferArg {
-    unsafe { BufferArg::from_raw_parts(h.clone(), n) }
+    unsafe { BufferArg::from_raw_parts(h.clone(), crate::prop::len32(n)) }
 }
 
 impl<F: Real> DeviceGrid<F> {

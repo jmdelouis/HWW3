@@ -81,7 +81,7 @@ pub(crate) fn theta_flux_d<F: Float>(ct: F, ctp: F, qtm: F, qt: F, qtp: F, qtpp:
 /// [`crate::prop::ktp3_theta()`] with its tangent `vad`: both rows of each
 /// unit are staged in shared memory (launch with `block` units such that
 /// `2 block (nth + 1)` values fit).
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 #[allow(clippy::too_many_arguments)]
 pub fn ktp3_theta_tl<F: Float>(
     va: &mut [F],
@@ -213,7 +213,7 @@ pub fn ktp3_theta_tl<F: Float>(
 }
 
 /// [`crate::prop::ktp3_k()`] with its tangent `vad`.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 #[allow(clippy::too_many_arguments)]
 pub fn ktp3_k_tl<F: Float>(
     va: &mut [F],
@@ -515,7 +515,7 @@ pub fn geo_node_x4_tl<F: Float>(
 /// Tangent of [`crate::prop::ac_to_va()`]: `VAD = CG / CLATS DAC` where the
 /// value is positive, 0 where the clamp acts (call before `ac_to_va`
 /// overwrites nothing it reads: both read `ac`).
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn ac_to_va_tl<F: Float>(ac: &[F], dac: &[F], vad: &mut [F], cg: &[F], clats: &[F], np: usize, ik: usize, #[comptime] nth: usize) {
     let g = ABSOLUTE_POS;
     if g < np * nth {
@@ -527,7 +527,7 @@ pub fn ac_to_va_tl<F: Float>(ac: &[F], dac: &[F], vad: &mut [F], cg: &[F], clats
 
 /// [`crate::prop::ulev_node()`] remapping the tangent `vad` with the weights
 /// of the values.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 #[allow(clippy::too_many_arguments)]
 pub fn ulev_node_tl<F: Float>(
     va: &mut [F],
@@ -737,7 +737,7 @@ pub fn wind_interp_tl<F: Float>(
 /// Tangent of [`crate::prop::outputs()`]: `dhs` and `dt02` the tangents of
 /// H_s and T_m02 (`UNDEF` where `MAPSTA <= 0`) and `den` that of the energy
 /// without the tail.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 #[allow(clippy::too_many_arguments)]
 pub fn outputs_tl<F: Float>(
     va: &[F],

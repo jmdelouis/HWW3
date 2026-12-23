@@ -179,7 +179,7 @@ fn dmod(i: u32, j: u32, n: u32) -> u32 {
 ///
 /// Per node: `reflc[4 i + k]` is `REFLEC(k + 1)` (with `BERG` applied),
 /// `refld[6 i + k]` is `REFLD(k + 1)`.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 #[allow(clippy::too_many_arguments)]
 pub fn ice_ref<F: Float>(
     va: &mut [F],
@@ -740,7 +740,7 @@ fn miche_d<F: Float>(par: &[F], c: F, slope: F, emeana: F, dem: F, fmeana: F, df
 /// Tangents sit next to the values: `ad` for the spectrum, `kd` for the
 /// per-frequency values of `kb` that depend on the spectrum, `sd` for the
 /// scalars of `sc`.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 #[allow(clippy::too_many_arguments)]
 pub fn ice_ref_tl<F: Float>(
     va: &mut [F],
@@ -1335,7 +1335,8 @@ pub fn ice_ref_tl<F: Float>(
 use crate::device::Real;
 use crate::ice::IceParams;
 use crate::ref1::Ref1Params;
-use crate::srce::bf;
+use crate::prop::address;
+use crate::srce::{bf, bfl};
 use anyhow::{bail, ensure, Result};
 use cubecl::client::Client;
 use cubecl::server::Handle;
@@ -1606,7 +1607,8 @@ impl<F: Real> IceRefKernel<F> {
                 client,
                 CubeCount::Static(np as u32, 1, 1),
                 CubeDim::new_1d(self.nu as u32),
-                bf(s.va, nspec * np),
+                address(nspec * np),
+                bfl(s.va, nspec * np),
                 bf(s.wn, (nk + 2) * np),
                 bf(s.cg, (nk + 2) * np),
                 bf(&depth, nd),
@@ -1677,8 +1679,9 @@ impl<F: Real> IceRefKernel<F> {
                 client,
                 CubeCount::Static(np as u32, 1, 1),
                 CubeDim::new_1d(self.nu as u32),
-                bf(s.va, nspec * np),
-                bf(d.vad, nspec * np),
+                address(nspec * np),
+                bfl(s.va, nspec * np),
+                bfl(d.vad, nspec * np),
                 bf(s.wn, (nk + 2) * np),
                 bf(s.cg, (nk + 2) * np),
                 bf(&depth, nd),

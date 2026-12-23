@@ -90,7 +90,7 @@ srce_fwd(double *va, SRCE_IN_ARGS, double *ust_out, double *dtdyn_out, double dt
     double *a = S.a, *vs = S.vs, *vd = S.vd, *kb = S.kb, *sc = S.sc;
     for (uint r = 0; r < RS; r++) {
         uint is = r * NU + t;
-        if (is < NSPEC) { uint ik = is / NTH, th = is - ik * NTH; a[is] = va[(ik * np + i) * NTH + th]; S.ws[is] = 1; }
+        if (is < NSPEC) { uint ik = is / NTH, th = is - ik * NTH; a[is] = va[((unsigned long long)ik * np + i) * NTH + th]; S.ws[is] = 1; }
     }
     srce_init_kb(in, kb, i, np);
     __syncthreads();
@@ -154,7 +154,7 @@ srce_fwd(double *va, SRCE_IN_ARGS, double *ust_out, double *dtdyn_out, double dt
             uint is = r * NU + t;
             if (is < nspech) {
                 uint ik = is / NTH, th = is - ik * NTH;
-                double ainit = va[(ik * np + i) * NTH + th];
+                double ainit = va[((unsigned long long)ik * np + i) * NTH + th];
                 double damax = fmin(kb[K_DAM * NK + ik], fmax(par[P_XREL] * ainit, afilt));
                 double afac = 1.0 / fmax(flt(1.0e-10f), fabs(vs[is] / damax));
                 dtl = fmin(dtl, afac / fmax(flt(1.0e-10f), 1.0 + afac * fmin(0.0, vd[is])));
@@ -230,6 +230,6 @@ srce_fwd(double *va, SRCE_IN_ARGS, double *ust_out, double *dtdyn_out, double dt
     }
     for (uint r = 0; r < RS; r++) {
         uint is = r * NU + t;
-        if (is < NSPEC) { uint ik = is / NTH, th = is - ik * NTH; va[(ik * np + i) * NTH + th] = fmax(0.0, a[is]); }
+        if (is < NSPEC) { uint ik = is / NTH, th = is - ik * NTH; va[((unsigned long long)ik * np + i) * NTH + th] = fmax(0.0, a[is]); }
     }
 }

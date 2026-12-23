@@ -1891,7 +1891,7 @@ fn sbt4<F: Float>(
 /// node, `nu` units per cube. With `start_ = 1` it is the `IT = 0` call of
 /// `W3WAVE` (`dtg_ = 1`): u* is computed and the spectrum left unchanged.
 /// Writes u* and the mean dynamic step of each node to `ust` and `dtdyn`.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 #[allow(clippy::too_many_arguments)]
 pub fn srce<F: Float>(
     va: &mut [F],
@@ -2335,9 +2335,16 @@ pub fn wind_interp<F: Float>(
 
 use crate::device::Real;
 use cubecl::client::Client;
+use crate::prop::address;
 use cubecl::server::Handle;
 
 pub(crate) fn bf(h: &Handle, n: usize) -> BufferArg {
+    unsafe { BufferArg::from_raw_parts(h.clone(), crate::prop::len32(n)) }
+}
+
+/// As [`bf`] for a kernel that takes the width of its indices from
+/// [`address`].
+pub(crate) fn bfl(h: &Handle, n: usize) -> BufferArg {
     unsafe { BufferArg::from_raw_parts(h.clone(), n) }
 }
 
@@ -2506,7 +2513,8 @@ impl<F: Real> SourceKernel<F> {
                 client,
                 CubeCount::Static(np as u32, 1, 1),
                 CubeDim::new_1d(self.nu as u32),
-                bf(s.va, nspec * np),
+                address(nspec * np),
+                bfl(s.va, nspec * np),
                 bf(s.wn, (nk + 2) * np),
                 bf(s.cg, (nk + 2) * np),
                 bf(s.dw, np),
