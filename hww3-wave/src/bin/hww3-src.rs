@@ -238,7 +238,7 @@ fn check(path: PathBuf) -> Result<()> {
 /// `replicate` times, for the timing), against the full `W3SRCE` of WW3 and
 /// the CPU transcription.
 #[cfg(feature = "cubecl")]
-fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: usize, parred: bool, unit_dn: bool, params: Option<PathBuf>, nodes: Option<usize>) -> Result<()> {
+fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: usize, parred: bool, unit_dn: bool, params: Option<PathBuf>, nodes: Option<usize>, gqm_alg: u32) -> Result<()> {
     use burn::tensor::Device;
     use cubecl::prelude::CubeElement;
     use hww3_wave::sources::SrceTables;
@@ -263,6 +263,7 @@ fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: us
     let mut k = SourceKernel::<F>::new(&client, &t, nu);
     k.parred = parred;
     k.unit_dn = unit_dn;
+    k.gqm_alg = gqm_alg;
     let n = n0 * replicate;
     let mut va = vec![0f64; nspec * n];
     let mut wn = vec![0f64; (nk + 2) * n];
@@ -397,6 +398,8 @@ fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: us
     );
     println!("  spectrum after the step, max |gpu - ww3| / max ww3 per node: max {w_spec:.3e} (ISEA {worst}), mean {w_spec_mean:.3e}; |dHs| max {w_dhs:.3e} m");
     println!("  spectrum after the step, max |gpu - cpu f64| / max cpu per node: max {c_spec:.3e}; |dHs| max {c_dhs:.3e} m");
+    let steps = gdt.iter().map(|&x| h.dtg as f64 / x.max(1e-12)).sum::<f64>() / n as f64;
+    println!("  {steps:.2} dynamic sub-steps per node on average");
     println!("  mean dynamic step against WW3: max relative difference {w_dt:.3e}, {bad_dt} nodes above 1e-3; u* max relative difference {w_ust:.3e}");
     if let Some((hthr, wthr)) = q.gqmdia {
         println!(
@@ -2093,10 +2096,11 @@ fn main() -> Result<()> {
             let ud = a.iter().any(|x| x == "--dia-unit-dn");
             let pf = opt("--params").map(PathBuf::from);
             let nn: Option<usize> = opt("--nodes").map(|s| s.parse()).transpose()?;
+            let ga: u32 = opt("--gqm-alg").map(|s| s.parse()).transpose()?.unwrap_or(0);
             if a.iter().any(|x| x == "--f64") {
-                check_gpu::<f64>(PathBuf::from(f), nu, rep, pr, ud, pf, nn)
+                check_gpu::<f64>(PathBuf::from(f), nu, rep, pr, ud, pf, nn, ga)
             } else {
-                check_gpu::<f32>(PathBuf::from(f), nu, rep, pr, ud, pf, nn)
+                check_gpu::<f32>(PathBuf::from(f), nu, rep, pr, ud, pf, nn, ga)
             }
         }
         #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
@@ -2155,7 +2159,7 @@ fn main() -> Result<()> {
             check_tl(PathBuf::from(f), nu, h, cut, a.iter().any(|x| x == "--tl-nlnode"), a.iter().any(|x| x == "--dia-unit-dn"))
         }
         _ => bail!(
-            "usage: hww3-src check HARNESS | check-gqm GQM_HARNESS.bin | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] [--gqm NAMELISTS] [--tauwbug T] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] [--params P] [--nodes N] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M,...] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]"
+            "usage: hww3-src check HARNESS | check-gqm GQM_HARNESS.bin | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] [--gqm NAMELISTS] [--tauwbug T] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] [--params P] [--nodes N] [--gqm-alg 0|1|2] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M,...] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]"
         ),
     }
 }

@@ -4065,4 +4065,19 @@ The GQM fills the A100 from about 25,000 nodes, at about 50 µs per node and sou
 
 The nodes are 1,850 with the DIA, 19 in the blend and none with the GQM at 6 m and 15 m/s, and 940, 427 and 502 at 1.5 m and 8 m/s. The spectra of the GPU are within 3.3e-6 of the CPU.
 
-The GPU kernel still has the loops in their first form, while those of the CPU were made 4.4 times faster on 22 December. With the CPU loops of before (162 µs on 32 cores), the A100 was 4.7 times faster than 32 cores with the GQM. WW3 was timed for the nonlinear term alone, not for the source step, and its selection of `GQMDIA = 1` is rewritten from [the model description](wave_model.md), as the source of that branch is not available.
+These times are those of the first loop of the GPU kernel. With it and the CPU loops of before (162 µs on 32 cores), the A100 was 4.7 times faster than 32 cores with the GQM. WW3 was timed for the nonlinear term alone, not for the source step, and its selection of `GQMDIA = 1` is rewritten from [the model description](wave_model.md), as the source of that branch is not available.
+
+### Two other GPU loops of the GQM (23 December)
+
+The first loop (0) computes every interaction twice and synchronises the cube four times per configuration and side. `hww3-wave/src/srce_gqm.rs` has two others, chosen by `hww3-src check-gpu --gqm-alg`; `hww3-prop` uses loop 0:
+- loop 1 takes the source and the diagonal in one pass, with two synchronisations;
+- loop 2 has every bin compute the six interactions it takes part in from the spectrum alone, for about three times the arithmetic and no synchronisation.
+
+`scripts/gqm_gpu_alg_hpc.slurm` compared them on an A100 (f32, 102,795 nodes, 128 units per cube, second launch of the source step, median of three runs):
+
+| | loop 0 (µs per node) | loop 1 | loop 2 | 32 cores / A100 with loop 2 |
+|---|---|---|---|---|
+| `GQMDIA = 1` (6 m, 15 m/s) | 3.20 | 2.94 | 2.16 | 5.9 |
+| `GQMDIA = 2` (GQM) | 34.6 | 23.8 | 11.5 | 4.0 |
+
+The DIA takes 1.69 µs in the same job. Loop 2 takes 17.9 µs with 64 units per cube and 11.9 with 256. The spectra of the three loops are within 2.5e-6 (f32) and 4.7e-8 (f64) of the CPU. They differ by round-off, as the sums are made in another order. `GQMDIA = 1` at 1.5 m and 8 m/s was not measured with loops 1 and 2.

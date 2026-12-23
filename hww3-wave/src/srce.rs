@@ -32,6 +32,7 @@
 #![allow(missing_docs)]
 
 use crate::sources::*;
+use crate::srce_gqm::{gs_len, snl_gqm_pull, snl_gqm_push};
 use cubecl::prelude::*;
 
 // Scalar slots of `sc`.
@@ -1941,6 +1942,8 @@ pub fn srce<F: Float>(
     #[comptime] gqm: bool,
     #[comptime] gqmdia: bool,
     #[comptime] tauwbug0: bool,
+    #[comptime] gqm_alg: u32,
+    #[comptime] gqm_m: usize,
 ) {
     let i = CUBE_POS as usize;
     let t = UNIT_POS as usize;
@@ -1965,8 +1968,9 @@ pub fn srce<F: Float>(
             let mut sc = Shared::<[F]>::new_slice(NSC);
             let mut dr = Shared::<[F]>::new_slice(3 * nth);
             let mut red = Shared::<[F]>::new_slice(nu);
-            // the five contributions per bin of the GQM
-            let mut gs = Shared::<[F]>::new_slice(comptime!(if gqm { 5 * nk * nth } else { 1usize }));
+            // the contributions of the GQM (five per bin), or with gqm_alg its
+            // eight contributions per bin or its spectrum with margins
+            let mut gs = Shared::<[F]>::new_slice(comptime!(if gqm { gs_len(gqm_alg, nk, nth, gqm_m) } else { 1usize }));
             for r in 0..(nspec + nu - 1) / nu {
                 let is = r * nu + t;
                 if is < nspec {
@@ -2082,7 +2086,13 @@ pub fn srce<F: Float>(
                         }
                     }
                     if wg != zero {
-                        snl_gqm::<F>(gq, gqi, sig, &a, &kb, &mut ue, &mut b1, &mut dn, &mut b2, &mut gs, &mut vs, &mut vd, isc_nl * wg, nk, nth, nu);
+                        if gqm_alg == 0 {
+                            snl_gqm::<F>(gq, gqi, sig, &a, &kb, &mut ue, &mut b1, &mut dn, &mut b2, &mut gs, &mut vs, &mut vd, isc_nl * wg, nk, nth, nu);
+                        } else if gqm_alg == 1 {
+                            snl_gqm_push::<F>(gq, gqi, sig, &a, &kb, &mut ue, &mut b1, &mut dn, &mut b2, &mut gs, &mut vs, &mut vd, isc_nl * wg, nk, nth, nu);
+                        } else {
+                            snl_gqm_pull::<F>(gq, gqi, sig, &a, &kb, &mut b1, &mut dn, &mut b2, &mut gs, &mut vs, &mut vd, isc_nl * wg, nk, nth, nu, gqm_m);
+                        }
                     }
                     if wd != zero {
                         snl1::<F>(
@@ -2434,6 +2444,14 @@ pub struct SourceKernel<F: Real> {
     /// from the tables; the value kernel only, not with
     /// [`SourceKernel::unit_dn`].
     pub gqm: bool,
+    /// Loop of the GQM: 0 (default) five contributions per bin exchanged
+    /// through shared memory, the source then the diagonal; 1 eight
+    /// contributions, both in one pass; 2 every bin gathers its terms from
+    /// the spectrum, without synchronisation. 1 and 2 sum in another order
+    /// than 0 (round-off).
+    pub gqm_alg: u32,
+    /// Largest frequency offset of the GQM tables (`M`).
+    pub(crate) gqm_m: usize,
     /// `GQMDIA = 1` (with [`SourceKernel::gqm`]): the DIA, the GQM or both
     /// weighted by `H_s` and `U10` at each node and sub-step
     /// ([`crate::sources::snl_gqmdia`]), from the tables.
@@ -2489,6 +2507,8 @@ impl<F: Real> SourceKernel<F> {
             romero: t.par[P_RO] != 0.0,
             unit_dn: false,
             gqm: t.gqi[0] > 0,
+            gqm_alg: 0,
+            gqm_m: if t.gqi[0] > 0 { t.gqi[1] as usize } else { 0 },
             gqmdia: t.gqmdia,
             tauwbug0: t.par[P_SINTAILPAR + 3] < 0.5,
             _f: std::marker::PhantomData,
@@ -2553,6 +2573,8 @@ impl<F: Real> SourceKernel<F> {
                 self.gqm,
                 self.gqmdia,
                 self.tauwbug0,
+                self.gqm_alg,
+                self.gqm_m,
             );
         }
     }

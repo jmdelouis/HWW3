@@ -93,6 +93,8 @@ pub mod prop_uq;
 #[cfg(feature = "cubecl")]
 pub mod srce;
 #[cfg(feature = "cubecl")]
+mod srce_gqm;
+#[cfg(feature = "cubecl")]
 pub mod srce_ice;
 #[cfg(feature = "cubecl")]
 pub mod srce_tl;
