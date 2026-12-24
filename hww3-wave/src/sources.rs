@@ -1516,6 +1516,37 @@ pub fn snl_gqmdia(emean: f64, u10: f64, hthr: f64, wthr: f64) -> (f64, f64) {
     }
 }
 
+/// The derivatives of the GQM weight `RAT` of [`snl_gqmdia`] in `EMEAN`
+/// and `U10ABS` (that of the DIA is `1 - RAT`): those of the blend where
+/// both weights are nonzero, zero in the regimes of the DIA alone and of
+/// the GQM alone (the regime is taken from the values; the jumps of `RAT`
+/// at the outer edges of the blend are not differentiated).
+pub fn snl_gqmdia_d(emean: f64, u10: f64, hthr: f64, wthr: f64) -> (f64, f64) {
+    let f2 = GQMDIA_FACTHR2 as f64;
+    let hs = 4.0 * emean.sqrt();
+    if (hs < hthr && u10 < wthr) || hs > hthr * f2 || u10 > wthr * f2 {
+        (0.0, 0.0)
+    } else {
+        let (ca, cb) = (hthr * (f2 - 1.0), wthr * (f2 - 1.0));
+        let (ra, rb) = ((hs - hthr) / ca, (u10 - wthr) / cb);
+        // d H_s / d EMEAN = 2 / sqrt(EMEAN)
+        (2.0 / emean.sqrt() / ca * rb, ra / cb)
+    }
+}
+
+/// The relative distance of a node to the jumps of the weights of
+/// [`snl_gqmdia`], which [`snl_gqmdia_d`] does not differentiate: `H_s =
+/// F hthr` where `U10` alone does not give the GQM, and `U10 = F wthr`
+/// where `H_s` alone does not (infinite where both do). At `H_s = hthr`
+/// and `U10 = wthr` the weights are continuous.
+pub fn snl_gqmdia_jump(emean: f64, u10: f64, hthr: f64, wthr: f64) -> f64 {
+    let f2 = GQMDIA_FACTHR2 as f64;
+    let (h, u) = (4.0 * emean.sqrt() / (hthr * f2), u10 / (wthr * f2));
+    let dh = if u <= 1.0 { (h - 1.0).abs() } else { f64::INFINITY };
+    let du = if h <= 1.0 { (u - 1.0).abs() } else { f64::INFINITY };
+    dh.min(du)
+}
+
 /// Inputs of `W3SRCE` at one node besides the spectrum.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SrceIn {

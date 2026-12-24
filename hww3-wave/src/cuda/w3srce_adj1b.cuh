@@ -272,3 +272,170 @@ __device__ void snl1_adj(const double *par, const double *sig, const uint *dia_i
     }
     __syncthreads();
 }
+
+#if GQM
+// the cotangent of the GQM's sum S of the bin (without the scale and
+// GQAMP): that of S times CG / (TPI SIG)
+__device__ __forceinline__ double gqm_cs(const double *sig, const double *kb, const double *vsb, uint is)
+{
+    uint ik = is / NTH;
+    return vsb[is] * kb[K_CG * NK + ik] / (TPI * sig[ik + 1]);
+}
+
+// the cotangents of the bin r NTH + jt0 gathered from the buffer g of the
+// source rows s whose row s + o - M, clamped to 0 .. NK - 1 as in gqm_ix,
+// is r (the high rows reading row NK - 1, the low rows row 0), in the
+// direction rotated back by rot
+__device__ __forceinline__ double gqm_gather(const double *g, uint o, uint rot, uint m, uint r, uint jt0)
+{
+    uint wlo = r == 0 ? 0u : r + m;
+    uint whi = r == NK - 1 ? o + NK - 1 : r + m;
+    if (whi < o) return 0.0;
+    uint slo = wlo > o ? wlo - o : 0u, shi = whi - o;
+    if (shi > NK - 1) shi = NK - 1;
+    uint js = (jt0 + NTH - rot) % NTH;
+    double acc = 0.0;
+    for (uint s = slo; s <= shi; s++) acc += g[s * NTH + js];
+    return acc;
+}
+
+// W3SNLGQM (snl_gqm with scale): from vsb, vdb, adds the cotangents of a
+// (ab) and returns (all threads) the cotangent of scale. Each interaction is
+// differentiated in its six spectral values as computed (the AUX03 of WW3 in
+// the diagonal), its cotangents written to the five buffers of gs (NSPEC
+// each: the bins it reads besides its own) and gathered by the bins read,
+// without atomics; the frequency mask (GQTHRSAT) and the row of ACCMAX are
+// those of the values, GQAMP differentiated on its active branch (zero on
+// the flat parts of its MAX and MIN). Scratch: sat (2 NK), gs (5 NSPEC).
+__device__ double snl_gqm_adj(const double *gq, const uint *gqi, const double *sig, const double *a, const double *kb,
+                              const double *vsb, const double *vdb, double *ab, double *sat, double *gs, double *red, double scale)
+{
+    const uint t = threadIdx.x;
+    const uint nconf = gqi[0], m = gqi[1];
+    const uint sb = 8 + NK, cb = sb + NK, kbase = cb + NK + 2 * m;
+    if (t < NK) {
+        double s = 0.0;
+        for (uint jt = 0; jt < NTH; jt++) s += gqm_f(sig, a, kb, t * NTH + jt);
+        double sume = s * gq[5], fr = gq[8 + t], f4 = fr * fr * fr * fr;
+        sat[t] = sume * (f4 * fr);
+        sat[NK + t] = sume * f4;
+    }
+    __syncthreads();
+    double accmax = 0.0;
+    uint jmax = 0;
+    for (uint jf = 0; jf < NK; jf++) {
+        double v = sat[NK + jf];
+        if (v > accmax) { accmax = v; jmax = jf; }
+    }
+    const double r0 = accmax / gq[2];
+    const double amp = gq[4] * fmin(pow(fmax(r0, 1.0), gq[1]), gq[3]);
+    const double damp = (r0 > 1.0 && pow(r0, gq[1]) < gq[3]) ? gq[4] * gq[1] * pow(r0, gq[1] - 1.0) / gq[2] : 0.0;
+    const double fac = scale * amp, thrsat = gq[0];
+    double ampb = 0.0;
+    for (uint c = 0; c < nconf; c++) {
+        const uint gb = kbase + 5 * c, ib = 2 + 13 * c;
+        const double v1 = gq[gb], v2 = gq[gb + 1], v3 = gq[gb + 2], tpm = gq[gb + 3], tmp = gq[gb + 4];
+        const uint o1 = gqi[ib], o2 = gqi[ib + 1], o3 = gqi[ib + 2];
+        for (uint side = 0; side < 2; side++) {
+            const uint rot1 = gqi[ib + 3 + side], r2p = gqi[ib + 5 + 4 * side], r2m = gqi[ib + 6 + 4 * side];
+            const uint r3p = gqi[ib + 7 + 4 * side], r3m = gqi[ib + 8 + 4 * side];
+            for (uint r = 0; r < RS; r++) {
+                uint is = r * NU + t;
+                if (is >= NSPEC) continue;
+                uint jf0 = is / NTH, jt0 = is - jf0 * NTH;
+                double g0 = 0.0, g1 = 0.0, g2 = 0.0, g3 = 0.0, g4 = 0.0;
+                if (sat[jf0] > thrsat) {
+                    const double st = gq[sb + jf0], t1 = tpm * st, t2 = tmp * st;
+                    const double ta = side == 0 ? t1 : t2, tb = side == 0 ? t2 : t1;
+                    GqmIx x;
+                    gqm_ix(gq, cb, m, o1, o2, o3, rot1, r2p, r2m, r3p, r3m, jf0, jt0, x);
+                    // the six values: own, 1, 2p (pa), 3m (pb), 2m (pc), 3p (pd)
+                    const double p0 = gqm_f(sig, a, kb, is), p1 = gqm_f(sig, a, kb, x.i1) * x.cf1;
+                    const double pa = gqm_f(sig, a, kb, x.i2p) * x.cf2, pb = gqm_f(sig, a, kb, x.i3m) * x.cf3;
+                    const double pc = gqm_f(sig, a, kb, x.i2m) * x.cf2, pd = gqm_f(sig, a, kb, x.i3p) * x.cf3;
+                    const double xx = p0 * v1 + p1, pp = p0 * p1, wa = pa * v3 + pb * v2, wc = pc * v3 + pd * v2;
+                    const double pab = pa * pb, pcd = pc * pd;
+                    // the source: cotangents of the six outputs (CP included)
+                    const double s1o = gqm_cs(sig, kb, vsb, x.i1) * x.cp1;
+                    const double s2p = gqm_cs(sig, kb, vsb, x.i2p) * x.cp2, s2m = gqm_cs(sig, kb, vsb, x.i2m) * x.cp2;
+                    const double s3m = gqm_cs(sig, kb, vsb, x.i3m) * x.cp3, s3p = gqm_cs(sig, kb, vsb, x.i3p) * x.cp3;
+                    const double q = gqm_cs(sig, kb, vsb, is) + s1o, qa = q - s2p - s3m, qb = q - s2m - s3p;
+                    const double s1v = pab * xx - pp * wa, s2v = pcd * xx - pp * wc;
+                    ampb += qa * (ta * s1v) + qb * (tb * s2v);
+                    const double ca = ta * qa, cc = tb * qb;
+                    double b0 = ca * (pab * v1 - p1 * wa) + cc * (pcd * v1 - p1 * wc);
+                    double b1 = ca * (pab - p0 * wa) + cc * (pcd - p0 * wc);
+                    double b2 = ca * (pb * xx - pp * v3), b3 = ca * (pa * xx - pp * v2);
+                    double b4 = cc * (pd * xx - pp * v3), b5 = cc * (pc * xx - pp * v2);
+                    // the diagonal: cotangents of the six outputs (F_COEF, CP and sign included)
+                    const double e0 = vdb[is], e1 = vdb[x.i1] * x.cf1 * x.cp1;
+                    const double e2p = -vdb[x.i2p] * x.cf2 * x.cp2, e2m = -vdb[x.i2m] * x.cf2 * x.cp2;
+                    const double e3m = -vdb[x.i3m] * x.cf3 * x.cp3, e3p = -vdb[x.i3p] * x.cf3 * x.cp3;
+                    const double d0 = t1 * (pab * v1 - p1 * wa) + t2 * (pcd * v1 - p1 * wc);
+                    const double d1 = t1 * (pab - p0 * wa) + t2 * (pab - p0 * wc);
+                    const double d2p = t1 * (xx * pb - pp * v3), d3m = t1 * (xx * pa - pp * v2);
+                    const double d2m = t2 * (xx * pd - pp * v3), d3p = t2 * (xx * pc - pp * v2);
+                    ampb += e0 * d0 + e1 * d1 + e2p * d2p + e3m * d3m + e2m * d2m + e3p * d3p;
+                    const double w12 = -t1 * wa - t2 * wc;
+                    b1 += e0 * w12;
+                    b2 += e0 * t1 * (pb * v1 - p1 * v3);
+                    b3 += e0 * t1 * (pa * v1 - p1 * v2);
+                    b4 += e0 * t2 * (pd * v1 - p1 * v3);
+                    b5 += e0 * t2 * (pc * v1 - p1 * v2);
+                    b0 += e1 * w12;
+                    b2 += e1 * (t1 * (pb - p0 * v3) + t2 * pb);
+                    b3 += e1 * (t1 * (pa - p0 * v2) + t2 * pa);
+                    b4 += -e1 * t2 * p0 * v3;
+                    b5 += -e1 * t2 * p0 * v2;
+                    b0 += e2p * t1 * (v1 * pb - p1 * v3);
+                    b1 += e2p * t1 * (pb - p0 * v3);
+                    b3 += e2p * t1 * xx;
+                    b0 += e3m * t1 * (v1 * pa - p1 * v2);
+                    b1 += e3m * t1 * (pa - p0 * v2);
+                    b2 += e3m * t1 * xx;
+                    b0 += e2m * t2 * (v1 * pd - p1 * v3);
+                    b1 += e2m * t2 * (pd - p0 * v3);
+                    b5 += e2m * t2 * xx;
+                    b0 += e3p * t2 * (v1 * pc - p1 * v2);
+                    b1 += e3p * t2 * (pc - p0 * v2);
+                    b4 += e3p * t2 * xx;
+                    // the own bin here, the five others through gs (cotangents of F)
+                    ab[is] += b0 * fac * sig[jf0 + 1] * TPI / kb[K_CG * NK + jf0];
+                    g0 = b1 * x.cf1;
+                    g1 = b2 * x.cf2;
+                    g2 = b4 * x.cf2;
+                    g3 = b3 * x.cf3;
+                    g4 = b5 * x.cf3;
+                }
+                gs[is] = g0;
+                gs[NSPEC + is] = g1;
+                gs[2 * NSPEC + is] = g2;
+                gs[3 * NSPEC + is] = g3;
+                gs[4 * NSPEC + is] = g4;
+            }
+            __syncthreads();
+            for (uint r = 0; r < RS; r++) {
+                uint is = r * NU + t;
+                if (is >= NSPEC) continue;
+                uint jf0 = is / NTH, jt0 = is - jf0 * NTH;
+                double acc = gqm_gather(gs, o1, rot1, m, jf0, jt0);
+                acc += gqm_gather(gs + NSPEC, o2, r2p, m, jf0, jt0);
+                acc += gqm_gather(gs + 2 * NSPEC, o2, r2m, m, jf0, jt0);
+                acc += gqm_gather(gs + 3 * NSPEC, o3, r3m, m, jf0, jt0);
+                acc += gqm_gather(gs + 4 * NSPEC, o3, r3p, m, jf0, jt0);
+                ab[is] += acc * fac * sig[jf0 + 1] * TPI / kb[K_CG * NK + jf0];
+            }
+            __syncthreads();
+        }
+    }
+    // GQAMP: ACCMAX = the f^4 sum of the row jmax
+    const double ampbt = block_sum(ampb, red);
+    const double accb = scale * ampbt * damp;
+    if (t < NTH && accb != 0.0) {
+        double fr = gq[8 + jmax], f4 = fr * fr * fr * fr;
+        ab[jmax * NTH + t] += accb * gq[5] * f4 * sig[jmax + 1] * TPI / kb[K_CG * NK + jmax];
+    }
+    __syncthreads();
+    return amp * ampbt;
+}
+#endif

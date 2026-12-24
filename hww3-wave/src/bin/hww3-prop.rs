@@ -172,7 +172,7 @@
 //!     the window: a part from a restart) and g_ICEF (of its floe diameter at the start), .f64 on
 //!     every node: the gradient of any control that is a field, by its
 //!     basis (scripts/cal_ctrl.py).
-//! hww3-prop adj-step <grid dir> (--restart FILE | --state-in DIR) [options of run] [--steps N] [--k1 K] [--boundary] [--tight|--roomy] [--lean|--no-lean] [--batch N]   (feature cuda-c)
+//! hww3-prop adj-step <grid dir> (--restart FILE | --state-in DIR) [options of run] [--steps N] [--k1 K] [--only spectrum,BETAMAX,SDSC2,NLPROP,BJGAM,ICEF] [--y-rat-pos] [--boundary] [--tight|--roomy] [--lean|--no-lean] [--batch N]   (feature cuda-c)
 //!     Milestone M4: the dot-product tests of the adjoint of N whole steps
 //!     (default 6) against their tangent, for the spectra at the start and
 //!     BETAMAX, SDSC2, NLPROP and BJGAM, through the driver with two levels
@@ -190,7 +190,9 @@
 //!     step back in the lean plan of the memory (batches of N nodes, by
 //!     default from the free memory, for glob_hpx1024 in double precision;
 //!     by default with --ref1-ug, whose adjoint only it has, or when the
-//!     tight plan does not fit either).
+//!     tight plan does not fit either). --only keeps some of the directions.
+//!     --y-rat-pos (GQMDIA = 1) tests no node where the GQM has a negative
+//!     weight at the start or the end: y is 0 there.
 //! hww3-prop adj-lean <grid dir> (--restart FILE | --state-in DIR) [options of run] [--iks I,J] [--batch N]   (feature cuda-c)
 //!     Milestone M4: the dot-product tests of the kernels of the lean plan
 //!     after the first step's forcing: one W3KTP3 call taken back batch by
@@ -2326,7 +2328,8 @@ fn main() -> Result<()> {
                 None
             };
             let (lean, batch) = adj_lean(&a)?;
-            let rep = m.adj_step_check(&inp, steps, k1, &d, tight, lean, batch)?;
+            let only: Option<Vec<String>> = a.opts.get("--only").map(|s| s.split(',').map(String::from).collect());
+            let rep = m.adj_step_check(&inp, steps, k1, &d, tight, lean, batch, only.as_deref(), a.flags.contains("--y-rat-pos"))?;
             println!("{}", serde_json::to_string(&rep)?);
             Ok(())
         }

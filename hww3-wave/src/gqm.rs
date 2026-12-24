@@ -683,6 +683,254 @@ impl GqmTables {
         }
         (s, d)
     }
+
+    /// The variance density `F = A SIG 2 pi / CG` in double precision (as the
+    /// GPU kernels in `f64`), the frequency mask `SATVAL > GQTHRSAT` and the
+    /// row of `ACCMAX` (the first largest).
+    fn state64(&self, a: &[f64], cg: &[f64], sig: &[f64], dth: f64) -> (Vec<f64>, Vec<bool>, f64, usize) {
+        let (nt, nf) = (self.nth, self.nk);
+        let tpi = TPI32 as f64;
+        let mut f = vec![0f64; nt * nf];
+        for ik in 0..nf {
+            for ith in 0..nt {
+                f[ith + ik * nt] = a[ith + ik * nt] * sig[ik] * tpi / cg[ik];
+            }
+        }
+        let mut mask = vec![false; nf];
+        let (mut accmax, mut jmax) = (0f64, 0usize);
+        for jf in 0..nf {
+            let sume = (0..nt).map(|jt| f[jt + jf * nt]).sum::<f64>() * dth;
+            let f4 = self.freq[jf].powi(4);
+            mask[jf] = sume * f4 * self.freq[jf] > self.par.thrsat as f64;
+            if sume * f4 > accmax {
+                accmax = sume * f4;
+                jmax = jf;
+            }
+        }
+        (f, mask, accmax, jmax)
+    }
+
+    /// `GQAMP`'s factor `AMP4 MIN(MAX(ACCMAX / AMP2, 1)^AMP1, AMP3)` and its
+    /// derivative in `ACCMAX` (that of the active branch: zero on a clamp).
+    pub fn ampfac(&self, accmax: f64) -> (f64, f64) {
+        let a = self.par.amp.map(|x| x as f64);
+        let r = accmax / a[1];
+        if r > 1.0 && r.powf(a[0]) < a[2] {
+            (a[3] * r.powf(a[0]), a[3] * a[0] * r.powf(a[0] - 1.0) / a[1])
+        } else {
+            (a[3] * r.max(1.0).powf(a[0]).min(a[2]), 0.0)
+        }
+    }
+
+    /// Calls `g` for every interaction of `W3SNLGQM` (configuration, kept
+    /// frequency, direction, side) with its six bins and the coefficients of
+    /// [`Term`].
+    fn for_terms(&self, mask: &[bool], mut g: impl FnMut(&Term)) {
+        let nt = self.nth;
+        let (nq, nt1) = (self.par.nq_om2, self.par.nt1);
+        let lb = LBUF as usize;
+        let fp = |i: usize| self.f_poin[i - 1] as usize;
+        let tp = |i: usize| self.t_poin[i - 1] as usize;
+        let at = |jt: usize, jf: usize| (jt - 1) + (jf - 1) * nt;
+        for &[jf1, jt1, iq] in &self.idconf {
+            let j2 = (jt1 - 1) + nt1 * (jf1 - 1);
+            let i3 = (iq - 1) + nq * (jt1 - 1) + nq * nt1 * (jf1 - 1);
+            let ixf1 = self.k_if1[jf1 - 1] as usize;
+            let (ixf2, ixf3) = (self.k3[K_IF2][i3] as usize, self.k3[K_IF3][i3] as usize);
+            let k = |c: usize| self.k3[c][i3] as usize;
+            for jf in 1..=self.nk {
+                if !mask[jf - 1] {
+                    continue;
+                }
+                let scal_t = self.tb_sca[lb + jf - 1] * self.tb3[TB_FAC][i3];
+                let t1 = self.tb3[TB_TPM][i3] * scal_t;
+                let t2 = self.tb3[TB_TMP][i3] * scal_t;
+                let pt = |i: usize| (fp(i), self.f_coef[i - 1], self.f_proj[i - 1]);
+                let (jfm0, cf0, cp0) = pt(jf + lb);
+                let (jfm1, cf1, cp1) = pt(jf + ixf1);
+                let (jfm2, cf2, cp2) = pt(jf + ixf2);
+                let (jfm3, cf3, cp3) = pt(jf + ixf3);
+                for jt in 1..=nt {
+                    for side in 0..2 {
+                        let (j1, j2p, j2m, j3p, j3m) = if side == 0 {
+                            (tp(jt + self.k_1p[j2] as usize), tp(jt + k(K_1P2P)), tp(jt + k(K_1P2M)), tp(jt + k(K_1P3P)), tp(jt + k(K_1P3M)))
+                        } else {
+                            (tp(jt + self.k_1m[j2] as usize), tp(jt + k(K_1M2P)), tp(jt + k(K_1M2M)), tp(jt + k(K_1M3P)), tp(jt + k(K_1M3M)))
+                        };
+                        g(&Term {
+                            loc: [at(jt, jfm0), at(j1, jfm1), at(j2p, jfm2), at(j3m, jfm3), at(j2m, jfm2), at(j3p, jfm3)],
+                            cf: [cf0, cf1, cf2, cf3, cf2, cf3],
+                            cp: [cp0, cp1, cp2, cp3, cp2, cp3],
+                            v: [self.tb_v14[jf1 - 1], self.tb3[TB_V24][i3], self.tb3[TB_V34][i3]],
+                            t12: [t1, t2],
+                            side,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// `W3SNLGQM` in double precision throughout (as the GPU kernels in
+    /// `f64`; [`GqmTables::snl`] rounds the scalars to single precision as
+    /// WW3): the source `S` and the diagonal `D`.
+    pub fn snl64(&self, a: &[f64], cg: &[f64], sig: &[f64], dth: f64) -> (Vec<f64>, Vec<f64>) {
+        let (s, d, _, _) = self.snl_tl(a, &vec![0.0; a.len()], cg, sig, dth);
+        (s, d)
+    }
+
+    /// The tangent of [`GqmTables::snl64`]: `(S, D, dS, dD)` for the
+    /// tangent `da` of the action spectrum. Exact where the model is smooth:
+    /// the frequency mask (`GQTHRSAT`), the row of `ACCMAX` and the branch of
+    /// `GQAMP` are taken from the values (see [`Term`]).
+    pub fn snl_tl(&self, a: &[f64], da: &[f64], cg: &[f64], sig: &[f64], dth: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+        let (nt, nf) = (self.nth, self.nk);
+        let tpi = TPI32 as f64;
+        let (f, mask, accmax, jmax) = self.state64(a, cg, sig, dth);
+        let df: Vec<f64> = (0..nt * nf).map(|i| da[i] * sig[i / nt] * tpi / cg[i / nt]).collect();
+        let n = nt * nf;
+        let (mut ts, mut td, mut tsd, mut tdd) = (vec![0f64; n], vec![0f64; n], vec![0f64; n], vec![0f64; n]);
+        self.for_terms(&mask, |e| {
+            let p: [f64; 6] = std::array::from_fn(|i| f[e.loc[i]] * e.cf[i]);
+            let dp: [f64; 6] = std::array::from_fn(|i| df[e.loc[i]] * e.cf[i]);
+            let (ys, yd, js, jd) = e.eval(&p);
+            for o in 0..6 {
+                ts[e.loc[o]] += ys[o];
+                td[e.loc[o]] += yd[o];
+                tsd[e.loc[o]] += (0..6).map(|i| js[o][i] * dp[i]).sum::<f64>();
+                tdd[e.loc[o]] += (0..6).map(|i| jd[o][i] * dp[i]).sum::<f64>();
+            }
+        });
+        let (amp, damp) = self.ampfac(accmax);
+        let dacc = (0..nt).map(|jt| df[jt + jmax * nt]).sum::<f64>() * dth * self.freq[jmax].powi(4);
+        let dampv = damp * dacc;
+        let (mut s, mut d, mut ds, mut dd) = (vec![0f64; n], vec![0f64; n], vec![0f64; n], vec![0f64; n]);
+        for i in 0..n {
+            let c = cg[i / nt] / (tpi * sig[i / nt]);
+            s[i] = ts[i] * amp * c;
+            d[i] = td[i] * amp;
+            ds[i] = (tsd[i] * amp + ts[i] * dampv) * c;
+            dd[i] = tdd[i] * amp + td[i] * dampv;
+        }
+        (s, d, ds, dd)
+    }
+
+    /// The adjoint of [`GqmTables::snl_tl`]: the cotangent of the action
+    /// spectrum for the cotangents `sb`, `db` of `S` and `D`.
+    pub fn snl_adj(&self, a: &[f64], sb: &[f64], db: &[f64], cg: &[f64], sig: &[f64], dth: f64) -> Vec<f64> {
+        let (nt, nf) = (self.nth, self.nk);
+        let n = nt * nf;
+        let tpi = TPI32 as f64;
+        let (f, mask, accmax, jmax) = self.state64(a, cg, sig, dth);
+        let (amp, damp) = self.ampfac(accmax);
+        // the cotangents of the sums TSTOT, TSDER and of the factor
+        let mut tsb = vec![0f64; n];
+        let mut tdb = vec![0f64; n];
+        for i in 0..n {
+            let c = cg[i / nt] / (tpi * sig[i / nt]);
+            tsb[i] = sb[i] * amp * c;
+            tdb[i] = db[i] * amp;
+        }
+        let mut fb = vec![0f64; n];
+        let mut ampb = 0f64;
+        self.for_terms(&mask, |e| {
+            let p: [f64; 6] = std::array::from_fn(|i| f[e.loc[i]] * e.cf[i]);
+            let (ys, yd, js, jd) = e.eval(&p);
+            for o in 0..6 {
+                let (bs, bd) = (sb[e.loc[o]] * cg[e.loc[o] / nt] / (tpi * sig[e.loc[o] / nt]), db[e.loc[o]]);
+                ampb += bs * ys[o] + bd * yd[o];
+                for i in 0..6 {
+                    fb[e.loc[i]] += (tsb[e.loc[o]] * js[o][i] + tdb[e.loc[o]] * jd[o][i]) * e.cf[i];
+                }
+            }
+        });
+        let accb = ampb * damp * dth * self.freq[jmax].powi(4);
+        for jt in 0..nt {
+            fb[jt + jmax * nt] += accb;
+        }
+        (0..n).map(|i| fb[i] * sig[i / nt] * tpi / cg[i / nt]).collect()
+    }
+}
+
+/// One interaction of `W3SNLGQM`: the bins `loc` of `sp0`, `sp1`, `sp2p`,
+/// `sp3m`, `sp2m`, `sp3p` (each `F(loc) cf`), which are also the bins it adds
+/// to with the projections `cp`, the coefficients `V1_4`, `V2_4`, `V3_4`, the
+/// couplings `T_2P3M`, `T_2M3P` and the side (`+Delta1` 0, `-Delta1` 1: the
+/// couplings of the source swapped, not those of the diagonal, as in WW3).
+pub struct Term {
+    /// See [`Term`].
+    pub loc: [usize; 6],
+    /// See [`Term`].
+    pub cf: [f64; 6],
+    /// See [`Term`].
+    pub cp: [f64; 6],
+    /// See [`Term`].
+    pub v: [f64; 3],
+    /// See [`Term`].
+    pub t12: [f64; 2],
+    /// See [`Term`].
+    pub side: usize,
+}
+
+impl Term {
+    /// The contributions of the interaction to the source sum (`TSTOT`) and
+    /// to the diagonal sum (`TSDER`) of its six bins, and their derivatives
+    /// in `p = (sp0, sp1, sp2p, sp3m, sp2m, sp3p)`: `(ys, yd, ys', yd')`,
+    /// `ys'[o][i] = d ys[o] / d p[i]`. The diagonal is that of WW3, with
+    /// `AUX03` in place of `AUX05` in the second term of `AUX10`.
+    #[allow(clippy::type_complexity)]
+    pub fn eval(&self, p: &[f64; 6]) -> ([f64; 6], [f64; 6], [[f64; 6]; 6], [[f64; 6]; 6]) {
+        let [p0, p1, a, b, c, d] = *p;
+        let [v1, v2, v3] = self.v;
+        let [t1, t2] = self.t12;
+        let (ta, tb) = if self.side == 0 { (t1, t2) } else { (t2, t1) };
+        let x = p0 * v1 + p1;
+        let pp = p0 * p1;
+        let (wa, wc) = (a * v3 + b * v2, c * v3 + d * v2);
+        let s1 = a * b * x - pp * wa;
+        let s2 = c * d * x - pp * wc;
+        // d s1, d s2 in (p0, p1, a, b, c, d)
+        let ds1 = [a * b * v1 - p1 * wa, a * b - p0 * wa, b * x - pp * v3, a * x - pp * v2, 0.0, 0.0];
+        let ds2 = [c * d * v1 - p1 * wc, c * d - p0 * wc, 0.0, 0.0, d * x - pp * v3, c * x - pp * v2];
+        let (qa, qb) = (ta * s1, tb * s2);
+        let cp = self.cp;
+        let cf = self.cf;
+        let ys = [(qa + qb) * cp[0], (qa + qb) * cp[1], -qa * cp[2], -qa * cp[3], -qb * cp[4], -qb * cp[5]];
+        let mut js = [[0f64; 6]; 6];
+        for i in 0..6 {
+            let (ga, gb) = (ta * ds1[i], tb * ds2[i]);
+            js[0][i] = (ga + gb) * cp[0];
+            js[1][i] = (ga + gb) * cp[1];
+            js[2][i] = -ga * cp[2];
+            js[3][i] = -ga * cp[3];
+            js[4][i] = -gb * cp[4];
+            js[5][i] = -gb * cp[5];
+        }
+        // the diagonal: D0 = T1 ds1/dp0 + T2 ds2/dp0, D1 (WW3's), D2p, D3m, D2m, D3p
+        let d0 = t1 * ds1[0] + t2 * ds2[0];
+        let d1 = t1 * (a * b - p0 * wa) + t2 * (a * b - p0 * wc);
+        let d2p = t1 * (x * b - pp * v3);
+        let d3m = t1 * (x * a - pp * v2);
+        let d2m = t2 * (x * d - pp * v3);
+        let d3p = t2 * (x * c - pp * v2);
+        let yd = [d0 * cf[0] * cp[0], d1 * cf[1] * cp[1], -d2p * cf[2] * cp[2], -d3m * cf[3] * cp[3], -d2m * cf[4] * cp[4], -d3p * cf[5] * cp[5]];
+        let gd0 = [0.0, -t1 * wa - t2 * wc, t1 * (b * v1 - p1 * v3), t1 * (a * v1 - p1 * v2), t2 * (d * v1 - p1 * v3), t2 * (c * v1 - p1 * v2)];
+        let gd1 = [-t1 * wa - t2 * wc, 0.0, t1 * (b - p0 * v3) + t2 * b, t1 * (a - p0 * v2) + t2 * a, -t2 * p0 * v3, -t2 * p0 * v2];
+        let gd2p = [t1 * (v1 * b - p1 * v3), t1 * (b - p0 * v3), 0.0, t1 * x, 0.0, 0.0];
+        let gd3m = [t1 * (v1 * a - p1 * v2), t1 * (a - p0 * v2), t1 * x, 0.0, 0.0, 0.0];
+        let gd2m = [t2 * (v1 * d - p1 * v3), t2 * (d - p0 * v3), 0.0, 0.0, 0.0, t2 * x];
+        let gd3p = [t2 * (v1 * c - p1 * v2), t2 * (c - p0 * v2), 0.0, 0.0, t2 * x, 0.0];
+        let mut jd = [[0f64; 6]; 6];
+        for i in 0..6 {
+            jd[0][i] = gd0[i] * cf[0] * cp[0];
+            jd[1][i] = gd1[i] * cf[1] * cp[1];
+            jd[2][i] = -gd2p[i] * cf[2] * cp[2];
+            jd[3][i] = -gd3m[i] * cf[3] * cp[3];
+            jd[4][i] = -gd2m[i] * cf[4] * cp[4];
+            jd[5][i] = -gd3p[i] * cf[5] * cp[5];
+        }
+        (ys, yd, js, jd)
+    }
 }
 
 #[cfg(test)]
@@ -737,5 +985,61 @@ mod tests {
             }
         }
         eprintln!("GQM: NCONF {} of {}, action budget {n:e}, energy budget {en:e}, scale {sa:e}", t.nconf(), t.nconfm);
+    }
+
+    /// The tangent and the adjoint of the GQM: the dot-product test to
+    /// round-off, and the tangent against central differences of `snl64`
+    /// (a peaked spectrum, `GQAMP3 = 2` so that the amplification factor
+    /// varies with the spectrum).
+    #[test]
+    fn gqm_tangent_and_adjoint() {
+        let (nk, nth) = (36, 36);
+        let (fr1, xfr) = (0.0339f32, 1.1f32);
+        let par = GqmParams { nf1: 11, nt1: 6, nq_om2: 6, thrsat: 5e-5, thrcou: 0.05, amp: [1.0, 0.0022, 2.0, 1.0], nltail: -5.0 };
+        let t = GqmTables::new(&par, nk, nth, fr1, xfr).unwrap();
+        let sig: Vec<f64> = (0..nk).map(|ik| (TPI32 * fr1 * xfr.powi(ik as i32)) as f64).collect();
+        let cg: Vec<f64> = sig.iter().map(|s| GRAV / (2.0 * s)).collect();
+        let dth = (TPI32 / nth as f32) as f64;
+        let mut a = vec![0f64; nk * nth];
+        for ik in 0..nk {
+            let fr = sig[ik] / std::f64::consts::TAU;
+            let e = 3.0 * (-((fr - 0.1) / 0.03).powi(2)).exp() + 1e-3 * (fr / 0.1).powi(-5);
+            for ith in 0..nth {
+                let th = dth * ith as f64;
+                a[ith + ik * nth] = e * (0.05 + th.cos().max(0.0).powi(4)) * cg[ik] / sig[ik];
+            }
+        }
+        let mut x = 7u64;
+        let mut rnd = || {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let n = nk * nth;
+        let dx: Vec<f64> = a.iter().map(|v| v * rnd()).collect();
+        let (s, d, ds, dd) = t.snl_tl(&a, &dx, &cg, &sig, dth);
+        let (accmax, amp) = {
+            let (_, _, acc, _) = t.state64(&a, &cg, &sig, dth);
+            (acc, t.ampfac(acc))
+        };
+        assert!(amp.1 != 0.0, "GQAMP inactive (ACCMAX {accmax})");
+        let sb: Vec<f64> = (0..n).map(|_| rnd()).collect();
+        let db: Vec<f64> = (0..n).map(|_| rnd()).collect();
+        let ab = t.snl_adj(&a, &sb, &db, &cg, &sig, dth);
+        let lhs: f64 = (0..n).map(|i| ds[i] * sb[i] + dd[i] * db[i]).sum();
+        let rhs: f64 = (0..n).map(|i| dx[i] * ab[i]).sum();
+        assert!((lhs - rhs).abs() <= 1e-12 * lhs.abs().max(rhs.abs()), "{lhs} {rhs}");
+        let hh = 1e-6;
+        let p: Vec<f64> = a.iter().zip(&dx).map(|(v, d)| v + hh * d).collect();
+        let m: Vec<f64> = a.iter().zip(&dx).map(|(v, d)| v - hh * d).collect();
+        let ((sp, dp), (sm, dm)) = (t.snl64(&p, &cg, &sig, dth), t.snl64(&m, &cg, &sig, dth));
+        let rel = |tl: &[f64], fp: &[f64], fm: &[f64]| {
+            let fd: Vec<f64> = fp.iter().zip(fm).map(|(x, y)| (x - y) / (2.0 * hh)).collect();
+            let mx = fd.iter().fold(0f64, |q, v| q.max(v.abs()));
+            tl.iter().zip(&fd).fold(0f64, |q, (x, y)| q.max((x - y).abs())) / mx
+        };
+        let (es, ed) = (rel(&ds, &sp, &sm), rel(&dd, &dp, &dm));
+        eprintln!("GQM tangent: dot product {:.2e}, against differences S {es:.2e} D {ed:.2e}", (lhs - rhs).abs() / lhs.abs());
+        assert!(es < 1e-6 && ed < 1e-6);
+        assert!(s.iter().all(|v| v.is_finite()) && d.iter().all(|v| v.is_finite()));
     }
 }

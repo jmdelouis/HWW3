@@ -2178,6 +2178,97 @@ impl<F: Real> Model<F> {
         Ok((ab, bar))
     }
 
+    /// With the GQM, the source nodes by the interactions they use, from the
+    /// spectra of the model and the wind of its last step: all the GQM, or
+    /// with `GQMDIA = 1` by the weights of [`crate::sources::snl_gqmdia`]
+    /// (`EMEAN` with its tail as in `W3SPR4`), and the nodes near a jump of
+    /// these weights, then the dynamic sub-steps of each group over the last
+    /// step (the global step over the mean dynamic step of the node), and for
+    /// the tangent `dva` of the spectra its largest value in each group, with
+    /// the nodes and bins where it is largest. Prints nothing with the DIA.
+    /// Returns the nodes with `RAT < 0` at the end or in the spectra `va0` of
+    /// the start (with the wind of the end).
+    fn print_gqm_regimes(&self, va0: &[f64], dva: &[f64]) -> Vec<bool> {
+        use crate::sources::{snl_gqmdia, snl_gqmdia_jump, P_FTE};
+        let mut neg = vec![false; self.np];
+        let Some(t) = self.src_tables.as_ref().filter(|t| t.gqi[0] > 0) else { return neg };
+        let (np, nk, nth) = (self.np, self.nk, self.nth);
+        let flag = self.download_u32(&self.d_nflag);
+        let nodes: Vec<usize> = (0..np).filter(|&i| flag[i] & prop::FLAG_SEA != 0).collect();
+        let dt = self.download_f64(&self.d_dtdyn);
+        let nsub = |i: usize| if dt[i] > 0.0 { self.cfg.dtg as f64 / dt[i] } else { 0.0 };
+        // number, sum and largest number of sub-steps of a group
+        let text = |g: &[f64; 3]| format!("{:.1} (at most {:.0}, {:.2e} in all)", g[1] / g[0].max(1.0), g[2], g[1]);
+        let add = |g: &mut [f64; 3], x: f64| *g = [g[0] + 1.0, g[1] + x, g[2].max(x)];
+        if !t.gqmdia {
+            let mut g = [0.0; 3];
+            nodes.iter().for_each(|&i| add(&mut g, nsub(i)));
+            println!("nonlinear interactions at the end of the steps: the GQM at the {} source nodes; sub-steps per node {}", nodes.len(), text(&g));
+            return neg;
+        }
+        let (hthr, wthr) = (t.gq[6], t.gq[7]);
+        let va = self.download_f64(&self.d_va);
+        let u = self.download_f64(&self.d_u10);
+        // DIA, blend, GQM, RAT < 0, within 1 % and 5 % of a jump
+        let mut c = [0usize; 6];
+        // the sub-steps: DIA, blend with RAT >= 0, blend with RAT < 0, GQM
+        let mut g = [[0.0; 3]; 4];
+        let emean = |va: &[f64], i: usize| {
+            let mut e = 0.0;
+            for k in 0..nk {
+                let j = (k * np + i) * nth;
+                let b = va[j..j + nth].iter().sum::<f64>() / self.cg[(k + 1) * np + i] as f64;
+                e += b * (t.dden[k] + if k == nk - 1 { t.par[P_FTE] } else { 0.0 });
+            }
+            e.max(0.0)
+        };
+        // the largest tangent of each node: value, node, frequency, direction, group, H_s, RAT
+        let mut big = vec![];
+        for &i in &nodes {
+            let e = emean(&va, i);
+            let (wd, wg) = snl_gqmdia(e, u[i], hthr, wthr);
+            neg[i] = wg < 0.0 || snl_gqmdia(emean(va0, i), u[i], hthr, wthr).1 < 0.0;
+            let mut m = (0.0f64, 0, 0);
+            for k in 0..nk {
+                for (j, x) in dva[(k * np + i) * nth..][..nth].iter().enumerate() {
+                    // a NaN counts as infinite
+                    let x = if x.is_nan() { f64::INFINITY } else { x.abs() };
+                    if x > m.0 {
+                        m = (x, k + 1, j + 1);
+                    }
+                }
+            }
+            big.push((m.0, i, m.1, m.2, neg[i], 4.0 * e.sqrt(), wg));
+            c[if wg == 0.0 { 0 } else if wd == 0.0 { 2 } else { 1 }] += 1;
+            c[3] += (wg < 0.0) as usize;
+            add(&mut g[if wg == 0.0 { 0 } else if wd == 0.0 { 3 } else if wg < 0.0 { 2 } else { 1 }], nsub(i));
+            let d = snl_gqmdia_jump(e, u[i], hthr, wthr);
+            c[4] += (d < 0.01) as usize;
+            c[5] += (d < 0.05) as usize;
+        }
+        println!(
+            "nonlinear interactions at the end of the steps, GQMDIA = 1 (H_s {hthr} m, U10 {wthr} m/s), {} source nodes: DIA {}, blend {} ({} with RAT < 0), GQM {}; near a jump of the weights (not differentiated) within 1 %: {}, 5 %: {}",
+            nodes.len(), c[0], c[1], c[3], c[2], c[4], c[5]
+        );
+        println!(
+            "sub-steps per node over the last step: DIA {}; blend with RAT >= 0 {}; blend with RAT < 0 {}; GQM {}",
+            text(&g[0]), text(&g[1]), text(&g[2]), text(&g[3])
+        );
+        big.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (name, sel) in [("RAT < 0 at the start or the end", true), ("the others", false)] {
+            let of = || big.iter().filter(|b| b.4 == sel);
+            let above = |x: f64| of().filter(|b| b.0 > x).count();
+            println!(
+                "tangent of the spectra, nodes with {name}: {}, above 1e2 in {}, 1e4 {}, 1e8 {}, 1e16 {}, 1e32 {}; the largest:",
+                of().count(), above(1e2), above(1e4), above(1e8), above(1e16), above(1e32)
+            );
+            for b in of().take(10) {
+                println!("  node {} (from 1) frequency {} direction {}: {:.2e}; H_s {:.3} m, U10 {:.3} m/s, weight of the GQM {:.3}, {:.0} sub-steps", b.1 + 1, b.2, b.3, b.0, b.5, u[b.1], b.6, nsub(b.1));
+            }
+        }
+        neg
+    }
+
     /// Milestone M4 (`hww3-prop adj-step`): the dot-product tests of the
     /// adjoint of `nsteps` whole steps from the state of the model, against
     /// the tangent of the same steps ([`crate::prop_tl`], [`crate::srce_tl`]):
@@ -2192,9 +2283,13 @@ impl<F: Real> Model<F> {
     /// tangents are one more direction; with `BETAMAX(dU/dt)`, a random
     /// change of the coefficients of its curve and a relative change of the
     /// forcing wind at every node (which changes the trend of the speed as
-    /// well) are two more.
+    /// well) are two more. `only` keeps some of the directions (with the GQM
+    /// a tangent takes minutes per step). With `y_rat_pos`, `y` is 0 at the
+    /// nodes where the GQM has a negative weight at the start or the end of
+    /// the steps (a diagnostic of `GQMDIA = 1`, whose sub-steps are unstable
+    /// there; the model is unchanged).
     #[allow(clippy::too_many_arguments)]
-    pub fn adj_step_check(&mut self, inp: &Inputs, nsteps: usize, k1: usize, dtauhf: &[f64], tight: Option<bool>, lean: Option<bool>, batch: usize) -> Result<serde_json::Value> {
+    pub fn adj_step_check(&mut self, inp: &Inputs, nsteps: usize, k1: usize, dtauhf: &[f64], tight: Option<bool>, lean: Option<bool>, batch: usize, only: Option<&[String]>, y_rat_pos: bool) -> Result<serde_json::Value> {
         use crate::sources::{NPAR, P_BBETA, P_BT_N, P_SDBC2, P_SDSC2, P_SNLC1};
         let (np, ne, nk, nth) = (self.np, self.ne, self.nk, self.nth);
         let n = nk * np * nth;
@@ -2213,7 +2308,7 @@ impl<F: Real> Model<F> {
         };
         let mut rng = Lcg(2027);
         let dva: Vec<f64> = rng.vec(n, -1.0, 1.0).iter().zip(&s0.va).map(|(r, x)| r * x).collect();
-        let ybar = rng.vec(n, -1.0, 1.0);
+        let mut ybar = rng.vec(n, -1.0, 1.0);
         // a change of ICEF at the ice nodes, with the ice step
         let dicef: Vec<f64> = if s0.icef.is_empty() {
             vec![]
@@ -2245,6 +2340,16 @@ impl<F: Real> Model<F> {
             }
             None => vec![],
         };
+        if let Some(o) = only {
+            if let Some(x) = o.iter().find(|x| !classes.contains(&x.as_str())) {
+                bail!("--only {x}: the directions here are {}", classes.join(","));
+            }
+            classes.retain(|c| o.iter().any(|x| x == c));
+        }
+        let gqm = self.src_tables.as_ref().is_some_and(|t| t.gqi[0] > 0);
+        if y_rat_pos && !(gqm && classes[0] == "spectrum") {
+            bail!("--y-rat-pos needs the GQM and the direction spectrum");
+        }
         let mut rhs = vec![];
         let mut t_tl = 0.0;
         for &name in &classes {
@@ -2301,8 +2406,22 @@ impl<F: Real> Model<F> {
             }
             self.sync();
             t_tl += t.elapsed().as_secs_f64();
+            if gqm {
+                println!("tangent along {name}: {:.1} s", t.elapsed().as_secs_f64());
+            }
             let out = self.download_f64(&self.tl.as_ref().expect("tangent").d_vad);
             self.tl = saved;
+            if name == "spectrum" && gqm {
+                let neg = self.print_gqm_regimes(&s0.va, &out);
+                if y_rat_pos {
+                    for (j, y) in ybar.iter_mut().enumerate() {
+                        if neg[(j / nth) % np] {
+                            *y = 0.0;
+                        }
+                    }
+                    println!("y is 0 at the {} nodes with RAT < 0 at the start or the end", neg.iter().filter(|&&x| x).count());
+                }
+            }
             rhs.push((name, dot(&ybar, &out), dpar));
         }
         // the adjoint through the driver with two levels of checkpoints (the

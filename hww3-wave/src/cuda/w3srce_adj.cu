@@ -20,6 +20,11 @@
 // table included through dtauhf, the table's derivative in BETAMAX), SDSC2
 // (1), NLPROP (2), BJGAM (3) and the coefficients of BETAMAX(U) (4 + k).
 // The block b handles node i0 + b (the nodes of a batch).
+//
+// With GQM, the transpose of the GQM (snl_gqm_adj) in place of the DIA's,
+// with GQMDIA those of the two and of their weights (RAT in EMEAN and U10);
+// with TAUWBUG0, those of W3SPR4 and W3SIN4 after each sub-step (on the
+// spectrum after the tail, af) first, and only W3SPR4 at the start.
 
 #define NPB (4 + BU_MAXK)
 
@@ -31,7 +36,7 @@
 // vsb, vdb, the spectrum after the update an, the renewal sums of W3SDS4
 // ren, the sources vs, vd and the crest lengths dn.
 struct SrceAdjSh {
-    double *a, *an, *dn, *vs, *vd, *ab, *vsb, *vdb, *ren, *ue, *b1, *b2, *kb, *sc, *scb, *dr, *red, *tp, *kbb;
+    double *a, *an, *dn, *vs, *vd, *ab, *vsb, *vdb, *ren, *ue, *b1, *b2, *kb, *sc, *scb, *dr, *red, *tp, *kbb, *gs, *af;
     uchar *ws;
 };
 
@@ -46,6 +51,8 @@ __device__ SrceAdjSh srce_adj_shared(double *sh, double *g)
     s.vs = g + 5 * NSPEC; // vs, vd contiguous: the DIA's ueb (NUE <= 2 NSPEC)
     s.vd = g + 6 * NSPEC;
     s.dn = g + 7 * NSPEC;
+    s.gs = g + 8 * NSPEC;  // with GQM: the GQM's gathers (5 NSPEC)
+    s.af = g + (8 + 5 * GQM) * NSPEC; // with TAUWBUG0: the spectrum after the tail
     s.a = sh;
     s.ue = s.a + NSPEC;
     s.b1 = s.ue + NUE;
@@ -62,7 +69,7 @@ __device__ SrceAdjSh srce_adj_shared(double *sh, double *g)
 }
 
 #define SRCE_ADJ_SHARED_DOUBLES (NSPEC + NUE + 2 * NB1 + NKB * NK + NSC + NSCB + 3 * NTH + NU + 1 + 4 * NK)
-#define SRCE_ADJ_SCRATCH (8 * NSPEC)
+#define SRCE_ADJ_SCRATCH ((8 + 5 * GQM + TAUWBUG0) * NSPEC)
 #ifndef MINB_ADJ
 #define MINB_ADJ 3
 #endif
@@ -125,7 +132,16 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
         sin4(par, in.tauhf, in.sig, in.dden, in.ecos, in.esin, in.sig2k, in.dden2k, in.fwtab, a, vs, vd, S.ws, kb, sc, S.dr, ustar, z0,
              udir, beta, isc_in, true, S.tp);
         double stauwx = sc[S_TAUWX], stauwy = sc[S_TAUWY];
+#if GQM
+        double gwd = 0.0, gwg = 1.0, gdre = 0.0, gdru = 0.0;
+#if GQMDIA
+        gqmdia_w(in.gq, emean, u, gwd, gwg, gdre, gdru);
+#endif
+        if (gwg != 0.0) snl_gqm(in.gq, in.gqi, in.sig, a, kb, S.ue, S.b1, S.dn, S.b2, S.gs, vs, vd, isc_nl * gwg);
+        if (gwd != 0.0) snl1(par, in.sig, in.dia_ip, in.dia_ic, in.af11, a, kb, S.ue, S.b1, S.b2, S.dn, vs, vd, wnmean * depth, isc_nl * gwd);
+#else
         snl1(par, in.sig, in.dia_ip, in.dia_ic, in.af11, a, kb, S.ue, S.b1, S.b2, S.dn, vs, vd, wnmean * depth, isc_nl);
+#endif
 #if ROMERO
         sds4_romero(par, in.sig, in.ecos, in.esin, a, kb, S.b1, S.b2, S.dn, vs, vd, ustar, udir, isc_ds);
 #else
@@ -199,6 +215,41 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
         // ---- the transposes, last operation first
         // the tail above NKH
         uint nkt = (uint)sc[S_NKH];
+#if TAUWBUG0
+        {
+            // TAUWBUG = 0: the spectrum after the FHMAX limit and the tail
+            // (af), W3SIN4 on it (no sources) from the u*, z0 of W3SPR4 at
+            // the end of the sub-step, then W3SPR4 with that stress: their
+            // transposes, W3SPR4's first (its u*, z0 frozen with 32 as in
+            // the tangent); then W3SIN4 again at the start of the sub-step,
+            // for the wind-sea flags of the W3SPR4 after the update and the
+            // stress of the sources
+            const double e = sc[S_EMEAN], fac = sc[S_CONS];
+            const bool scl = sc[S_SCALE] > 0.0;
+            for (uint r = 0; r < RS; r++) {
+                uint is = r * NU + t;
+                if (is < NSPEC) S.af[is] = scl ? an[is] / e * fac : an[is];
+            }
+            __syncthreads();
+            if (t < NTH)
+                for (uint ik = nkt; ik < NK; ik++) S.af[ik * NTH + t] = S.af[(ik - 1) * NTH + t] * par[P_FACHFA];
+            __syncthreads();
+            const double ust2 = sc[S_USTAR], z02 = sc[S_Z0];
+            sin4(par, in.tauhf, in.sig, in.dden, in.ecos, in.esin, in.sig2k, in.dden2k, in.fwtab, S.af, 0, 0, S.ws, kb, sc, S.dr, ust2,
+                 z02, udir, beta, 1.0, false, S.tp);
+            const double tx = sc[S_TAUWX], ty = sc[S_TAUWY];
+            if (t == 0 && (fz & 32u)) { scb[S_USTAR] = 0.0; scb[S_Z0] = 0.0; }
+            __syncthreads();
+            spr4_adj(par, in.taut, in.sig, in.dden, S.af, S.ws, kb, S.kbb, scb, ab, u, tx, ty, scb + B_TWX);
+            sin4_adj(par, in.tauhf, dtauhf, in.sig, in.dden, in.ecos, in.esin, in.sig2k, in.dden2k, in.fwtab, S.af, kb, sc, S.dr, S.ws,
+                     S.tp, vsb, vdb, ab, scb, S.kbb, S.red, ust2, z02, udir, beta, 1.0, false, false, scb + B_TWX, false);
+            if (t == 0) { scb[B_TWX] = 0.0; scb[B_TWY] = 0.0; }
+            __syncthreads();
+            sin4(par, in.tauhf, in.sig, in.dden, in.ecos, in.esin, in.sig2k, in.dden2k, in.fwtab, a, 0, 0, S.ws, kb, sc, S.dr, ustar, z0,
+                 udir, beta, 1.0, false, S.tp);
+            __syncthreads();
+        }
+#endif
         if (t < NTH)
             for (uint ik = NK - 1; ik >= nkt && ik >= 1; ik--) {
                 ab[(ik - 1) * NTH + t] += par[P_FACHFA] * ab[ik * NTH + t];
@@ -291,9 +342,34 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
                      S.red, depth, ustar, udir, isc_ds, S.ren, sats, sate);
 #endif
         }
-        if ((fz & 4u) == 0)
+        if ((fz & 4u) == 0) {
+#if GQM
+            // the GQM and, with GQMDIA, the DIA and the weights wg = RAT,
+            // wd = 1 - RAT (their cotangents: that of the scale of each)
+            double wgb = 0.0, wdb = 0.0;
+            if (gwg != 0.0) wgb = isc_nl * snl_gqm_adj(in.gq, in.gqi, in.sig, a, kb, vsb, vdb, ab, S.b1, S.gs, S.red, isc_nl * gwg);
+            if (gwd != 0.0) {
+                __syncthreads();
+                const double nl0 = scb[B_SNLC1];
+                __syncthreads();
+                snl1_adj(par, in.sig, in.dia_ip, in.af11, a, kb, vsb, vdb, ab, scb, S.red, tb1s, tb1e, tb2s, tb2e, tps, tpe, S.ue, vs, S.b2,
+                         S.dn, S.b1, S.kbb, wnmean * depth, depth, isc_nl * gwd);
+                __syncthreads();
+                // S and D of the DIA linear in NLPROP: the cotangent of its scale
+                wdb = (scb[B_SNLC1] - nl0) * par[P_SNLC1] / gwd;
+                __syncthreads();
+            }
+            if (t == 0) {
+                double ratb = wgb - wdb;
+                scb[S_EMEAN] += ratb * gdre;
+                scb[B_U] += ratb * gdru;
+            }
+            __syncthreads();
+#else
             snl1_adj(par, in.sig, in.dia_ip, in.af11, a, kb, vsb, vdb, ab, scb, S.red, tb1s, tb1e, tb2s, tb2e, tps, tpe, S.ue, vs, S.b2,
                      S.dn, S.b1, S.kbb, wnmean * depth, depth, isc_nl);
+#endif
+        }
         sin4_adj(par, in.tauhf, dtauhf, in.sig, in.dden, in.ecos, in.esin, in.sig2k, in.dden2k, in.fwtab, a, kb, sc, S.dr, S.ws, S.tp,
                  vsb, vdb, ab, scb, S.kbb, S.red, ustar, z0, udir, beta, isc_in, true, (fz & 2u) == 0, scb + B_TWX, false);
         if (t == 0) { scb[B_TWX] = 0.0; scb[B_TWY] = 0.0; }
@@ -317,6 +393,13 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
         } else scb[S_USTAR] += -fhb * f2 / ust;
     }
     __syncthreads();
+#if TAUWBUG0
+    // TAUWBUG = 0: W3SPR4 twice on the same spectrum without stress, the
+    // first one's outputs overwritten by the second's
+    spr4_adj(par, in.taut, in.sig, in.dden, a, S.ws, kb, S.kbb, scb, ab, u, 0.0, 0.0, scb + B_TWX);
+    if (t == 0) { scb[B_TWX] = 0.0; scb[B_TWY] = 0.0; }
+    __syncthreads();
+#else
     spr4(par, in.taut, in.sig, in.dden, a, S.ws, kb, sc, u, 0.0, 0.0);
     double ust0 = sc[S_USTAR], z00 = sc[S_Z0];
     sin4(par, in.tauhf, in.sig, in.dden, in.ecos, in.esin, in.sig2k, in.dden2k, in.fwtab, a, vs, vd, S.ws, kb, sc, S.dr, ust0, z00,
@@ -330,6 +413,7 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
     if (t == 0) { scb[B_TWX] = 0.0; scb[B_TWY] = 0.0; }
     __syncthreads();
     spr4_adj(par, in.taut, in.sig, in.dden, a, S.ws, kb, S.kbb, scb, ab, u, 0.0, 0.0, scb + B_TWX);
+#endif
     // the outputs: BETAMAX = P_BBETA exp(sum_k c_k phi_k(U))
     for (uint r = 0; r < RS; r++) {
         uint is = r * NU + t;

@@ -5,14 +5,18 @@
 // start of each dynamic sub-step are written for the adjoint (tape_off[i]
 // gives the node's first record, tape_cap[i] its number of records; each
 // record holds NSPEC + NSC values), and the number of sub-steps to nsub[i].
-// The block b handles node i0 + b (the nodes of a batch).
+// The block b handles node i0 + b (the nodes of a batch). GQM selects the
+// GQM nonlinear interactions in place of the DIA (with GQMDIA, the two
+// weighted by H_s and U10), TAUWBUG0 the stress of TAUWBUG = 0 (W3SIN4 and
+// W3SPR4 after each sub-step, none before the loop).
 
 struct SrceIn {
     const double *wn, *cg, *dw, *u10, *u10d, *ice, *d50, *psic, *lnb;
     const uint *nflag;
     const double *par, *sig, *dden, *ecos, *esin, *sig2k, *dden2k, *fwtab, *erftab, *satw;
     const uint *sati, *dia_ip, *dia_ic;
-    const double *af11, *taut, *tauhf, *cumw;
+    const double *af11, *taut, *tauhf, *cumw, *gq;
+    const uint *gqi;
 };
 
 // the arrays of the value kernel: in shared memory those read across the
@@ -21,7 +25,7 @@ struct SrceIn {
 // SM; the sources vs, vd and the crest lengths dn in a per-node scratch of
 // global memory (gscr, 3 NSPEC per node of the launch)
 struct SrceSh {
-    double *a, *vs, *vd, *dn, *ue, *b1, *b2, *kb, *sc, *dr, *red, *tp;
+    double *a, *vs, *vd, *dn, *ue, *b1, *b2, *kb, *sc, *dr, *red, *tp, *gs;
     uchar *ws;
 };
 
@@ -31,6 +35,7 @@ __device__ SrceSh srce_shared(double *sh, double *g)
     s.vs = g;
     s.vd = g + NSPEC;
     s.dn = g + 2 * NSPEC;
+    s.gs = g + 3 * NSPEC; // the GQM's gathers (5 NSPEC, with GQM)
     s.a = sh;
     s.ue = s.a + NSPEC;
     s.b1 = s.ue + NUE;
@@ -46,7 +51,11 @@ __device__ SrceSh srce_shared(double *sh, double *g)
 
 #define SRCE_SHARED_DOUBLES (NSPEC + NUE + 2 * NB1 + NKB * NK + NSC + 3 * NTH + NU + 2 * NK)
 #define SRCE_SHARED_BYTES (SRCE_SHARED_DOUBLES * 8 + NSPEC)
+#if GQM
+#define SRCE_FWD_SCRATCH (8 * NSPEC)
+#else
 #define SRCE_FWD_SCRATCH (3 * NSPEC)
+#endif
 #ifndef MINB_FWD
 #define MINB_FWD 3
 #endif
@@ -73,10 +82,10 @@ __device__ void srce_init_kb(const SrceIn &in, double *kb, uint i, uint np)
         const double *sig, const double *dden, const double *ecos, const double *esin, const double *sig2k,           \
         const double *dden2k, const double *fwtab, const double *erftab, const double *satw, const uint *sati,        \
         const uint *dia_ip, const uint *dia_ic, const double *af11, const double *taut, const double *tauhf,          \
-        const double *cumw
+        const double *cumw, const double *gq, const uint *gqi
 #define SRCE_IN_MAKE                                                                                                  \
     SrceIn in = {wn, cg, dw, u10, u10d, ice, d50, psic, lnb, nflag, par, sig, dden, ecos, esin, sig2k, dden2k, fwtab, \
-                 erftab, satw, sati, dia_ip, dia_ic, af11, taut, tauhf, cumw}
+                 erftab, satw, sati, dia_ip, dia_ic, af11, taut, tauhf, cumw, gq, gqi}
 
 extern "C" __global__ void __launch_bounds__(NU, MINB_FWD)
 srce_fwd(double *va, SRCE_IN_ARGS, double *ust_out, double *dtdyn_out, double dtg, uint np, uint i0,
@@ -107,11 +116,16 @@ srce_fwd(double *va, SRCE_IN_ARGS, double *ust_out, double *dtdyn_out, double dt
     }
     // before the loop: W3SPR4, W3SIN4 (TAUWBUG), W3SPR4
     spr4(par, in.taut, in.sig, in.dden, a, S.ws, kb, sc, u, 0.0, 0.0);
+#if TAUWBUG0
+    // TAUWBUG = 0: no W3SIN4 before the loop, W3SPR4 again without stress
+    spr4(par, in.taut, in.sig, in.dden, a, S.ws, kb, sc, u, 0.0, 0.0);
+#else
     double ust0 = sc[S_USTAR], z00 = sc[S_Z0];
     sin4(par, in.tauhf, in.sig, in.dden, in.ecos, in.esin, in.sig2k, in.dden2k, in.fwtab, a, vs, vd, S.ws, kb, sc, S.dr, ust0, z00,
          udir, beta, 1.0, false, 0);
     double tauwx = sc[S_TAUWX], tauwy = sc[S_TAUWY];
     spr4(par, in.taut, in.sig, in.dden, a, S.ws, kb, sc, u, tauwx, tauwy);
+#endif
     if (t == 0) {
         sc[S_FHIGH] = fmax(par[P_FFXFM] * fmax(sc[S_FMEAN1], sc[S_FMEANWS]), par[P_FFXPM] / sc[S_USTAR]);
         sc[S_DTTOT] = sc[S_DTDYN] = sc[S_NSTEPS] = sc[S_DONE] = 0.0;
@@ -135,7 +149,18 @@ srce_fwd(double *va, SRCE_IN_ARGS, double *ust_out, double *dtdyn_out, double dt
         sin4(par, in.tauhf, in.sig, in.dden, in.ecos, in.esin, in.sig2k, in.dden2k, in.fwtab, a, vs, vd, S.ws, kb, sc, S.dr, ustar, z0,
              udir, beta, isc_in, true, 0);
         double stauwx = sc[S_TAUWX], stauwy = sc[S_TAUWY];
+#if GQM
+        {
+            double wd = 0.0, wg = 1.0, dre, dru;
+#if GQMDIA
+            gqmdia_w(in.gq, emean, u, wd, wg, dre, dru);
+#endif
+            if (wg != 0.0) snl_gqm(in.gq, in.gqi, in.sig, a, kb, S.ue, S.b1, S.dn, S.b2, S.gs, vs, vd, isc_nl * wg);
+            if (wd != 0.0) snl1(par, in.sig, in.dia_ip, in.dia_ic, in.af11, a, kb, S.ue, S.b1, S.b2, S.dn, vs, vd, wnmean * depth, isc_nl * wd);
+        }
+#else
         snl1(par, in.sig, in.dia_ip, in.dia_ic, in.af11, a, kb, S.ue, S.b1, S.b2, S.dn, vs, vd, wnmean * depth, isc_nl);
+#endif
 #if ROMERO
         sds4_romero(par, in.sig, in.ecos, in.esin, a, kb, S.b1, S.b2, S.dn, vs, vd, ustar, udir, isc_ds);
 #else
@@ -220,6 +245,16 @@ srce_fwd(double *va, SRCE_IN_ARGS, double *ust_out, double *dtdyn_out, double dt
         if (t < NTH)
             for (uint ik = nkt; ik < NK; ik++) a[ik * NTH + t] = a[(ik - 1) * NTH + t] * par[P_FACHFA];
         __syncthreads();
+#if TAUWBUG0
+        {
+            // TAUWBUG = 0: W3SIN4 on the new spectrum, then W3SPR4 with its stress
+            double ust2 = sc[S_USTAR], z02 = sc[S_Z0];
+            sin4(par, in.tauhf, in.sig, in.dden, in.ecos, in.esin, in.sig2k, in.dden2k, in.fwtab, a, vs, vd, S.ws, kb, sc, S.dr, ust2,
+                 z02, udir, beta, 1.0, false, 0);
+            double tx = sc[S_TAUWX], ty = sc[S_TAUWY];
+            spr4(par, in.taut, in.sig, in.dden, a, S.ws, kb, sc, u, tx, ty);
+        }
+#endif
         k++;
         if (sc[S_DONE] > 0.0) break;
     }

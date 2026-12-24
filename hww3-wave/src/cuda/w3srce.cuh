@@ -555,6 +555,188 @@ __device__ void snl1(const double *par, const double *sig, const uint *dia_ip, c
     }
 }
 
+#if GQM
+// W3SNLGQM (hww3_wave::srce's snl_gqm, the same operations): the tables gq,
+// gqi of hww3_wave::gqm (GQMTHRSAT, GQAMP, the normalisation, the GQMDIA
+// thresholds in gq[0 .. 8], then FREQ, TB_SCA, F_COEF and the
+// configurations; gqi the number of configurations, M, then 13 indices per
+// configuration). Scale S and scale D added to vs, vd; scratch f, tt, td
+// (NSPEC each), sat (2 NK) and gs (5 NSPEC, the five contributions per bin
+// that the target bins gather).
+struct GqmIx {
+    uint i1, i2p, i2m, i3p, i3m, row1, row2, row3;
+    double cf1, cf2, cf3, cp1, cp2, cp3;
+};
+
+__device__ __forceinline__ void gqm_ix(const double *gq, uint cb, uint m, uint o1, uint o2, uint o3, uint rot1, uint r2p,
+                                       uint r2m, uint r3p, uint r3m, uint jf0, uint jt0, GqmIx &x)
+{
+    uint w1 = jf0 + o1, w2 = jf0 + o2, w3 = jf0 + o3;
+    x.cf1 = gq[cb + w1];
+    x.cf2 = gq[cb + w2];
+    x.cf3 = gq[cb + w3];
+    x.row1 = (w1 < m ? m : (w1 > m + NK - 1 ? m + NK - 1 : w1)) - m;
+    x.row2 = (w2 < m ? m : (w2 > m + NK - 1 ? m + NK - 1 : w2)) - m;
+    x.row3 = (w3 < m ? m : (w3 > m + NK - 1 ? m + NK - 1 : w3)) - m;
+    x.cp1 = (w1 >= m && w1 < m + NK) ? 1.0 : 0.0;
+    x.cp2 = (w2 >= m && w2 < m + NK) ? 1.0 : 0.0;
+    x.cp3 = (w3 >= m && w3 < m + NK) ? 1.0 : 0.0;
+    x.i1 = x.row1 * NTH + (jt0 + rot1) % NTH;
+    x.i2p = x.row2 * NTH + (jt0 + r2p) % NTH;
+    x.i2m = x.row2 * NTH + (jt0 + r2m) % NTH;
+    x.i3p = x.row3 * NTH + (jt0 + r3p) % NTH;
+    x.i3m = x.row3 * NTH + (jt0 + r3m) % NTH;
+}
+
+// the variance density F of the bin is from the spectrum a
+__device__ __forceinline__ double gqm_f(const double *sig, const double *a, const double *kb, uint is)
+{
+    uint ik = is / NTH;
+    return a[is] * sig[ik + 1] * TPI / kb[K_CG * NK + ik];
+}
+
+// the saturation (sat[ik]) and the f^4 sums (sat[NK + ik]) per frequency
+__device__ void gqm_sat(const double *gq, const double *f, double *sat)
+{
+    const uint t = threadIdx.x;
+    if (t < NK) {
+        double s = 0.0;
+        for (uint jt = 0; jt < NTH; jt++) s += f[t * NTH + jt];
+        double sume = s * gq[5], fr = gq[8 + t], f4 = fr * fr * fr * fr;
+        sat[t] = sume * (f4 * fr);
+        sat[NK + t] = sume * f4;
+    }
+    __syncthreads();
+}
+
+__device__ void snl_gqm(const double *gq, const uint *gqi, const double *sig, const double *a, const double *kb, double *f,
+                        double *sat, double *tt, double *td, double *gs, double *vs, double *vd, double scale)
+{
+    const uint t = threadIdx.x;
+    const uint nconf = gqi[0], m = gqi[1];
+    const uint sb = 8 + NK, cb = sb + NK, kbase = cb + NK + 2 * m;
+    for (uint r = 0; r < RS; r++) {
+        uint is = r * NU + t;
+        if (is < NSPEC) { f[is] = gqm_f(sig, a, kb, is); tt[is] = 0.0; td[is] = 0.0; }
+    }
+    __syncthreads();
+    gqm_sat(gq, f, sat);
+    double accmax = 0.0;
+    for (uint jf = 0; jf < NK; jf++) accmax = fmax(accmax, sat[NK + jf]);
+    const double ampfac = gq[4] * fmin(pow(fmax(accmax / gq[2], 1.0), gq[1]), gq[3]);
+    const double thrsat = gq[0];
+    for (uint c = 0; c < nconf; c++) {
+        const uint gb = kbase + 5 * c, ib = 2 + 13 * c;
+        const double v1_4 = gq[gb], v2_4 = gq[gb + 1], v3_4 = gq[gb + 2], tpm = gq[gb + 3], tmp = gq[gb + 4];
+        const uint o1 = gqi[ib], o2 = gqi[ib + 1], o3 = gqi[ib + 2];
+        for (uint side = 0; side < 2; side++) {
+            const uint rot1 = gqi[ib + 3 + side], r2p = gqi[ib + 5 + 4 * side], r2m = gqi[ib + 6 + 4 * side];
+            const uint r3p = gqi[ib + 7 + 4 * side], r3m = gqi[ib + 8 + 4 * side];
+            for (uint sub = 0; sub < 2; sub++) {
+                for (uint r = 0; r < RS; r++) {
+                    uint is = r * NU + t;
+                    if (is >= NSPEC) continue;
+                    uint jf0 = is / NTH, jt0 = is - jf0 * NTH;
+                    double dd = 0.0, g0 = 0.0, g1 = 0.0, g2 = 0.0, g3 = 0.0, g4 = 0.0;
+                    if (sat[jf0] > thrsat) {
+                        double st = gq[sb + jf0], t_2p3m = tpm * st, t_2m3p = tmp * st;
+                        GqmIx x;
+                        gqm_ix(gq, cb, m, o1, o2, o3, rot1, r2p, r2m, r3p, r3m, jf0, jt0, x);
+                        double sp0 = f[is], sp1 = f[x.i1] * x.cf1, sp2p = f[x.i2p] * x.cf2, sp2m = f[x.i2m] * x.cf2;
+                        double sp3p = f[x.i3p] * x.cf3, sp3m = f[x.i3m] * x.cf3;
+                        double aux01 = sp0 * v1_4 + sp1, aux02 = sp0 * sp1, aux03 = sp2p * sp3m, aux04 = sp2p * v3_4 + sp3m * v2_4;
+                        double aux05 = sp2m * sp3p, aux06 = sp2m * v3_4 + sp3p * v2_4, aux07 = aux02 * v3_4, aux08 = aux02 * v2_4;
+                        if (sub == 0) {
+                            double s_2p3m = aux03 * aux01 - aux02 * aux04, s_2m3p = aux05 * aux01 - aux02 * aux06;
+                            // -Delta1: the coupling coefficients swapped
+                            double q_2p3m = (side == 0 ? t_2p3m : t_2m3p) * s_2p3m;
+                            double q_2m3p = (side == 0 ? t_2m3p : t_2p3m) * s_2m3p;
+                            double aux00 = q_2p3m + q_2m3p;
+                            dd = aux00;
+                            g0 = aux00 * x.cp1;
+                            g1 = q_2p3m * x.cp2;
+                            g2 = q_2m3p * x.cp2;
+                            g3 = q_2p3m * x.cp3;
+                            g4 = q_2m3p * x.cp3;
+                        } else {
+                            dd = t_2p3m * (aux03 * v1_4 - sp1 * aux04) + t_2m3p * (aux05 * v1_4 - sp1 * aux06);
+                            // WW3 has AUX03 in the second term of AUX10, not AUX05
+                            g0 = (t_2p3m * (aux03 - sp0 * aux04) * x.cf1 + t_2m3p * (aux03 - sp0 * aux06) * x.cf1) * x.cp1;
+                            g1 = t_2p3m * (aux01 * sp3m - aux07) * x.cf2 * x.cp2;
+                            g2 = t_2m3p * (aux01 * sp3p - aux07) * x.cf2 * x.cp2;
+                            g3 = t_2p3m * (aux01 * sp2p - aux08) * x.cf3 * x.cp3;
+                            g4 = t_2m3p * (aux01 * sp2m - aux08) * x.cf3 * x.cp3;
+                        }
+                    }
+                    if (sub == 0) tt[is] += dd;
+                    else td[is] += dd;
+                    gs[is] = g0;
+                    gs[NSPEC + is] = g1;
+                    gs[2 * NSPEC + is] = g2;
+                    gs[3 * NSPEC + is] = g3;
+                    gs[4 * NSPEC + is] = g4;
+                }
+                __syncthreads();
+                for (uint r = 0; r < RS; r++) {
+                    uint is = r * NU + t;
+                    if (is >= NSPEC) continue;
+                    uint jf0 = is / NTH, jt0 = is - jf0 * NTH;
+                    double acc = 0.0;
+                    if (jf0 + m >= o1 && jf0 + m - o1 < NK) acc += gs[(jf0 + m - o1) * NTH + (jt0 + NTH - rot1) % NTH];
+                    if (jf0 + m >= o2 && jf0 + m - o2 < NK) {
+                        uint s2 = (jf0 + m - o2) * NTH;
+                        acc -= gs[NSPEC + s2 + (jt0 + NTH - r2p) % NTH];
+                        acc -= gs[2 * NSPEC + s2 + (jt0 + NTH - r2m) % NTH];
+                    }
+                    if (jf0 + m >= o3 && jf0 + m - o3 < NK) {
+                        uint s3 = (jf0 + m - o3) * NTH;
+                        acc -= gs[3 * NSPEC + s3 + (jt0 + NTH - r3m) % NTH];
+                        acc -= gs[4 * NSPEC + s3 + (jt0 + NTH - r3p) % NTH];
+                    }
+                    if (sub == 0) tt[is] += acc;
+                    else td[is] += acc;
+                }
+                __syncthreads();
+            }
+        }
+    }
+    for (uint r = 0; r < RS; r++) {
+        uint is = r * NU + t;
+        if (is >= NSPEC) continue;
+        uint ik = is / NTH;
+        vs[is] += scale * (tt[is] * ampfac * kb[K_CG * NK + ik] / (TPI * sig[ik + 1]));
+        vd[is] += scale * (td[is] * ampfac);
+    }
+    __syncthreads();
+}
+
+// GQMDIA = 1 (hww3_wave::sources::snl_gqmdia): the weights wd of the DIA and
+// wg of the GQM from H_s = 4 sqrt(EMEAN) and U10, and the derivatives of
+// RAT = wg in EMEAN and U10 (zero outside the blend, where the weights are 0
+// and 1; RAT unbounded as in the branch)
+__device__ void gqmdia_w(const double *gq, double emean, double u, double &wd, double &wg, double &dre, double &dru)
+{
+    const double hs = 4.0 * sqrt(emean), hthr = gq[6], wthr = gq[7], f2 = flt(1.33333f);
+    wd = 0.0;
+    wg = 1.0;
+    dre = 0.0;
+    dru = 0.0;
+    if (hs < hthr && u < wthr) {
+        wd = 1.0;
+        wg = 0.0;
+    } else if (hs > hthr * f2 || u > wthr * f2) {
+        wd = 0.0;
+    } else {
+        double rat = (hs - hthr) / (hthr * (f2 - 1.0)) * (u - wthr) / (wthr * (f2 - 1.0));
+        wd = 1.0 - rat;
+        wg = rat;
+        double ca = hthr * (f2 - 1.0), cb = wthr * (f2 - 1.0);
+        dre = emean > 0.0 ? 2.0 / sqrt(emean) / ca * ((u - wthr) / cb) : 0.0;
+        dru = (hs - hthr) / ca / cb;
+    }
+}
+#endif
+
 // W3SDS4 with SDSBCHOICE = 1, the saturation tables and the cumulative term;
 // with ren, the renewal sum of each bin is kept there (for the adjoint)
 __device__ void sds4(const double *par, const double *sig, const double *ecos, const double *esin, const double *satw,
