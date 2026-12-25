@@ -90,7 +90,9 @@
 //!     off by default) keeps the diagonal of the DIA with each unit of the
 //!     value source kernel instead of in shared memory: more cubes per
 //!     multiprocessor, the same operations but results that may differ at
-//!     round-off (they do with 32 frequencies). --out-dir (run and multi,
+//!     round-off (they do with 32 frequencies). --gqm-alg 0|1|2 (run and
+//!     multi, 2 by default) takes another loop of the GQM in that kernel
+//!     (the same sums in another order). --out-dir (run and multi,
 //!     off by default) also writes the mean wave direction dir_*.f32 with
 //!     the hourly outputs, as ww3_ounf writes DIR (degrees, nautical). The
 //!     global steps are those
@@ -288,7 +290,7 @@ fn parse() -> Result<Args> {
         "--dump", "--wind", "--sources", "--units", "--scale-par", "--wind-factor", "--tangent", "--init-factor", "--betamax",
         "--stop", "--restart-out", "--ice-ref", "--betau", "--betau-grid", "--betadu", "--probe", "--probe-check", "--tl-nlcut", "--ik", "--reps", "--only", "--steps", "--k1", "--seeds",
         "--h", "--wcor", "--icef-in", "--out-from", "--out-every", "--ckpt-dir", "--value-out", "--state-out", "--state-in",
-        "--iks", "--batch", "--state-every", "--ab-in", "--ab-out", "--fields-out", "--wind-mask",
+        "--iks", "--batch", "--state-every", "--ab-in", "--ab-out", "--fields-out", "--wind-mask", "--gqm-alg",
     ];
     let mut i = 2;
     while i < a.len() {
@@ -863,6 +865,7 @@ fn run<F: Real>(grid: &Grid, geo: Option<&Geometry>, a: &Args) -> Result<()> {
     });
     let mut summary = summary;
     // (outside the macro above, which reaches the recursion limit)
+    summary["config"]["gqm_alg"] = json!(cfg.gqm_alg);
     summary["config"]["betadu"] = json!(cfg.betadu.as_ref().map(|b| json!({"knots": b.knots, "coefs": b.coefs, "grid": [b.b0, b.db, b.n]})));
     if let Some(u) = m.uq() {
         summary["uq"] = json!({"nx": u.tables.nx, "ny": u.tables.ny, "nsea": u.tables.nsea, "dtmax": u.steps.dtmax, "dtkth": u.dtkth, "cfltm": u.cfltm, "steps_multi": u.steps.multi,
@@ -1343,6 +1346,11 @@ fn perturbations(a: &Args, cfg: &mut Config) -> Result<()> {
     // --dia-unit-dn: the diagonal of the DIA kept by each unit of the value
     // source kernel (SourceKernel::unit_dn)
     cfg.dia_unit_dn |= a.flags.contains("--dia-unit-dn");
+    // --gqm-alg: the loop of the GQM of the value source kernel
+    // (SourceKernel::gqm_alg)
+    if let Some(g) = a.opts.get("--gqm-alg") {
+        cfg.gqm_alg = g.parse().ok().filter(|g| *g <= 2).context("--gqm-alg takes 0, 1 or 2")?;
+    }
     Ok(())
 }
 

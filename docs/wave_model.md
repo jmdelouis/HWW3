@@ -156,7 +156,7 @@ hww3-prop run <grid dir> --restart FILE|calm [--current FILE] [--level FILE] [--
           --hours H|--stop YYYYMMDDHHMMSS --out DIR [--restart-out FILE]
           [--f64] [--block B] [--units U] [--itstep0 N]
           [--no-cx] [--no-cth] [--no-ck]
-          [--host-level] [--no-bccfl] [--profile] [--par-red] [--dia-unit-dn] [--uq-weights]
+          [--host-level] [--no-bccfl] [--profile] [--par-red] [--dia-unit-dn] [--uq-weights] [--gqm-alg 0|1|2]
           [--betamax B] [--scale-par NAME:F+...] [--betau KNOTS:COEFS [--betau-grid B0:DB:N]]
           [--tangent NAME [--out64] [--tl-nlcut C [--tl-nlnode]]] [--probe N1,N2,... [--probe-check H]]
           [--ice-ref NAMELISTS [--ref1-ug]] [--icef-in FILE] [--wcor W1:W2|off]
@@ -187,6 +187,7 @@ hww3-prop check-steps <grid dir> --restart FILE [forcing as for run]
 | `--profile` | synchronise after each part of a step and report the time of each part |
 | `--par-red` | in the value source kernel, the sums of `W3SIN4` over the directions and of `W3SPR4` over the frequencies, and the minimum of the dynamic step, as reductions over the warps: another order of the additions, so results that differ at round-off; off by default (the tangent kernel keeps the order of WW3) |
 | `--dia-unit-dn` | in the value source kernel, the diagonal of the DIA kept by each unit instead of in shared memory (`W3SDS4` then takes the extended spectrum as its scratch): less shared memory per cube, so more cubes per multiprocessor, with the same operations, but the compiled code rounds otherwise (round-off differences with 32 frequencies); off by default ([structured grids](structured_grids.md), speed of the coupled run) |
+| `--gqm-alg 0\|1\|2` | the loop of the GQM in the value source kernel: 2 (the default, the fastest) has every bin compute its own interactions, 0 and 1 exchange them through shared memory; the sums are made in another order, so results that differ at round-off; not used with the DIA ([times](wave_results.md)) |
 | `--uq-weights` | with the UQ scheme of a structured grid, the weights of the averaging of `W3XYP3` found once per frequency and step instead of at each point, neighbour and sub-step (the same results to the bit); off by default |
 | `--scale-par NAME:F+...`, `--wind-factor F`, `--init-factor F` | multiply `SDSC2`, `NLPROP` or `BJGAM`, the wind speed of the forcing or the restart spectra by a factor (in double precision) |
 | `--betamax B` | `BETAMAX` with the stress tables `TAUT`, `TAUHFT`, `TAUHFT2` computed for it by the Rust port instead of those of the parameter file |
@@ -227,7 +228,7 @@ writes the depth and currents of those steps. The job scripts are
 
 ```text
 hww3-src check HARNESS        (reads HARNESS and HARNESS.params)
-hww3-src check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn]
+hww3-src check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] [--gqm-alg 0|1|2]
 hww3-src check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn]
 hww3-src adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS [--betau-grid B0:DB:N]] [--masks M1,M2,...]
 hww3-src adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl] [--dia-unit-dn]

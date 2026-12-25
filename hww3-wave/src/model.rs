@@ -256,6 +256,11 @@ pub struct Config {
     /// ([`crate::srce::SourceKernel::unit_dn`], option `--dia-unit-dn`):
     /// round-off differences, off by default.
     pub dia_unit_dn: bool,
+    /// Loop of the GQM in the value source kernel
+    /// ([`crate::srce::SourceKernel::gqm_alg`], option `--gqm-alg`): 2 (the
+    /// fastest) by default, 0 and 1 the other loops (round-off differences);
+    /// not used without the GQM.
+    pub gqm_alg: u32,
     /// In double precision with the feature `cuda-c`, the source terms of
     /// the value runs by the CUDA C value kernel of the adjoint
     /// (`cuda_adj::SrceCuda::forward_into`) instead of the CubeCL
@@ -305,6 +310,7 @@ impl Default for Config {
             uq_weights: false,
             out_dir: false,
             dia_unit_dn: false,
+            gqm_alg: 2,
             srce_cuda: false,
             wcor: None,
             ref1_ug: None,
@@ -1107,6 +1113,7 @@ impl<F: Real> Model<F> {
                     eprintln!("sources: parallel reductions in the value kernel (round-off; --par-red)");
                 }
                 k.unit_dn = cfg.dia_unit_dn;
+                k.gqm_alg = cfg.gqm_alg;
                 if cfg.dia_unit_dn {
                     eprintln!("sources: diagonal of the DIA kept by each unit of the value kernel (round-off; --dia-unit-dn)");
                 }
@@ -3703,6 +3710,7 @@ impl<F: Real> Model<F> {
                 let mut k2 = SourceKernel::<F>::new(&self.client, &t2, self.cfg.units);
                 k2.parred = self.cfg.par_red;
                 k2.unit_dn = self.cfg.dia_unit_dn;
+                k2.gqm_alg = self.cfg.gqm_alg;
                 let (d_va, d_ust, d_dt) = (self.upd(&to_k(&va)), self.upd(&zeros), self.upd(&zeros));
                 let args = SrceArgs {
                     va: &d_va,

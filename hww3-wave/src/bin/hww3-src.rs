@@ -6,7 +6,7 @@
 //! hww3-src check HARNESS        (reads HARNESS and HARNESS.params)
 //! hww3-src check-gqm GQM_HARNESS.bin
 //! hww3-src check-ice HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml [--data DIR]
-//! hww3-src check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] [--params P] [--nodes N]
+//! hww3-src check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] [--params P] [--nodes N] [--gqm-alg 0|1|2]
 //! hww3-src check-ice-gpu HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--f64] [--units N]
 //! hww3-src check-ice-tl HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--h H] [--units N]
 //! hww3-src adj-ice HARNESS2 --params ST4.params --nml NAMELISTS.nml --grid-nml WW3_GRID.nml --data DIR [--units N]
@@ -2096,7 +2096,7 @@ fn main() -> Result<()> {
             let ud = a.iter().any(|x| x == "--dia-unit-dn");
             let pf = opt("--params").map(PathBuf::from);
             let nn: Option<usize> = opt("--nodes").map(|s| s.parse()).transpose()?;
-            let ga: u32 = opt("--gqm-alg").map(|s| s.parse()).transpose()?.unwrap_or(0);
+            let ga: u32 = opt("--gqm-alg").map(|s| s.parse()).transpose()?.unwrap_or(2);
             if a.iter().any(|x| x == "--f64") {
                 check_gpu::<f64>(PathBuf::from(f), nu, rep, pr, ud, pf, nn, ga)
             } else {

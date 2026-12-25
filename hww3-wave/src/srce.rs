@@ -2444,9 +2444,9 @@ pub struct SourceKernel<F: Real> {
     /// from the tables; the value kernel only, not with
     /// [`SourceKernel::unit_dn`].
     pub gqm: bool,
-    /// Loop of the GQM: 0 (default) five contributions per bin exchanged
+    /// Loop of the GQM: 0 five contributions per bin exchanged
     /// through shared memory, the source then the diagonal; 1 eight
-    /// contributions, both in one pass; 2 every bin gathers its terms from
+    /// contributions, both in one pass; 2 (default) every bin gathers its terms from
     /// the spectrum, without synchronisation. 1 and 2 sum in another order
     /// than 0 (round-off).
     pub gqm_alg: u32,
@@ -2507,7 +2507,7 @@ impl<F: Real> SourceKernel<F> {
             romero: t.par[P_RO] != 0.0,
             unit_dn: false,
             gqm: t.gqi[0] > 0,
-            gqm_alg: 0,
+            gqm_alg: 2,
             gqm_m: if t.gqi[0] > 0 { t.gqi[1] as usize } else { 0 },
             gqmdia: t.gqmdia,
             tauwbug0: t.par[P_SINTAILPAR + 3] < 0.5,

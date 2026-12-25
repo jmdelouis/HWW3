@@ -4069,7 +4069,7 @@ These times are those of the first loop of the GPU kernel. With it and the CPU l
 
 ### Two other GPU loops of the GQM (23 December)
 
-The first loop (0) computes every interaction twice and synchronises the cube four times per configuration and side. `hww3-wave/src/srce_gqm.rs` has two others, chosen by `hww3-src check-gpu --gqm-alg`; `hww3-prop` uses loop 0:
+The first loop (0) computes every interaction twice and synchronises the cube four times per configuration and side. `hww3-wave/src/srce_gqm.rs` has two others, chosen by `--gqm-alg` in `hww3-src check-gpu` and `hww3-prop`, which take loop 2 by default:
 - loop 1 takes the source and the diagonal in one pass, with two synchronisations;
 - loop 2 has every bin compute the six interactions it takes part in from the spectrum alone, for about three times the arithmetic and no synchronisation.
 
@@ -4078,6 +4078,16 @@ The first loop (0) computes every interaction twice and synchronises the cube fo
 | | loop 0 (µs per node) | loop 1 | loop 2 | 32 cores / A100 with loop 2 |
 |---|---|---|---|---|
 | `GQMDIA = 1` (6 m, 15 m/s) | 3.20 | 2.94 | 2.16 | 5.9 |
+| `GQMDIA = 1` (1.5 m, 8 m/s) | 26.9 | 18.7 | 9.85 | 4.5 |
 | `GQMDIA = 2` (GQM) | 34.6 | 23.8 | 11.5 | 4.0 |
 
-The DIA takes 1.69 µs in the same job. Loop 2 takes 17.9 µs with 64 units per cube and 11.9 with 256. The spectra of the three loops are within 2.5e-6 (f32) and 4.7e-8 (f64) of the CPU. They differ by round-off, as the sums are made in another order. `GQMDIA = 1` at 1.5 m and 8 m/s was not measured with loops 1 and 2.
+The DIA takes 1.69 µs in the same job. Loop 2 takes 17.9 µs with 64 units per cube and 11.9 with 256. The spectra of the three loops are within 2.5e-6 (f32) and 4.7e-8 (f64) of the CPU. They differ by round-off, as the sums are made in another order. `GQMDIA = 1` at 1.5 m and 8 m/s was measured once, in job 9684696, where the three loops are within 2.7e-6 (f32) of the CPU.
+
+`scripts/gqm_loop_run_hpc.slurm` (job 9684696, 24 December) compared loops 2 and 0 in the coupled run of the three IRI grids with the colleague's namelist, over 1 h in f32 on an A100:
+
+| | loop 0 (s per model day) | loop 2 | loop 0 / loop 2 | largest difference in H_s after 1 h |
+|---|---|---|---|---|
+| `GQMDIA = 1` (6 m, 15 m/s) | 7,578 | 3,654 | 2.1 | 0.43 m |
+| `GQMDIA = 2` (GQM) | 14,213 | 5,728 | 2.5 | 2.4 mm |
+
+In the same job, the run with the DIA takes 637 s and is identical byte for byte to its reference, in f32 and in f64. All H_s are finite. With `GQMDIA = 2`, no point differs by more than 1 cm. With `GQMDIA = 1`, 1,322 of the 3.3 million grid points do, for an rms difference of at most 1.9 mm per grid. These runs use the weight of the GQM without a bound. It is negative where only one of H_s and U10 is above its threshold, and the source step then amplifies round-off, which is probably where these differences come from.
