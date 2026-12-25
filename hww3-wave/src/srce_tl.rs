@@ -1941,7 +1941,7 @@ fn sbt4_tl<F: Float>(
 /// the tangent of the spectrum (updated in place), `du10`, `du10d` that of
 /// the wind, `dpar` that of the scalar parameters (`BETAMAX`, `SDSC2`,
 /// `NLPROP`, `BJGAM` are used) and `dtauhf` that of the tail-stress table.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 #[allow(clippy::too_many_arguments)]
 pub fn srce_tl<F: Float>(
     va: &mut [F],
@@ -2521,7 +2521,8 @@ pub fn srce_tl<F: Float>(
 // ---------------------------------------------------------------------------
 
 use crate::device::Real;
-use crate::srce::{bf, SourceKernel, SrceArgs};
+use crate::prop::address;
+use crate::srce::{bf, bfl, SourceKernel, SrceArgs};
 use cubecl::client::Client;
 use cubecl::server::Handle;
 
@@ -2558,8 +2559,9 @@ impl<F: Real> SourceKernel<F> {
                 client,
                 CubeCount::Static(np as u32, 1, 1),
                 CubeDim::new_1d(self.nu as u32),
-                bf(s.va, nspec * np),
-                bf(d.vad, nspec * np),
+                address(nspec * np),
+                bfl(s.va, nspec * np),
+                bfl(d.vad, nspec * np),
                 bf(s.wn, (nk + 2) * np),
                 bf(s.cg, (nk + 2) * np),
                 bf(s.dw, np),

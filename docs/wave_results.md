@@ -3973,6 +3973,25 @@ The new grid reaches waters the old grid does not have: 10,443 nodes lie more th
 
 Most of these are under ice in winter, and the ice field resets the masks at its first update. The scores of February start three days after the start of the runs.
 
+### glob_hpx has more than 2^32 spectral values (23 December)
+
+The first forward runs on `glob_hpx` gave H_s up to 99.7 m from their first output. The grid has 3,563,131 nodes × 1,296 spectral bins = 4.62e9 values, above 2^32 = 4.29e9, and the CubeCL kernels computed their indices in 32 bits: the bins of the three highest frequencies were read at the place of the lowest ones of other nodes.
+- Job 9431559 (`scripts/hpx_diag_hpc.slurm`) gave the same maximum at time zero whatever process was switched off, where the restart file holds 2.57 m. Reading that file with a 32-bit index gives 99.70 m, and the H_s of the run at 400 random nodes to 0.001 m RMS.
+- `glob_hpx1024` (3.89e9 values) and the IRI grids are below the limit, so their results are not affected.
+
+The 23 kernels that take whole spectra now choose the width of their indices at launch from the number of values (`address_type = "dynamic"`, `prop::address`): 32 bits below the limit, 64 bits above. The indices into the spectra in the CUDA C source and adjoint kernels are 64-bit too, and a buffer of other data above the 32-bit limit is refused.
+
+Job 9486061 (`scripts/hpx_index64_hpc.slurm`), from the restart of 29 January on one A100:
+
+| Check | Result |
+|---|---|
+| `glob_hpx1024`, 2 h, before and after | H_s, T02 and the restart identical byte for byte; 515.9 and 510.3 s per model day |
+| `glob_hpx`, start against the restart file, 3,000 nodes | RMS 0.0006 m, maximum 0.0022 m |
+| `glob_hpx`, 3 h | maximum of H_s 12.81 to 11.79 m, no non-finite value; 733.6 s per model day |
+| `glob_hpx` against `glob_hpx1024` at the 2,639,418 common nodes | RMS 0.0000, 0.0128 and 0.0154 m at 0, 1 and 2 h; bias at most 0.0008 m |
+
+The adjoint and the tangent have not been run on `glob_hpx`.
+
 ### The tangent of a window in two jobs (11 December)
 
 A window of 36 h of the f64 tangent runs as two jobs. The first writes the state of the run at mid-window (`--state-out`), and the second continues from it (`--state-in`). The first probe of this (job 6845682) failed in `--state-out` with `CUDA_ERROR_INVALID_CONTEXT`:

@@ -32,6 +32,21 @@
 
 use cubecl::prelude::*;
 
+/// The width of the indices of a kernel launched on buffers of at most `n`
+/// values: 32 bits up to 2^32 - 1 values, 64 bits beyond (3.31 million nodes
+/// with 1,296 spectral components). The kernels on whole spectra take it at
+/// launch (`address_type = "dynamic"`).
+pub(crate) fn address(n: usize) -> AddressType {
+    AddressType::from_len(n)
+}
+
+/// `n`, the length of a buffer of a kernel with 32-bit indices: it stops the
+/// run where such an index would wrap and read other values of the buffer.
+pub(crate) fn len32(n: usize) -> usize {
+    assert!(n <= u32::MAX as usize, "a buffer of {n} values for a kernel with 32-bit indices (at most 2^32 - 1)");
+    n
+}
+
 /// Node flag: `IOBP = 1` (interior node).
 pub const FLAG_INTERIOR: u32 = 1;
 /// Node flag: `IOBDP = 1` (wet).
@@ -980,7 +995,7 @@ pub fn ring_gradient<F: Float>(
 
 /// `AC = VA CLATS / CG` for frequency `ik` (the quantity `PDLIB_W3XYPUG`
 /// propagates).
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn va_to_ac<F: Float>(va: &[F], ac: &mut [F], cg: &[F], clats: &[F], np: usize, ik: usize, #[comptime] nth: usize) {
     let g = ABSOLUTE_POS;
     if g < np * nth {
@@ -990,7 +1005,7 @@ pub fn va_to_ac<F: Float>(va: &[F], ac: &mut [F], cg: &[F], clats: &[F], np: usi
 }
 
 /// `VA = max(0, CG / CLATS AC)` for frequency `ik`.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn ac_to_va<F: Float>(ac: &[F], va: &mut [F], cg: &[F], clats: &[F], np: usize, ik: usize, #[comptime] nth: usize) {
     let g = ABSOLUTE_POS;
     if g < np * nth {
@@ -1001,7 +1016,7 @@ pub fn ac_to_va<F: Float>(ac: &[F], va: &mut [F], cg: &[F], clats: &[F], np: usi
 
 /// `APPLY_BOUNDARY_CONDITION_VA`: `VA = max(0, CG (RD1 BBPI0 + RD2 BBPIN))`
 /// at the boundary points, one unit per (point, component).
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn apply_boundary<F: Float>(
     va: &mut [F],
     bnode: &[u32],
@@ -1167,7 +1182,7 @@ pub(crate) fn theta_flux<F: Float>(ct: F, ctp: F, qtm: F, qt: F, qtp: F, qtpp: F
 /// unit then sweeps its row once with a window of four values and two CFL
 /// numbers in registers (no local arrays), keeping the first two values for
 /// the periodic wrap. Launch with `block` units per cube.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn ktp3_theta<F: Float>(
     va: &mut [F],
     wn: &[F],
@@ -1292,7 +1307,7 @@ pub(crate) fn k_vel<F: Float>(w: F, c: F, s: F, db: F, depth: F, fkd: F, fkc: F,
 /// (zero) and `NK+1` (`FACHFA` times bin `NK`). The frequencies are swept
 /// once with a window of four values, two velocities and three wavenumber
 /// steps held in registers (no local arrays); needs `nk >= 3`.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn ktp3_k<F: Float>(
     va: &mut [F],
     wn: &[F],
@@ -1420,7 +1435,7 @@ pub fn ktp3_k<F: Float>(
 /// bin 1, nk+1 = none; `r1[k]` its weight, `1 - r1[k]` to `i1[k] + 1`), then
 /// divided by `DSIP / CG_new` and completed by the tail from bin `tail`
 /// (1-based, `nk + 1` = no tail).
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn ulev_remap<F: Float>(
     va: &mut [F],
     nodes: &[u32],
@@ -1495,7 +1510,7 @@ pub(crate) fn wavnu3_kh<F: Float>(si: F, h: F) -> F {
 /// `MAPSTA < 0`), 2 the same and the remapping of the spectrum to the new
 /// wavenumbers when the first bin moved by 5 % of its width. A remapped
 /// node gets mode 3.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn ulev_node<F: Float>(
     va: &mut [F],
     wn: &mut [F],
@@ -1633,7 +1648,7 @@ pub fn ulev_node<F: Float>(
 
 /// Zero the `n` values of `v`, `chunk` consecutive values per unit: a
 /// zeroed device buffer without a host array of its size.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn fill_zero<F: Float>(v: &mut [F], n: usize, #[comptime] chunk: usize) {
     let base = ABSOLUTE_POS * chunk;
     for j in 0..chunk {
@@ -1644,7 +1659,7 @@ pub fn fill_zero<F: Float>(v: &mut [F], n: usize, #[comptime] chunk: usize) {
 }
 
 /// Zero the spectra of the listed nodes (ice or drying transitions).
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn zero_nodes<F: Float>(va: &mut [F], nodes: &[u32], np: usize, nlist: usize, #[comptime] nk: usize, #[comptime] nth: usize) {
     let g = ABSOLUTE_POS;
     if g < nlist * nk * nth {
@@ -1664,7 +1679,7 @@ pub fn zero_nodes<F: Float>(va: &mut [F], nodes: &[u32], np: usize, nlist: usize
 /// Copy the spectra of the `nn` nodes `nodes` from `va`
 /// (`[(ik np + i) nth + ith]`) to `out[(j nk + ik) nth + ith]`, for the
 /// probes of [`crate::model::Model::probe`].
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn gather_nodes<F: Float>(va: &[F], nodes: &[u32], out: &mut [F], nn: usize, np: usize, #[comptime] nk: usize, #[comptime] nth: usize) {
     let g = ABSOLUTE_POS;
     if g < nn * nk * nth {
@@ -1682,7 +1697,7 @@ pub fn gather_nodes<F: Float>(va: &[F], nodes: &[u32], out: &mut [F], nn: usize,
 /// `ww3_ounf` writes `DIR`: degrees, nautical convention (the direction the
 /// waves come from, `MOD(630 - RADE THM, 360)`), 270 where `|ETX| + |ETY|
 /// <= 1e-7` (`THM = 0`), `UNDEF` where `MAPSTA <= 0`.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn outputs_dir<F: Float>(
     va: &[F],
     cg: &[F],
@@ -1734,7 +1749,7 @@ pub fn outputs_dir<F: Float>(
 
 /// `W3OUTG`: H_s, T_m02 and the energy of every node, with the
 /// high-frequency tail; `UNDEF` where `MAPSTA <= 0`.
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 pub fn outputs<F: Float>(
     va: &[F],
     cg: &[F],
@@ -1785,5 +1800,27 @@ pub fn outputs<F: Float>(
         hs[i] = select(out, F::new(4.0f32) * et.sqrt(), undef);
         t02[i] = select(out, tm, undef);
         en[i] = select(out, eraw, zero);
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::{address, len32};
+    use cubecl::prelude::AddressType;
+
+    #[test]
+    fn index_width_follows_the_length() {
+        // glob_hpx1024 and glob_hpx with 36 x 36 spectra
+        assert_eq!(address(3_000_671 * 1296), AddressType::U32);
+        assert_eq!(address(u32::MAX as usize), AddressType::U32);
+        assert_eq!(address(u32::MAX as usize + 1), AddressType::U64);
+        assert_eq!(address(3_563_131 * 1296), AddressType::U64);
+        assert_eq!(len32(3_000_671 * 1296), 3_000_671 * 1296);
+    }
+
+    #[test]
+    #[should_panic(expected = "32-bit indices")]
+    fn a_longer_buffer_is_refused() {
+        len32(3_563_131 * 1296);
     }
 }

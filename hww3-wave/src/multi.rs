@@ -89,7 +89,7 @@ pub fn cpl_feedback<F: Float>(
 }
 
 fn bf(h: &Handle, n: usize) -> BufferArg {
-    unsafe { BufferArg::from_raw_parts(h.clone(), n) }
+    unsafe { BufferArg::from_raw_parts(h.clone(), crate::prop::len32(n)) }
 }
 
 fn dims(n: usize) -> (CubeCount, CubeDim) {

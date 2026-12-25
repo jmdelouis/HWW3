@@ -46,7 +46,7 @@ pub const NP: usize = 7;
 
 /// `EMEANA` and `FMEANA` of each coastal node (`em[2 j]`, `em[2 j + 1]`), and
 /// with `tangent`, their tangents from `vad` (`em[2 nc + 2 j ..]`).
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 #[allow(clippy::too_many_arguments)]
 pub fn ref1_ug_mean<F: Float>(
     va: &[F],
@@ -153,7 +153,7 @@ pub(crate) fn ramp1<F: Float>(e: F, fm: F, de: F, dfm: F, sigk: F, p: &[F]) -> (
 /// towards the coast keep their values, the others take the reflection of
 /// the energy going towards the coast; with `tangent`, the same for `vad`
 /// (the tangent of the value kernel, which runs in the same unit).
-#[cube(launch_unchecked)]
+#[cube(launch_unchecked, address_type = "dynamic")]
 #[allow(clippy::too_many_arguments)]
 pub fn ref1_ug_band<F: Float>(
     va: &mut [F],

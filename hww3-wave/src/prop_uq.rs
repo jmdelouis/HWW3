@@ -815,7 +815,7 @@ pub fn uq_copy<F: Float>(src: &[F], dst: &mut [F], so: usize, dof: usize, n: usi
 // ---------------------------------------------------------------------------
 
 fn bf(h: &Handle, n: usize) -> BufferArg {
-    unsafe { BufferArg::from_raw_parts(h.clone(), n) }
+    unsafe { BufferArg::from_raw_parts(h.clone(), crate::prop::len32(n)) }
 }
 
 #[allow(clippy::too_many_arguments)]

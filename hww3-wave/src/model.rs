@@ -33,7 +33,7 @@
 use crate::device::Real;
 use crate::geom::Geometry;
 use crate::grid::Grid;
-use crate::prop;
+use crate::prop::{self, address};
 use crate::harness::Params;
 use crate::sources::{sediment, SrcePar, SrceTables};
 use crate::spec::{node_wavenumbers, Spec, DERA, RADIUS};
@@ -778,6 +778,12 @@ pub struct Model<F: Real> {
 }
 
 fn bf(h: &Handle, n: usize) -> BufferArg {
+    unsafe { BufferArg::from_raw_parts(h.clone(), crate::prop::len32(n)) }
+}
+
+/// As [`bf`] for a kernel that takes the width of its indices from
+/// [`address`].
+fn bfl(h: &Handle, n: usize) -> BufferArg {
     unsafe { BufferArg::from_raw_parts(h.clone(), n) }
 }
 
@@ -942,7 +948,8 @@ impl<F: Real> Model<F> {
                     &client,
                     CubeCount::Static((units as u32).div_ceil(b).max(1), 1, 1),
                     CubeDim::new_1d(b),
-                    bf(&h, n.max(1)),
+                    address(n.max(1)),
+                    bfl(&h, n.max(1)),
                     n,
                     nth.max(1),
                 );
@@ -2143,8 +2150,9 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c,
                 d,
-                bf(&self.d_va, n),
-                bf(vad, n),
+                address(n),
+                bfl(&self.d_va, n),
+                bfl(vad, n),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_sig, nk + 2),
                 bf(&self.d_dden, nk),
@@ -2163,8 +2171,9 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c,
                 d,
-                bf(&self.d_va, n),
-                bf(vad, n),
+                address(n),
+                bfl(&self.d_va, n),
+                bfl(vad, n),
                 bf(&self.d_ecos, nth),
                 bf(&self.d_sig, nk + 2),
                 bf(&r.d_cnode, r.nc),
@@ -2293,7 +2302,8 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c,
                 d,
-                bf(&self.d_va, nk * np * nth),
+                address(nk * np * nth),
+                bfl(&self.d_va, nk * np * nth),
                 bf(&self.d_bnode, self.nbnd),
                 bf(&self.d_bb0, n),
                 bf(&self.d_bbn, n),
@@ -2379,7 +2389,7 @@ impl<F: Real> Model<F> {
         let (np, nk, nth) = (self.np, self.nk, self.nth);
         let (c, d) = self.dims(nl * nk * nth);
         unsafe {
-            prop::zero_nodes::launch_unchecked::<F>(&self.client, c, d, bf(va, nk * np * nth), bf(d_nodes, nl), np, nl, nk, nth);
+            prop::zero_nodes::launch_unchecked::<F>(&self.client, c, d, address(nk * np * nth), bfl(va, nk * np * nth), bf(d_nodes, nl), np, nl, nk, nth);
         }
     }
 
@@ -2477,7 +2487,8 @@ impl<F: Real> Model<F> {
                         &self.client,
                         c,
                         d,
-                        bf(va, nk * np * self.nth),
+                        address(nk * np * self.nth),
+                        bfl(va, nk * np * self.nth),
                         bf(&d_nodes, nl),
                         bf(&d_own, nl * nk),
                         bf(&d_dwn, nl * nk),
@@ -2548,8 +2559,9 @@ impl<F: Real> Model<F> {
                     &self.client,
                     c.clone(),
                     d,
-                    bf(&self.d_va, nk * np * nth),
-                    bf(&tl.d_vad, nk * np * nth),
+                    address(nk * np * nth),
+                    bfl(&self.d_va, nk * np * nth),
+                    bfl(&tl.d_vad, nk * np * nth),
                     bf(&self.d_wn, (nk + 2) * np),
                     bf(&self.d_cg, (nk + 2) * np),
                     bf(&self.d_dw, np),
@@ -2569,7 +2581,8 @@ impl<F: Real> Model<F> {
                     &self.client,
                     c,
                     d,
-                    bf(&self.d_va, nk * np * nth),
+                    address(nk * np * nth),
+                    bfl(&self.d_va, nk * np * nth),
                     bf(&self.d_wn, (nk + 2) * np),
                     bf(&self.d_cg, (nk + 2) * np),
                     bf(&self.d_dw, np),
@@ -2811,8 +2824,9 @@ impl<F: Real> Model<F> {
                     &self.client,
                     c,
                     d,
-                    bf(&self.d_va, nk * np * nth),
-                    bf(&tl.d_vad, nk * np * nth),
+                    address(nk * np * nth),
+                    bfl(&self.d_va, nk * np * nth),
+                    bfl(&tl.d_vad, nk * np * nth),
                     bf(&self.d_wn, (nk + 2) * np),
                     bf(&self.d_cg, (nk + 2) * np),
                     bf(&self.d_sig, nk + 2),
@@ -2847,7 +2861,8 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c,
                 d,
-                bf(&self.d_va, nk * np * nth),
+                address(nk * np * nth),
+                bfl(&self.d_va, nk * np * nth),
                 bf(&self.d_wn, (nk + 2) * np),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_sig, nk + 2),
@@ -2890,8 +2905,9 @@ impl<F: Real> Model<F> {
                     &self.client,
                     c,
                     d,
-                    bf(&self.d_va, nk * np * nth),
-                    bf(&tl.d_vad, nk * np * nth),
+                    address(nk * np * nth),
+                    bfl(&self.d_va, nk * np * nth),
+                    bfl(&tl.d_vad, nk * np * nth),
                     bf(&self.d_wn, (nk + 2) * np),
                     bf(&self.d_cg, (nk + 2) * np),
                     bf(&self.d_sig, nk + 2),
@@ -2925,7 +2941,8 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c,
                 d,
-                bf(&self.d_va, nk * np * nth),
+                address(nk * np * nth),
+                bfl(&self.d_va, nk * np * nth),
                 bf(&self.d_wn, (nk + 2) * np),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_sig, nk + 2),
@@ -3003,7 +3020,8 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c.clone(),
                 d,
-                bf(&self.d_va, nk * n),
+                address(nk * n),
+                bfl(&self.d_va, nk * n),
                 bf(&self.d_ac, n),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_clats, np),
@@ -3082,8 +3100,9 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c,
                 d,
+                address(nk * n),
                 bf(&self.d_ac, n),
-                bf(&self.d_va, nk * n),
+                bfl(&self.d_va, nk * n),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_clats, np),
                 np,
@@ -3113,7 +3132,8 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c.clone(),
                 d,
-                bf(&self.d_va, nk * n),
+                address(nk * n),
+                bfl(&self.d_va, nk * n),
                 bf(&self.d_ac, n),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_clats, np),
@@ -3125,7 +3145,8 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c.clone(),
                 d,
-                bf(&tl.d_vad, nk * n),
+                address(nk * n),
+                bfl(&tl.d_vad, nk * n),
                 bf(&tl.d_dac, n),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_clats, np),
@@ -3207,9 +3228,10 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c.clone(),
                 d,
+                address(nk * n),
                 bf(&self.d_ac, n),
                 bf(&tl.d_dac, n),
-                bf(&tl.d_vad, nk * n),
+                bfl(&tl.d_vad, nk * n),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_clats, np),
                 np,
@@ -3220,8 +3242,9 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c,
                 d,
+                address(nk * n),
                 bf(&self.d_ac, n),
-                bf(&self.d_va, nk * n),
+                bfl(&self.d_va, nk * n),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_clats, np),
                 np,
@@ -3483,7 +3506,7 @@ impl<F: Real> Model<F> {
             let out = self.client.empty(n * std::mem::size_of::<F>());
             let (c, d) = self.dims(n);
             unsafe {
-                prop::gather_nodes::launch_unchecked::<F>(&self.client, c, d, bf(src, nk * np * nth), bf(&d_nodes, nn), bf(&out, n), nn, np, nk, nth);
+                prop::gather_nodes::launch_unchecked::<F>(&self.client, c, d, address(nk * np * nth), bfl(src, nk * np * nth), bf(&d_nodes, nn), bf(&out, n), nn, np, nk, nth);
             }
             self.download_f64(&out)
         };
@@ -3820,7 +3843,8 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c,
                 d,
-                bf(&self.d_va, nk * n),
+                address(nk * n),
+                bfl(&self.d_va, nk * n),
                 bf(&self.d_ac, n),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_clats, np),
@@ -4189,7 +4213,8 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c,
                 d,
-                bf(&self.d_va, nk * np * nth),
+                address(nk * np * nth),
+                bfl(&self.d_va, nk * np * nth),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_sig, nk + 2),
                 bf(&self.d_dden, nk),
@@ -4220,7 +4245,8 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c,
                 d,
-                bf(&self.d_va, nk * np * nth),
+                address(nk * np * nth),
+                bfl(&self.d_va, nk * np * nth),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_dden, nk),
                 bf(&self.d_ecos, nth),
@@ -4289,8 +4315,9 @@ impl<F: Real> Model<F> {
                 &self.client,
                 c,
                 d,
-                bf(&self.d_va, nk * np * nth),
-                bf(&tl.d_vad, nk * np * nth),
+                address(nk * np * nth),
+                bfl(&self.d_va, nk * np * nth),
+                bfl(&tl.d_vad, nk * np * nth),
                 bf(&self.d_cg, (nk + 2) * np),
                 bf(&self.d_sig, nk + 2),
                 bf(&self.d_dden, nk),
