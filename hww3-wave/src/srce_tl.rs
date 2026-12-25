@@ -2281,6 +2281,7 @@ pub fn srce_tl<F: Float>(
     #[comptime] romero: bool,
     #[comptime] gqm: bool,
     #[comptime] gqmdia: bool,
+    #[comptime] gqmdia_bound: bool,
     #[comptime] tauwbug0: bool,
 ) {
     let i = CUBE_POS as usize;
@@ -2546,6 +2547,18 @@ pub fn srce_tl<F: Float>(
                                 dhs = F::new(2.0f32) * demean / emean.sqrt();
                             }
                             dwg = dhs / ca * ((u - wthr) / cb) + (hs - hthr) / ca * (du / cb);
+                            if gqmdia_bound {
+                                // RAT bounded to [0, 1] (sources::snl_gqmdia_weights)
+                                if rat <= zero {
+                                    wd = one;
+                                    wg = zero;
+                                    dwg = zero;
+                                } else if rat >= one {
+                                    wd = zero;
+                                    wg = one;
+                                    dwg = zero;
+                                }
+                            }
                         }
                     }
                     if wg != zero {
@@ -2974,6 +2987,7 @@ impl<F: Real> SourceKernel<F> {
                 self.romero,
                 self.gqm,
                 self.gqmdia,
+                self.gqmdia_bound,
                 self.tauwbug0,
             );
         }

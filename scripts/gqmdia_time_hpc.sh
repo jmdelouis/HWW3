@@ -11,7 +11,9 @@
 # of GQMDIA = 1) then hww3-wave/examples/snl_time.rs, for the thread counts
 # of THREADS, in one job so on the same cores. gpu: hww3-src check-gpu (f32)
 # on the nodes repeated REPL times. TAUWBUG keeps the value of the harness,
-# so that only the nonlinear term changes between the variants.
+# so that only the nonlinear term changes between the variants. BOUND=0, the
+# default here, gives GQMDIA = 1 the weights of the branch of WW3, as in the
+# Fortran harness, and BOUND=1 the weight of the GQM bounded to [0, 1].
 S=/scratch/jmdeloui/HWW3
 SRC=${SRC:-$S/src_gqmt}
 BIN=${BIN:-$S/target_gqm/release}
@@ -24,7 +26,7 @@ source /etc/profile.d/modules.sh
 module load cuda/13.0.0
 mkdir -p $P
 for v in colleague_gqmdia1 colleague_gqmdia1_low colleague; do
-  $BIN/hww3-src params $HARN.params $P/$v.params --gqm $NMLDIR/$v.nml | tail -1 || exit 1
+  $BIN/hww3-src params $HARN.params $P/$v.params --gqm $NMLDIR/$v.nml --gqmdia-bound ${BOUND:-0} | tail -1 || exit 1
 done
 FILES="$HARN.params $P/colleague_gqmdia1.params $P/colleague_gqmdia1_low.params $P/colleague.params"
 case $1 in

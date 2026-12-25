@@ -713,7 +713,9 @@ __device__ void snl_gqm(const double *gq, const uint *gqi, const double *sig, co
 // GQMDIA = 1 (hww3_wave::sources::snl_gqmdia): the weights wd of the DIA and
 // wg of the GQM from H_s = 4 sqrt(EMEAN) and U10, and the derivatives of
 // RAT = wg in EMEAN and U10 (zero outside the blend, where the weights are 0
-// and 1; RAT unbounded as in the branch)
+// and 1; with GQMDIA_BOUND, the default of the model, RAT bounded to [0, 1],
+// its derivatives zero where the bound applies, else unbounded as in the
+// branch)
 __device__ void gqmdia_w(const double *gq, double emean, double u, double &wd, double &wg, double &dre, double &dru)
 {
     const double hs = 4.0 * sqrt(emean), hthr = gq[6], wthr = gq[7], f2 = flt(1.33333f);
@@ -733,6 +735,14 @@ __device__ void gqmdia_w(const double *gq, double emean, double u, double &wd, d
         double ca = hthr * (f2 - 1.0), cb = wthr * (f2 - 1.0);
         dre = emean > 0.0 ? 2.0 / sqrt(emean) / ca * ((u - wthr) / cb) : 0.0;
         dru = (hs - hthr) / ca / cb;
+#if GQMDIA_BOUND
+        if (rat <= 0.0 || rat >= 1.0) {
+            wd = rat <= 0.0 ? 1.0 : 0.0;
+            wg = 1.0 - wd;
+            dre = 0.0;
+            dru = 0.0;
+        }
+#endif
     }
 }
 #endif

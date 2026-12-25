@@ -18,7 +18,7 @@
 
 use anyhow::{bail, Context, Result};
 use hww3_wave::harness::{Harness, Params};
-use hww3_wave::sources::{snl1, snl1_ww3, snl_gqmdia, srce, SrceIn, SrcePar};
+use hww3_wave::sources::{snl1, snl1_ww3, snl_gqmdia_weights, srce, SrceIn, SrcePar};
 use rayon::prelude::*;
 use std::path::Path;
 use std::time::Instant;
@@ -129,7 +129,7 @@ fn main() -> Result<()> {
         // the selection of sources::srce at the first sub-step
         let snl = |n: &Node| -> f64 {
             let (wd, wg) = match (&q.gqm, q.gqmdia) {
-                (Some(_), Some((ht, wt))) => snl_gqmdia(n.emean, n.inp.u10, ht, wt),
+                (Some(_), Some((ht, wt))) => snl_gqmdia_weights(n.emean, n.inp.u10, ht, wt, q.gqmdia_bound),
                 (Some(_), None) => (0.0, 1.0),
                 (None, _) => (1.0, 0.0),
             };

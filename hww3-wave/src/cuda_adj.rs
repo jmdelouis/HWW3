@@ -15,7 +15,8 @@
 //! The GQM nonlinear interactions (`&SNL1 IQTYPE <= 0`, with `GQMDIA = 1`
 //! the DIA and the GQM weighted by `H_s` and `U10`) and `TAUWBUG = 0` are
 //! compiled in when the tables ask for them (macros `GQM`, `GQMDIA`,
-//! `TAUWBUG0`), the default kernels unchanged.
+//! `TAUWBUG0`, and `GQMDIA_BOUND` for the weight of the GQM bounded to
+//! [0, 1], [`crate::sources::GQMDIA_BOUND`]), the kernels of the DIA unchanged.
 
 use crate::dia_adj::DiaAdjTables;
 use crate::sources::*;
@@ -110,6 +111,9 @@ pub fn srce_ptx(t: &SrceTables, nk: usize, nth: usize) -> Result<cudarc::nvrtc::
         format!("-DMINB_ADJ={}", adj_minb()),
         "-DMINB_FWD=3".to_string(),
     ]);
+    if gqmdia && t.gqmdia_bound {
+        defs.push("-DGQMDIA_BOUND=1".to_string());
+    }
     let src = [W3SRCE, W3SRCE_FWD, W3SRCE_ADJ1, W3SRCE_ADJ1B, W3SRCE_ADJ2, W3SRCE_ADJ3, W3SRCE_ADJ].join("\n");
     let opts = CompileOptions { arch: Some("compute_80"), options: defs, ..Default::default() };
     compile_ptx_with_opts(src, opts).map_err(|e| anyhow!("NVRTC: {e:?}"))
