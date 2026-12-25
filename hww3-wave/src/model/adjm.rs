@@ -2182,14 +2182,15 @@ impl<F: Real> Model<F> {
     /// spectra of the model and the wind of its last step: all the GQM, or
     /// with `GQMDIA = 1` by the weights of [`crate::sources::snl_gqmdia`]
     /// (`EMEAN` with its tail as in `W3SPR4`), and the nodes near a jump of
-    /// these weights, then the dynamic sub-steps of each group over the last
+    /// these weights and, with the weight bounded, near a kink of the bound
+    /// (the nodes with `RAT < 0` then use the DIA alone), then the dynamic sub-steps of each group over the last
     /// step (the global step over the mean dynamic step of the node), and for
     /// the tangent `dva` of the spectra its largest value in each group, with
     /// the nodes and bins where it is largest. Prints nothing with the DIA.
     /// Returns the nodes with `RAT < 0` at the end or in the spectra `va0` of
     /// the start (with the wind of the end).
     fn print_gqm_regimes(&self, va0: &[f64], dva: &[f64]) -> Vec<bool> {
-        use crate::sources::{snl_gqmdia, snl_gqmdia_jump, P_FTE};
+        use crate::sources::{snl_gqmdia, snl_gqmdia_jump, snl_gqmdia_kink, snl_gqmdia_weights, P_FTE};
         let mut neg = vec![false; self.np];
         let Some(t) = self.src_tables.as_ref().filter(|t| t.gqi[0] > 0) else { return neg };
         let (np, nk, nth) = (self.np, self.nk, self.nth);
@@ -2209,8 +2210,10 @@ impl<F: Real> Model<F> {
         let (hthr, wthr) = (t.gq[6], t.gq[7]);
         let va = self.download_f64(&self.d_va);
         let u = self.download_f64(&self.d_u10);
-        // DIA, blend, GQM, RAT < 0, within 1 % and 5 % of a jump
-        let mut c = [0usize; 6];
+        // DIA, blend, GQM, RAT < 0, within 1 % and 5 % of a jump, then of a
+        // kink of the bound
+        let mut c = [0usize; 8];
+        let bound = t.gqmdia_bound;
         // the sub-steps: DIA, blend with RAT >= 0, blend with RAT < 0, GQM
         let mut g = [[0.0; 3]; 4];
         let emean = |va: &[f64], i: usize| {
@@ -2226,8 +2229,9 @@ impl<F: Real> Model<F> {
         let mut big = vec![];
         for &i in &nodes {
             let e = emean(&va, i);
-            let (wd, wg) = snl_gqmdia(e, u[i], hthr, wthr);
-            neg[i] = wg < 0.0 || snl_gqmdia(emean(va0, i), u[i], hthr, wthr).1 < 0.0;
+            let raw = snl_gqmdia(e, u[i], hthr, wthr).1;
+            let (wd, wg) = snl_gqmdia_weights(e, u[i], hthr, wthr, bound);
+            neg[i] = raw < 0.0 || snl_gqmdia(emean(va0, i), u[i], hthr, wthr).1 < 0.0;
             let mut m = (0.0f64, 0, 0);
             for k in 0..nk {
                 for (j, x) in dva[(k * np + i) * nth..][..nth].iter().enumerate() {
@@ -2240,19 +2244,28 @@ impl<F: Real> Model<F> {
             }
             big.push((m.0, i, m.1, m.2, neg[i], 4.0 * e.sqrt(), wg));
             c[if wg == 0.0 { 0 } else if wd == 0.0 { 2 } else { 1 }] += 1;
-            c[3] += (wg < 0.0) as usize;
-            add(&mut g[if wg == 0.0 { 0 } else if wd == 0.0 { 3 } else if wg < 0.0 { 2 } else { 1 }], nsub(i));
+            c[3] += (raw < 0.0) as usize;
+            add(&mut g[if raw < 0.0 { 2 } else if wg == 0.0 { 0 } else if wd == 0.0 { 3 } else { 1 }], nsub(i));
             let d = snl_gqmdia_jump(e, u[i], hthr, wthr);
             c[4] += (d < 0.01) as usize;
             c[5] += (d < 0.05) as usize;
+            let d = snl_gqmdia_kink(e, u[i], hthr, wthr);
+            c[6] += (d < 0.01) as usize;
+            c[7] += (d < 0.05) as usize;
         }
         println!(
             "nonlinear interactions at the end of the steps, GQMDIA = 1 (H_s {hthr} m, U10 {wthr} m/s), {} source nodes: DIA {}, blend {} ({} with RAT < 0), GQM {}; near a jump of the weights (not differentiated) within 1 %: {}, 5 %: {}",
             nodes.len(), c[0], c[1], c[3], c[2], c[4], c[5]
         );
+        if bound {
+            println!(
+                "the weight of the GQM is bounded to [0, 1]: the {} nodes with RAT < 0 are among those of the DIA; near a kink of the bound (RAT = 0) within 1 %: {}, 5 %: {}",
+                c[3], c[6], c[7]
+            );
+        }
         println!(
-            "sub-steps per node over the last step: DIA {}; blend with RAT >= 0 {}; blend with RAT < 0 {}; GQM {}",
-            text(&g[0]), text(&g[1]), text(&g[2]), text(&g[3])
+            "sub-steps per node over the last step: DIA {}; blend with RAT >= 0 {}; {} {}; GQM {}",
+            text(&g[0]), text(&g[1]), if bound { "RAT < 0 bounded to 0" } else { "blend with RAT < 0" }, text(&g[2]), text(&g[3])
         );
         big.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (name, sel) in [("RAT < 0 at the start or the end", true), ("the others", false)] {

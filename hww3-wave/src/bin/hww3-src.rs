@@ -14,7 +14,7 @@
 //! hww3-src adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M1,M2,...]
 //! hww3-src adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]
 //! hww3-src tables BASE.params [OTHER.params ...]
-//! hww3-src params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+NAME:F] [--gqm NAMELISTS] [--tauwbug T]
+//! hww3-src params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+NAME:F] [--gqm NAMELISTS] [--gqmdia-bound 0|1] [--tauwbug T]
 //! ```
 //!
 //! `check-gpu` (CubeCL build) runs the GPU kernel of the whole `W3SRCE`
@@ -42,7 +42,9 @@
 //! precision, `tables` the stress tables computed here against those of
 //! WW3, and `params` writes the parameter file of other values of
 //! `BETAMAX`, `SDSC2`, `NLPROP` and `BJGAM` (stress tables computed here),
-//! so that no `ww3_grid` and harness run is needed for them.
+//! so that no `ww3_grid` and harness run is needed for them. Its
+//! `--gqmdia-bound 0` asks for the weights of the GQMDIA branch of WW3 with
+//! `GQMDIA = 1`, 1 for the weight of the GQM bounded to [0, 1] (the default).
 //!
 //! Each call of the transcription gets the inputs WW3 got in the harness,
 //! so that each routine is checked on its own: `W3SPR4` (twice), `W3SIN4`
@@ -361,9 +363,9 @@ fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: us
         };
         if let Some((hthr, wthr)) = q.gqmdia {
             let h0 = hs(&|i| a[i], &inp.cg);
-            let (wd, wg) = hww3_wave::sources::snl_gqmdia(h0 * h0 / 16.0, si.u10, hthr, wthr);
+            let (wd, wg) = hww3_wave::sources::snl_gqmdia_weights(h0 * h0 / 16.0, si.u10, hthr, wthr, q.gqmdia_bound);
             regime[if wg == 0.0 { 0 } else if wd == 0.0 { 2 } else { 1 }] += 1;
-            regime[3] += (wg < 0.0) as usize;
+            regime[3] += (hww3_wave::sources::snl_gqmdia(h0 * h0 / 16.0, si.u10, hthr, wthr).1 < 0.0) as usize;
         }
         let mut cpu = a.clone();
         srce(&q, &si, &mut cpu, &wnk, &cgk, inp.v[5] as f64);
@@ -403,6 +405,9 @@ fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: us
             "  GQMDIA = 1 (H_s {hthr} m, U10 {wthr} m/s), nodes by their first weights (H_s of the input spectrum): DIA {}, blend {} ({} with RAT < 0), GQM {}",
             regime[0], regime[1], regime[3], regime[2]
         );
+        if q.gqmdia_bound {
+            println!("  the weight of the GQM is bounded to [0, 1]: the nodes with RAT < 0 are among those of the DIA");
+        }
     }
     Ok(())
 }
@@ -1095,9 +1100,10 @@ fn tabu_stress_f64(p: &hww3_wave::sources::St4, t: &hww3_wave::sources::StressTa
 /// factors of `scale`; everything else is copied. No other entry of the
 /// file depends on these parameters (`INSIN4`, `INSDS4`, `INSNL1`). With
 /// `gqm`, the GQM of the `&SNL1` of that namelist file in place of the DIA
-/// (`IQTPE` and the `GQ*` records); with `tauwbug`, that `TAUWBUG`
+/// (`IQTPE` and the `GQ*` records); with `bound`, whether `GQMDIA = 1`
+/// bounds the weight of the GQM (`GQMDIA_BOUND`); with `tauwbug`, that `TAUWBUG`
 /// (`SINTAILPAR(4)`).
-fn params(base: PathBuf, out: PathBuf, betamax: Option<f64>, scale: &[(String, f64)], gqm: Option<PathBuf>, tauwbug: Option<f64>) -> Result<()> {
+fn params(base: PathBuf, out: PathBuf, betamax: Option<f64>, scale: &[(String, f64)], gqm: Option<PathBuf>, bound: Option<bool>, tauwbug: Option<f64>) -> Result<()> {
     use hww3_wave::sources::rebuild_stress_tables;
     let mut p = Params::read(&base)?;
     if let Some(n) = gqm {
@@ -1115,6 +1121,13 @@ fn params(base: PathBuf, out: PathBuf, betamax: Option<f64>, scale: &[(String, f
         if let Some(d) = gqmdia {
             hww3_wave::ww3grid::put_gqmdia(&mut p, d);
         }
+    }
+    if let Some(b) = bound {
+        let Some((hs, wnd)) = hww3_wave::sources::gqmdia_thresholds(&p)? else {
+            bail!("--gqmdia-bound needs GQMDIA = 1");
+        };
+        println!("GQMDIA_BOUND: {} -> {b}", hww3_wave::sources::gqmdia_bound(&p)?);
+        hww3_wave::ww3grid::put_gqmdia(&mut p, (1, hs, wnd, b));
     }
     if let Some(tb) = tauwbug {
         let mut v: Vec<f64> = p.r("SINTAILPAR")?.iter().map(|&x| x as f64).collect();
@@ -1278,7 +1291,7 @@ fn check_gqm(path: PathBuf) -> Result<()> {
 /// derivatives of the weight `RAT` in `EMEAN` and `U10` against central
 /// differences at the nodes of the blend.
 fn check_gqm_tl(path: PathBuf, params: PathBuf, h1: f64) -> Result<()> {
-    use hww3_wave::sources::{snl_gqmdia, snl_gqmdia_d};
+    use hww3_wave::sources::{snl_gqmdia_d, snl_gqmdia_jump, snl_gqmdia_kink, snl_gqmdia_weights};
     // reproducible numbers in [0, 1)
     struct Lcg(u64);
     impl Lcg {
@@ -1290,6 +1303,7 @@ fn check_gqm_tl(path: PathBuf, params: PathBuf, h1: f64) -> Result<()> {
     let h = Harness::read(&path)?;
     let q = SrcePar::new(&Params::read(&params)?)?;
     let g = q.gqm.as_ref().ok_or_else(|| anyhow::anyhow!("{}: no GQM (IQTPE > 0)", params.display()))?;
+    let bound = q.gqmdia_bound;
     let (nk, nth) = (h.nk, h.nth);
     if (g.nk, g.nth) != (nk, nth) {
         bail!("the GQM tables are on NK = {}, NTH = {}, the harness on NK = {nk}, NTH = {nth}", g.nk, g.nth);
@@ -1309,7 +1323,7 @@ fn check_gqm_tl(path: PathBuf, params: PathBuf, h1: f64) -> Result<()> {
     let (mut worst, mut silent) = ((0f64, 0usize), 0usize);
     let (mut t_val, mut t_tl, mut t_adj) = (0f64, 0f64, 0f64);
     let (mut rat_e, mut nblend) = (vec![], 0usize);
-    let mut near = [0usize; 4];
+    let (mut near, mut kink) = ([0usize; 4], [0usize; 4]);
     for node in &h.nodes {
         let inp = &node.inputs;
         let a: Vec<f64> = inp.spec.iter().map(|&x| x as f64).collect();
@@ -1363,20 +1377,22 @@ fn check_gqm_tl(path: PathBuf, params: PathBuf, h1: f64) -> Result<()> {
         if let Some((hthr, wthr)) = q.gqmdia {
             let emean: f64 = (0..nk).map(|ik| (0..nth).map(|th| a[ik * nth + th]).sum::<f64>() * q.st.dden[ik] / cg[ik]).sum();
             let u = inp.v[3] as f64;
-            let (wd, wg) = snl_gqmdia(emean, u, hthr, wthr);
+            let (wd, wg) = snl_gqmdia_weights(emean, u, hthr, wthr, bound);
             // the relative distance to the jumps of the weights (not differentiated)
-            let dist = hww3_wave::sources::snl_gqmdia_jump(emean, u, hthr, wthr);
+            // and to the kinks of the bound
+            let dist = snl_gqmdia_jump(emean, u, hthr, wthr);
+            let dk = snl_gqmdia_kink(emean, u, hthr, wthr);
             for (k, lim) in [0.01, 0.02, 0.05, 0.10].iter().enumerate() {
-                if dist < *lim {
-                    near[k] += 1;
-                }
+                near[k] += (dist < *lim) as usize;
+                kink[k] += (dk < *lim) as usize;
             }
             if wd != 0.0 && wg != 0.0 {
                 nblend += 1;
-                let (de, du) = snl_gqmdia_d(emean, u, hthr, wthr);
+                let (de, du) = snl_gqmdia_d(emean, u, hthr, wthr, bound);
+                let w = |e: f64, u: f64| snl_gqmdia_weights(e, u, hthr, wthr, bound).1;
                 let (he, hu) = (emean * 1e-6, u.abs().max(1.0) * 1e-6);
-                let fe = (snl_gqmdia(emean + he, u, hthr, wthr).1 - snl_gqmdia(emean - he, u, hthr, wthr).1) / (2.0 * he);
-                let fu = (snl_gqmdia(emean, u + hu, hthr, wthr).1 - snl_gqmdia(emean, u - hu, hthr, wthr).1) / (2.0 * hu);
+                let fe = (w(emean + he, u) - w(emean - he, u)) / (2.0 * he);
+                let fu = (w(emean, u + hu) - w(emean, u - hu)) / (2.0 * hu);
                 rat_e.push(((de - fe).abs() / fe.abs().max(1e-12)).max((du - fu).abs() / fu.abs().max(1e-12)));
             }
         }
@@ -1416,6 +1432,9 @@ fn check_gqm_tl(path: PathBuf, params: PathBuf, h1: f64) -> Result<()> {
             "  GQMDIA = 1: nodes near a jump of the weights (H_s = 1.33333 HTHR or U10 = 1.33333 WTHR, not differentiated) within 1 %: {}, 2 %: {}, 5 %: {}, 10 %: {}",
             near[0], near[1], near[2], near[3]
         );
+        if bound {
+            println!("  the weight of the GQM is bounded to [0, 1]: nodes near a kink of the bound (RAT = 0) within 1 %: {}, 2 %: {}, 5 %: {}, 10 %: {}", kink[0], kink[1], kink[2], kink[3]);
+        }
     }
     println!("  time per node on one core: value {:.2} ms, tangent {:.2} ms, adjoint {:.2} ms", 1e3 * t_val / n as f64, 1e3 * t_tl / n as f64, 1e3 * t_adj / n as f64);
     if e_dot.iter().any(|&e| e > 1e-10) {
@@ -2243,7 +2262,7 @@ fn main() -> Result<()> {
         }
         (Some("tables"), Some(_)) => tables(&a[2..].iter().map(PathBuf::from).collect::<Vec<_>>()),
         (Some("params"), Some(f)) => {
-            let out = a.get(3).ok_or_else(|| anyhow::anyhow!("params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+NAME:F] [--gqm NAMELISTS] [--tauwbug T]"))?;
+            let out = a.get(3).ok_or_else(|| anyhow::anyhow!("params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+NAME:F] [--gqm NAMELISTS] [--gqmdia-bound 0|1] [--tauwbug T]"))?;
             let b: Option<f64> = opt("--betamax").map(|s| s.parse()).transpose()?;
             let mut sc = vec![];
             if let Some(v) = opt("--scale-par") {
@@ -2253,7 +2272,13 @@ fn main() -> Result<()> {
                 }
             }
             let tb: Option<f64> = opt("--tauwbug").map(|s| s.parse()).transpose()?;
-            params(PathBuf::from(f), PathBuf::from(out), b, &sc, opt("--gqm").map(PathBuf::from), tb)
+            let bd = match opt("--gqmdia-bound").as_deref() {
+                None => None,
+                Some("0") => Some(false),
+                Some("1") => Some(true),
+                Some(x) => bail!("--gqmdia-bound {x}: 0 or 1"),
+            };
+            params(PathBuf::from(f), PathBuf::from(out), b, &sc, opt("--gqm").map(PathBuf::from), bd, tb)
         }
         #[cfg(feature = "cubecl")]
         (Some("check-gpu"), Some(f)) => {
@@ -2280,9 +2305,10 @@ fn main() -> Result<()> {
                 let (nk, nth) = (p.i1("NK")? as usize, p.i1("NTH")? as usize);
                 let ptx = hww3_wave::cuda_adj::srce_ptx(&t, nk, nth)?;
                 println!(
-                    "{pf}: NK {nk}, NTH {nth}, GQM {}, GQMDIA {}, TAUWBUG0 {}: PTX of {} bytes",
+                    "{pf}: NK {nk}, NTH {nth}, GQM {}, GQMDIA {}{}, TAUWBUG0 {}: PTX of {} bytes",
                     t.gqi[0] > 0,
                     t.gqmdia,
+                    if t.gqmdia_bound { " (bounded)" } else { "" },
                     t.par[hww3_wave::sources::P_SINTAILPAR + 3] < 0.5,
                     ptx.to_src().len()
                 );
@@ -2345,7 +2371,7 @@ fn main() -> Result<()> {
             check_tl(PathBuf::from(f), nu, h, cut, a.iter().any(|x| x == "--tl-nlnode"), a.iter().any(|x| x == "--dia-unit-dn"), opt("--params").map(PathBuf::from))
         }
         _ => bail!(
-            "usage: hww3-src check HARNESS | check-gqm GQM_HARNESS.bin | check-gqm-tl HARNESS --params P [--h H] | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] [--gqm NAMELISTS] [--tauwbug T] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] [--params P] [--nodes N] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn] [--params P] | ptx-src PARAMS [PARAMS ...] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M,...] [--params P] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]"
+            "usage: hww3-src check HARNESS | check-gqm GQM_HARNESS.bin | check-gqm-tl HARNESS --params P [--h H] | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] [--gqm NAMELISTS] [--gqmdia-bound 0|1] [--tauwbug T] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] [--params P] [--nodes N] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn] [--params P] | ptx-src PARAMS [PARAMS ...] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M,...] [--params P] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]"
         ),
     }
 }

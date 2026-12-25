@@ -36,6 +36,12 @@
 #     ONLY (directions separated by "+") and STEPS split the test over jobs,
 #     IRI=0 leaves the IRI namelist out, and YOPT=--y-rat-pos leaves the
 #     nodes with a negative weight of the GQM out of y.
+# A name of SRCV or NMLS ending in _branch is the namelist without this suffix
+# with GQMDIA_BOUND = 0 (the weights of the GQMDIA branch of WW3 in place of
+# the weight of the GQM bounded to [0, 1]). OLD, the output directory of a job
+# made before the bound, compares the src outputs of SRCV with those of that
+# job, but for GQMDIA = 1 with the bound, which it did not have. The src part
+# also runs check-gpu (the GPU value kernel against the CPU).
 # Fails unless every check passes.
 S=/scratch/jmdeloui/HWW3
 A=$S/struct/agent_uq
@@ -50,6 +56,14 @@ export CUDA_PATH=$(dirname $(dirname $(which nvcc)))
 export RAYON_NUM_THREADS=$SLURM_CPUS_PER_TASK
 mkdir -p $O
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
+# the namelist of a variant, with the branch's weights for *_branch
+nml() {
+  local b=${1%_branch}
+  if [ $b = $1 ]; then echo $NMLDIR/$1.nml; return; fi
+  sed -E 's/GQMDIA *= *1 *,/GQMDIA = 1, GQMDIA_BOUND = 0,/' $NMLDIR/$b.nml > $O/$1.nml
+  [ $(grep -c 'GQMDIA_BOUND = 0' $O/$1.nml) = 1 ] || echo "$1: GQMDIA = 1 not found once" >&2
+  echo $O/$1.nml
+}
 # the outputs of BIN and REF without the times
 same() {
   local a=$1 b=$2
@@ -101,10 +115,10 @@ for part in ${PARTS:-src}; do
       grep -E "^CUDA C|adjoint kernel|tangent kernel|value kernel" $O/adj_new.txt | head -8
       echo "== 2. the GQM, GQMDIA and TAUWBUG = 0"
       $BIN/hww3-src params $HARN.params $O/default_tw0.params --tauwbug 0 | tail -1 || exit 1
-      for v in colleague_gqmdia1 colleague_gqmdia1_low t707_gqmdia2 default_tw0; do
+      for v in ${SRCV:-colleague_gqmdia1 colleague_gqmdia1_low colleague_gqmdia1_branch colleague_gqmdia1_low_branch t707_gqmdia2 default_tw0}; do
         if [ $v != default_tw0 ]; then
           tb=""; [[ $v == colleague* ]] && tb="--tauwbug 0"
-          $BIN/hww3-src params $HARN.params $O/$v.params --gqm $NMLDIR/$v.nml $tb | tail -1 || exit 1
+          $BIN/hww3-src params $HARN.params $O/$v.params --gqm $(nml $v) $tb | tail -1 || exit 1
         fi
         echo "-- $v: check-tl"
         t0=$(date +%s)
@@ -115,6 +129,14 @@ for part in ${PARTS:-src}; do
         t0=$(date +%s)
         $BIN/hww3-src adj-src $HARN --params $O/$v.params 2>&1 | tee $O/adj_$v.txt | grep -vE "^ *$" | tail -40
         ok $O/adj_$v.txt
+        w=${v%_branch}
+        if [ -n "$OLD" ] && { [ $w != $v ] || [[ $v != *gqmdia1* ]]; }; then
+          same $O/adj_$v.txt $OLD/adj_$w.txt
+          same $O/tl_$v.txt $OLD/tl_$w.txt
+        fi
+        echo "-- $v: check-gpu"
+        $BIN/hww3-src check-gpu $HARN --params $O/$v.params --f64 2>&1 | tee $O/gpu_$v.txt | tail -8
+        ok $O/gpu_$v.txt
         echo "   ($(( $(date +%s) - t0 )) s)"
       done
       ;;
@@ -141,8 +163,9 @@ for part in ${PARTS:-src}; do
       # with SINTABLE = 1 and nothing else changed
       for v in ${NMLS:-colleague_gqmdia1 colleague_gqmdia1_low colleague}; do
         N=$O/${v}_sintable1.nml
-        sed -E 's/SINTABLE *= *0/SINTABLE = 1/' $NMLDIR/$v.nml > $N
-        [ $(diff $NMLDIR/$v.nml $N | grep -c '^>') = 1 ] || { echo "$v: SINTABLE = 0 not found once"; exit 1; }
+        N0=$(nml $v)
+        sed -E 's/SINTABLE *= *0/SINTABLE = 1/' $N0 > $N
+        [ $(diff $N0 $N | grep -c '^>') = 1 ] || { echo "$v: SINTABLE = 0 not found once"; exit 1; }
         echo "== the same with $v.nml and SINTABLE = 1, ${STEPS:-2} steps, directions ${ONLY:-all}: $(grep -oE '(GQMDIA[A-Z_]*|TAUWBUG|SINTABLE) *= *[0-9.]+' $N | tr '\n' ' ')"
         $BIN/hww3-src build-params $G $N $O/arc_$v.params > /dev/null || exit 1
         t0=$(date +%s)

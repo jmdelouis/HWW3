@@ -1940,6 +1940,7 @@ pub fn srce<F: Float>(
     #[comptime] unit_dn: bool,
     #[comptime] gqm: bool,
     #[comptime] gqmdia: bool,
+    #[comptime] gqmdia_bound: bool,
     #[comptime] tauwbug0: bool,
 ) {
     let i = CUBE_POS as usize;
@@ -2079,6 +2080,16 @@ pub fn srce<F: Float>(
                             let rat = (hs - hthr) / (hthr * (f2 - one)) * (u - wthr) / (wthr * (f2 - one));
                             wd = one - rat;
                             wg = rat;
+                            if gqmdia_bound {
+                                // RAT bounded to [0, 1] (sources::snl_gqmdia_weights)
+                                if rat <= zero {
+                                    wd = one;
+                                    wg = zero;
+                                } else if rat >= one {
+                                    wd = zero;
+                                    wg = one;
+                                }
+                            }
                         }
                     }
                     if wg != zero {
@@ -2438,6 +2449,9 @@ pub struct SourceKernel<F: Real> {
     /// weighted by `H_s` and `U10` at each node and sub-step
     /// ([`crate::sources::snl_gqmdia`]), from the tables.
     pub gqmdia: bool,
+    /// With [`SourceKernel::gqmdia`], the weight of the GQM bounded to
+    /// [0, 1] ([`crate::sources::snl_gqmdia_weights`]), from the tables.
+    pub gqmdia_bound: bool,
     /// `TAUWBUG = 0` (`SINTAILPAR(4) < 0.5`): no `W3SIN4` before the loop
     /// and `W3SPR4` again after each sub-step with the stress of a new
     /// `W3SIN4`, from the parameters; the value kernel only.
@@ -2490,6 +2504,7 @@ impl<F: Real> SourceKernel<F> {
             unit_dn: false,
             gqm: t.gqi[0] > 0,
             gqmdia: t.gqmdia,
+            gqmdia_bound: t.gqmdia_bound,
             tauwbug0: t.par[P_SINTAILPAR + 3] < 0.5,
             _f: std::marker::PhantomData,
         }
@@ -2552,6 +2567,7 @@ impl<F: Real> SourceKernel<F> {
                 self.unit_dn,
                 self.gqm,
                 self.gqmdia,
+                self.gqmdia_bound,
                 self.tauwbug0,
             );
         }

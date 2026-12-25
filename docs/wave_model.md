@@ -347,7 +347,8 @@ configuration, derived from WW3's regression test `ww3_ts1`
 | Keys | Status |
 |---|---|
 | `&SNL1 IQTYPE <= 0` with `GQMNF1 GQMNT1 GQMNQ_OM2 TAILNL GQMTHRSAT GQMTHRCOU GQAMP1..4` | the GQM in place of the DIA, in `W3SRCE` on the CPU (`sources::srce`, from the transcription `gqm` checked against WW3, below) and in the GPU source kernel (`srce`), with its tangent (`srce_tl`) and its CUDA C adjoint (`cuda_adj`, below); `--dia-unit-dn` refuses it |
-| `&SNL1 GQMDIA GQMDIA_HS_THR GQMDIA_WND_THR` | the keys of the GQMDIA branch of Ifremer's WW3 (not in NOAA's, whose `ww3_grid` stops on them), honoured as there: `GQMDIA` overrides `IQTYPE`; 0 the DIA, 2 the GQM (the same as `IQTYPE <= 0`), 1 the DIA, the GQM or both at each node and sub-step by `H_s` and `U10` (below); CPU and GPU, with the tangent and the adjoint |
+| `&SNL1 GQMDIA GQMDIA_HS_THR GQMDIA_WND_THR` | the keys of the GQMDIA branch of Ifremer's WW3 (not in NOAA's, whose `ww3_grid` stops on them), honoured as there but for the weight of the GQM with `GQMDIA = 1`, bounded to [0, 1] by default (`GQMDIA_BOUND`, next row): `GQMDIA` overrides `IQTYPE`; 0 the DIA, 2 the GQM (the same as `IQTYPE <= 0`), 1 the DIA, the GQM or both at each node and sub-step by `H_s` and `U10` (below); CPU and GPU, with the tangent and the adjoint |
+| `&SNL1 GQMDIA_BOUND` | a key of `hww3-wave` only (a `ww3_grid` stops on it), used with `GQMDIA = 1`: 1, the default, bounds the weight of the GQM to [0, 1]; 0 gives the formula of the branch back, needed for any comparison with it |
 | `&SIN4 BETAMAX TAUWSHELTER SINTABLE` | honoured (`SINTABLE = 0`: u* by Newton iterations, tail stress in line); the CUDA C kernels, so the adjoint, need `SINTABLE = 1` |
 | `&SIN4 TAUWBUG = 0` | honoured on the CPU and in the GPU source kernel, with the tangent and the adjoint |
 | `&SDS4 SDSBCHOICE = 3` with `SDSCUM > 0`, `SDSC2 SDSBR CUMSIGP SDSSTRAIN SDSSTRAIN2 FXFM3 SDSFACMTF SDSMWD SDSNUW SDSC5 SDSBRF1` | honoured |
@@ -389,15 +390,31 @@ sub-step, with the thresholds `GQMDIA_HS_THR` (default 6 m) and
 alone if `H_s` and `U10` are both below their thresholds, the GQM alone if
 either is above `F` times its threshold, and otherwise `(1 - RAT) S_DIA +
 RAT S_GQM` (and the same for the diagonal) with `RAT = (H_s - HS_THR) /
-(HS_THR (F - 1)) (U10 - WND_THR) / (WND_THR (F - 1))`. As in the branch,
+(HS_THR (F - 1)) (U10 - WND_THR) / (WND_THR (F - 1))`. In the branch
 `RAT` is not bounded: where only one of `H_s` and `U10` is above its
 threshold it is negative (`H_s = 7` m and `U10 = 10` m/s give `RAT =
 -0.5`, the source `1.5 S_DIA - 0.5 S_GQM`), which may be a bug of the
-branch (its last commit is a debugging one); a bounded blend would be
-another option. In the GPU kernel the weights are those of the node, the
+branch (its last commit is a debugging one).
+
+**`hww3-wave` departs from the branch here by default**: `RAT` is bounded
+to [0, 1] (`sources::snl_gqmdia_weights`, the constant
+`sources::GQMDIA_BOUND`), so that the DIA runs alone where the branch has
+a negative weight; `RAT` never exceeds 1 in the blend. The results of
+`GQMDIA = 1` therefore differ from those of the branch, those of `GQMDIA`
+= 0 and 2 do not change. `&SNL1 GQMDIA_BOUND = 0` in the namelist of
+`build-params`, or `hww3-src params BASE OUT --gqmdia-bound 0` on a
+parameter file, gives the formula of the branch back, for comparisons with
+it. The choice is the record `GQMDIA_BOUND` of the parameter file; a file
+without it, written before the bound, gets the bound. The bound removes
+the negative weights, not the jumps: under 15 m/s the source goes from the
+DIA alone to the GQM alone where `H_s` crosses `F HS_THR` (8 m).
+
+In the GPU kernel the weights are those of the node, the
 same for the whole cube, and the GQM and the DIA run one after the other
 on the same scratch arrays, each skipped when its weight is zero.
-`scripts/gqmdia_gpu_check_hpc.slurm` checks it. Jobs 9063502 (steps 1
+`scripts/gqmdia_gpu_check_hpc.slurm` checks it. The results of this
+paragraph were made before the bound, with the weights of the branch
+(`GQMDIA_BOUND = 0` now). Jobs 9063502 (steps 1
 and 3) and 9114474 (step 2) of this script on an A100: the default IRI
 run (2 h from the 06h restarts) is identical byte for byte to its
 reference in single and double precision, with the `--uq-weights`,
@@ -454,8 +471,11 @@ are treated as follows:
 - `GQAMP`: the derivative of the active branch of the minimum and the
   maximum, at the first frequency that reaches the maximum;
 - `GQMDIA = 1`: the regime of a node is that of the value run, and in the
-  blend `RAT`, unbounded as in the branch, is differentiated in `EMEAN`
-  and `U10`. The weights are continuous at `H_s = HS_THR` and `U10 =
+  blend `RAT` is differentiated in `EMEAN` and `U10`. Where the bound holds
+  `RAT` at 0 its derivative is zero, that of the DIA alone; this adds a
+  kink at `RAT = 0` (`H_s = HS_THR` above `WND_THR`, `U10 = WND_THR` above
+  `HS_THR`), where the derivative is that of the side the value run is on.
+  The weights are continuous at `H_s = HS_THR` and `U10 =
   WND_THR` (only their slope changes), but they jump at `F` times a
   threshold, and a gradient does not see a node cross this jump;
 - the limiter and the number of sub-steps: as with the DIA.
@@ -467,10 +487,34 @@ CubeCL value and tangent kernels have both). The adjoint of that namelist
 can therefore be run only with `SINTABLE = 1` in its place, which is what
 the checks below do.
 
-**Status: the whole-step check of `GQMDIA = 1` fails.** With the
-colleague's thresholds (6 m, 15 m/s) the unmasked dot product over two
-steps of ARC-15KM (job 9615505) FAILS: along the spectrum `<adj(y), x>` is
-4.16e58 and `<y, tl(x)>` 1.18e60. After one step (job 9643852) the tangent
+**With the bound, the default, the whole-step check of `GQMDIA = 1`
+passes**, unmasked, on ARC-15KM (356,729 source nodes), with `SINTABLE =
+1` and `TAUWBUG = 0`:
+
+| | 6 m and 15 m/s, two steps (job 9657632) | 1.5 m and 8 m/s, one step (job 9716740) |
+|---|---|---|
+| dot products: spectrum | 5.48e-9 | 4.69e-13 |
+| `BETAMAX` | 4.43e-9 | 2.33e-12 |
+| `SDSC2` | 3.77e-9 | 3.16e-12 |
+| `NLPROP` | 2.98e-9 | 1.00e-12 |
+| largest tangent of the spectra after the steps | 852 | 1,270 |
+| nodes: DIA, blend, GQM | 349,946, 4,089, 2,694 | 114,275, 7,442, 235,012 |
+| nodes of the DIA by the bound (`RAT < 0`) | 16,291 | 36,642 |
+| nodes within 1 % and 5 % of a kink (`RAT = 0`) | 996 and 4,289 | 1,060 and 4,911 |
+| nodes within 1 % and 5 % of a jump | 462 and 2,235 | 3,394 and 17,236 |
+| sub-steps per node, mean (most): DIA | 1.7 (104) | 1.7 (106) |
+| blend | 1.9 (28) | 3.9 (98) |
+| `RAT < 0`, bounded to 0 | 2.4 (80) | 3.5 (95) |
+| GQM | 2.5 (17) | 4.9 (122) |
+
+The two steps pass the criterion of 1e-8 by a factor of 2 only, where the
+default run (DIA) of the same job gives at most 1.98e-11 in its six
+directions. The reason has not been looked for.
+
+**With the weights of the branch (`GQMDIA_BOUND = 0`) the whole-step check
+of `GQMDIA = 1` fails.** With the colleague's thresholds (6 m, 15 m/s) the
+unmasked dot product over two steps of ARC-15KM (job 9615505) FAILS: along
+the spectrum `<adj(y), x>` is 4.16e58 and `<y, tl(x)>` 1.18e60. After one step (job 9643852) the tangent
 of the spectra already reaches 1.19e30, and only at nodes where the weight
 of the GQM is negative (`RAT < 0`): of these 16,967 nodes 248 have a
 tangent above 1e4 and 57 above 1e16, while the largest of the 339,762
@@ -480,15 +524,15 @@ between 18.5 and 19.8 m/s, a weight between -0.58 and -0.86 and 2,834 to
 the two products agree to 1.54e-10: this is a diagnostic of the other
 nodes, not a pass of the check. A hypothesis, not verified, is that a
 negative weight reverses the sign of the transfers of the GQM, so that
-small perturbations grow over thousands of sub-steps. No bound on `RAT`
-and no mask is in the model, its tangent or its adjoint.
+small perturbations grow over thousands of sub-steps.
 
 `scripts/gqm_adj_check_hpc.slurm` makes the checks, in double precision on
 an A100. What they cover:
 
 - the default (IRI namelist, DIA): the outputs of `check-tl`, `adj-src` and
   `adj-step` are identical to those of the commit before, apart from the
-  times (jobs 9556868, 9614590 and 9643852);
+  times (jobs 9556868, 9614590 and 9643852; with the bound, jobs 9657162
+  and 9657632);
 - the 1,869 nodes of the source-term harness, all the directions (job
   9556868): the CUDA C value kernel within 4.9e-15 of CubeCL, and the dot
   products node by node within 6.1e-12 (`TAUWBUG = 0` alone, and with the
@@ -497,31 +541,42 @@ an A100. What they cover:
   2`). On the CPU (`check-gqm-tl`) the dot products agree to 2.6e-12 and
   the tangent with central differences, a diagnostic only, to 1.9e-9 on
   the 1,736 nodes where the source is smooth;
+- the same nodes with the bound (job 9657162): the dot products within
+  6.1e-12 (6 m and 15 m/s: DIA 1,866 nodes, blend 3) and 3.2e-11 (1.5 m and
+  8 m/s: DIA 1,253, blend 114, GQM 502), the CubeCL kernel within 4.6e-8 of
+  the CPU `W3SRCE` for both (`check-gpu`, double precision; single precision
+  was not compared again). With `GQMDIA_BOUND = 0` the outputs of `check-tl`
+  and `adj-src` are identical to those of job 9556868, apart from the
+  times, and `check-gpu` gives 4.6e-8 and 2.3e-7 as before the bound;
 - one step of ARC-15KM with `GQMDIA = 2` (356,729 source nodes): 3.60e-12
   along the spectrum (job 9622453), 9.73e-11 for `BETAMAX` and 1.05e-10
   for `SDSC2` (job 9648979). `NLPROP`, the constant of the DIA, has no
   effect there and tests nothing;
-- not checked over whole steps: the low thresholds, and with the GQM the
-  parameters not named above, which rest on the harness nodes alone.
+- not checked over whole steps: with the GQM, the parameters not named
+  above, which rest on the harness nodes alone.
 
 Sub-steps per node on ARC-15KM: 3.9 in the mean and at most 124 with
-`GQMDIA = 2`; with `GQMDIA = 1`, in the second step of job 9615505, 1.7 at
-the nodes of the DIA, 1.9 in the blend with `RAT >= 0`, 7.5 at the nodes of
+`GQMDIA = 2`; with `GQMDIA = 1` and the bound, in the table above; with the
+weights of the branch, in the second step of job 9615505, 1.7 at the nodes of the DIA, 1.9 in the blend with `RAT >= 0`, 7.5 at the nodes of
 the GQM alone and 288 (at most 3,600) in the blend with `RAT < 0`, whose
 16,272 nodes, 4.6 % of the grid, take 89 % of the sub-steps, in the
 value run too.
 
 Cost in seconds per model day, ARC-15KM alone in double precision on an
-A100, scaled by 34.3 steps per day from two steps (DIA, `GQMDIA = 1`) or
-one (`GQMDIA = 2`); the second row is what a gradient pays, with a
-checkpoint at every step, and the figures of `GQMDIA = 1` are those of the
-run that fails:
+A100, scaled by 34.3 steps per day from two steps (DIA, `GQMDIA = 1` at 6 m
+and 15 m/s) or one (1.5 m and 8 m/s, `GQMDIA = 2`); the second row is what a
+gradient pays, with a checkpoint at every step, and the figures with the
+weights of the branch are those of the run that fails:
 
-| | DIA | `GQMDIA = 1` | `GQMDIA = 2` |
-|---|---|---|---|
-| value run | 172 | 1,990 | 2,840 |
-| value run, recomputation and adjoint | 974 | 15,500 | 17,100 |
-| tangent, one direction | 241 | 17,900 | 18,400 |
+| | DIA | `GQMDIA = 1`, 6 m and 15 m/s | the same, weights of the branch | `GQMDIA = 1`, 1.5 m and 8 m/s | `GQMDIA = 2` |
+|---|---|---|---|---|---|
+| value run | 172 | 396 | 1,990 | 2,400 | 2,840 |
+| value run, recomputation and adjoint | 974 | 2,120 | 15,500 | 14,800 | 17,100 |
+| tangent, one direction | 241 | 1,440 | 17,900 | 15,900 | 18,400 |
+
+With the colleague's thresholds the bound divides the cost of the value run
+by 5.0 and that of a gradient by 7.3; these are times of ARC-15KM alone and
+of its sea state on 1 January 2019, not of the coupled IRI run.
 
 ### `hww3-pre` (preprocessing)
 

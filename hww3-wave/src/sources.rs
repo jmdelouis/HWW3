@@ -1394,6 +1394,9 @@ pub struct SrcePar {
     /// GQMDIA_WND_THR)` of the blend of the DIA and the GQM
     /// ([`snl_gqmdia`]).
     pub gqmdia: Option<(f64, f64)>,
+    /// With `GQMDIA = 1`, the weight of the GQM bounded to [0, 1]
+    /// ([`snl_gqmdia_weights`], [`GQMDIA_BOUND`]).
+    pub gqmdia_bound: bool,
     /// Largest and smallest dynamic step (`DTMAX`, `DTMIN`).
     pub dtmax: f64,
     /// See [`SrcePar::dtmax`].
@@ -1442,6 +1445,7 @@ impl SrcePar {
             dia: Dia::new(p)?,
             gqm: gqm_tables(p)?,
             gqmdia: gqmdia_thresholds(p)?,
+            gqmdia_bound: gqmdia_bound(p)?,
             dtmax: r("DTMAX")?,
             dtmin: r("DTMIN")?,
             xflt: r("XFLT")?,
@@ -1491,6 +1495,23 @@ pub fn gqmdia_thresholds(p: &Params) -> Result<Option<(f64, f64)>> {
     Ok(Some((p.r1("GQMDIA_HS_THR")? as f64, p.r1("GQMDIA_WND_THR")? as f64)))
 }
 
+/// The weight of the GQM with `GQMDIA = 1` where neither the namelist
+/// (`&SNL1 GQMDIA_BOUND`) nor the parameter file (record `GQMDIA_BOUND`)
+/// chooses it: `true`, bounded to [0, 1], unlike the GQMDIA branch of
+/// Ifremer's WW3, whose formula takes `GQMDIA_BOUND = 0`. The only place
+/// that sets this default.
+pub const GQMDIA_BOUND: bool = true;
+
+/// Whether a parameter file with the GQM and `GQMDIA = 1` bounds the weight
+/// of the GQM to [0, 1]: its record `GQMDIA_BOUND`, or [`GQMDIA_BOUND`]
+/// without it (`false` with the DIA alone or the GQM alone).
+pub fn gqmdia_bound(p: &Params) -> Result<bool> {
+    if gqmdia_thresholds(p)?.is_none() {
+        return Ok(false);
+    }
+    Ok(if p.has("GQMDIA_BOUND") { p.i1("GQMDIA_BOUND")? != 0 } else { GQMDIA_BOUND })
+}
+
 /// `FACTHR2` of the `W3SNL1` of the GQMDIA branch (a single-precision
 /// constant): the GQM alone above `FACTHR2` times a threshold.
 pub const GQMDIA_FACTHR2: f32 = 1.33333;
@@ -1502,7 +1523,8 @@ pub const GQMDIA_FACTHR2: f32 = 1.33333;
 /// [`GQMDIA_FACTHR2`]), else `(1 - RAT, RAT)` with `RAT = (H_s - hthr) /
 /// (hthr (F - 1)) (U - wthr) / (wthr (F - 1))`. As in the branch, `RAT` is
 /// not bounded: it is negative where only one of `H_s` and `U` is above
-/// its threshold.
+/// its threshold ([`snl_gqmdia_weights`], which `W3SRCE` calls, bounds it by
+/// default).
 pub fn snl_gqmdia(emean: f64, u10: f64, hthr: f64, wthr: f64) -> (f64, f64) {
     let f2 = GQMDIA_FACTHR2 as f64;
     let hs = 4.0 * emean.sqrt();
@@ -1516,12 +1538,36 @@ pub fn snl_gqmdia(emean: f64, u10: f64, hthr: f64, wthr: f64) -> (f64, f64) {
     }
 }
 
-/// The derivatives of the GQM weight `RAT` of [`snl_gqmdia`] in `EMEAN`
-/// and `U10ABS` (that of the DIA is `1 - RAT`): those of the blend where
-/// both weights are nonzero, zero in the regimes of the DIA alone and of
-/// the GQM alone (the regime is taken from the values; the jumps of `RAT`
-/// at the outer edges of the blend are not differentiated).
-pub fn snl_gqmdia_d(emean: f64, u10: f64, hthr: f64, wthr: f64) -> (f64, f64) {
+/// The weights `(DIA, GQM)` that `W3SRCE` uses with `GQMDIA = 1`: with
+/// `bound` (the default, [`GQMDIA_BOUND`]; the branch does not have it)
+/// those of [`snl_gqmdia`] with `RAT` bounded to [0, 1], the DIA alone where
+/// `RAT` is negative, and without it (`&SNL1 GQMDIA_BOUND = 0`) those of
+/// [`snl_gqmdia`], the branch's. `RAT` is never above 1 in the blend, up to
+/// the rounding.
+pub fn snl_gqmdia_weights(emean: f64, u10: f64, hthr: f64, wthr: f64, bound: bool) -> (f64, f64) {
+    let (wd, wg) = snl_gqmdia(emean, u10, hthr, wthr);
+    if bound && wg <= 0.0 {
+        (1.0, 0.0)
+    } else if bound && wg >= 1.0 {
+        (0.0, 1.0)
+    } else {
+        (wd, wg)
+    }
+}
+
+/// The derivatives of the GQM weight `RAT` of [`snl_gqmdia_weights`] in
+/// `EMEAN` and `U10ABS` (that of the DIA is `1 - RAT`): those of the blend
+/// where both weights are nonzero, zero in the regimes of the DIA alone and
+/// of the GQM alone, where `bound` applies included (the regime is taken
+/// from the values; the jumps of `RAT` at the outer edges of the blend are
+/// not differentiated).
+pub fn snl_gqmdia_d(emean: f64, u10: f64, hthr: f64, wthr: f64, bound: bool) -> (f64, f64) {
+    if bound {
+        let (wd, wg) = snl_gqmdia_weights(emean, u10, hthr, wthr, true);
+        if wd == 0.0 || wg == 0.0 {
+            return (0.0, 0.0);
+        }
+    }
     let f2 = GQMDIA_FACTHR2 as f64;
     let hs = 4.0 * emean.sqrt();
     if (hs < hthr && u10 < wthr) || hs > hthr * f2 || u10 > wthr * f2 {
@@ -1544,6 +1590,21 @@ pub fn snl_gqmdia_jump(emean: f64, u10: f64, hthr: f64, wthr: f64) -> f64 {
     let (h, u) = (4.0 * emean.sqrt() / (hthr * f2), u10 / (wthr * f2));
     let dh = if u <= 1.0 { (h - 1.0).abs() } else { f64::INFINITY };
     let du = if h <= 1.0 { (u - 1.0).abs() } else { f64::INFINITY };
+    dh.min(du)
+}
+
+/// With the weight of the GQM bounded ([`snl_gqmdia_weights`]), the relative
+/// distance of a node to the kinks that the bound makes at `RAT = 0`: `H_s =
+/// hthr` where `U10` is in its blend range `]wthr, F wthr]`, and `U10 =
+/// wthr` where `H_s` is in `]hthr, F hthr]` (infinite elsewhere). The
+/// weights are continuous there, their derivative is that of the side the
+/// value run is on.
+pub fn snl_gqmdia_kink(emean: f64, u10: f64, hthr: f64, wthr: f64) -> f64 {
+    let f2 = GQMDIA_FACTHR2 as f64;
+    let (h, u) = (4.0 * emean.sqrt() / hthr, u10 / wthr);
+    let inside = |x: f64| x > 1.0 && x <= f2;
+    let dh = if inside(u) { (h - 1.0).abs() } else { f64::INFINITY };
+    let du = if inside(h) { (u - 1.0).abs() } else { f64::INFINITY };
     dh.min(du)
 }
 
@@ -1728,7 +1789,7 @@ pub fn srce(q: &SrcePar, inp: &SrceIn, spec: &mut [f64], wn: &[f64], cg: &[f64],
         let (mut vsnl, mut vdnl) = match (&q.gqm, q.gqmdia) {
             (Some(g), Some((hthr, wthr))) => {
                 // GQMDIA = 1: the DIA, the GQM or both, weighted
-                let (wd, wg) = snl_gqmdia(sp.emean, u10, hthr, wthr);
+                let (wd, wg) = snl_gqmdia_weights(sp.emean, u10, hthr, wthr, q.gqmdia_bound);
                 if wg == 0.0 {
                     snl1(&q.dia, spec, cg, sp.wnmean * depth)
                 } else if wd == 0.0 {
@@ -2192,6 +2253,8 @@ pub struct SrceTables {
     /// `GQMDIA = 1` ([`snl_gqmdia`]), with the thresholds in `gq[6]` and
     /// `gq[7]`.
     pub gqmdia: bool,
+    /// See [`SrcePar::gqmdia_bound`].
+    pub gqmdia_bound: bool,
 }
 
 /// `BETAMAX(U)`: `ln BETAMAX = ln BETAMAX_0 + sum_k c_k phi_k(U)`, with
@@ -2631,6 +2694,7 @@ impl SrceTables {
             tauhf,
             cumw,
             gqmdia: q.gqmdia.is_some(),
+            gqmdia_bound: q.gqmdia_bound,
             gq,
             gqi,
         })
