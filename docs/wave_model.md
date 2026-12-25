@@ -516,7 +516,9 @@ passes**, unmasked, on ARC-15KM (356,729 source nodes), with `SINTABLE =
 
 The two steps pass the criterion of 1e-8 by a factor of 2 only, where the
 default run (DIA) of the same job gives at most 1.98e-11 in its six
-directions. The reason has not been looked for.
+directions. One step with the same thresholds (job 9759973) gives 1.01e-10,
+1.95e-9, 3.04e-9 and 2.64e-9 in the same order: the loss is already in the
+first step. Its cause is not known.
 
 **With the weights of the branch (`GQMDIA_BOUND = 0`) the whole-step check
 of `GQMDIA = 1` fails.** With the colleague's thresholds (6 m, 15 m/s) the
@@ -583,7 +585,10 @@ weights of the branch are those of the run that fails:
 
 With the colleague's thresholds the bound divides the cost of the value run
 by 5.0 and that of a gradient by 7.3; these are times of ARC-15KM alone and
-of its sea state on 1 January 2019, not of the coupled IRI run.
+of its sea state on 1 January 2019, not of the coupled IRI run. The first step
+after the restart costs more than the second (value run 15.5 s for one step and
+23.1 s for two at 6 m and 15 m/s), so the columns scaled from one step are too
+high compared with those scaled from two.
 
 ### `hww3-pre` (preprocessing)
 
