@@ -273,7 +273,12 @@ then each term alone) and each class of directions: the spectrum, the
 wind speed and direction, `BETAMAX`, `SDSC2`, `NLPROP`, `BJGAM` and, with
 `--betau`, the coefficients of `BETAMAX`$(U)$. It prints
 `<adjoint(y), x>` and `<y, tangent(x)>` over all the nodes and the
-distribution of their relative difference node by node. `adj-ice` does
+distribution of their relative difference node by node. `check-tl` and
+`adj-src` take the parameters of another file with `--params P` (on the
+spectral grid of the harness), `ptx-src PARAMS...` compiles the CUDA C
+kernels for parameter files without a GPU, and `check-gqm-tl HARNESS
+--params P` checks the tangent and the adjoint of the GQM on the CPU.
+`adj-ice` does
 the same for the CUDA C adjoint of the ice step and the reflection
 (`cuda_ice`) on the second harness (`HARNESS2`, the inputs of
 `check-ice-gpu`), against the CubeCL tangent `srce_ice::ice_ref_tl`: for
@@ -292,7 +297,11 @@ model is then built with the tangent buffers of the scheme. `hww3-prop adj-step 
 two levels of checkpoints in host memory (every `K` steps, default 3), for
 the spectra at the start, `BETAMAX`, `SDSC2`, `NLPROP` and `BJGAM`. With
 `--ice-ref NAMELISTS` the steps include the ice step and the reflection,
-and the test adds a change of `ICEF` at the start.
+and the test adds a change of `ICEF` at the start. `--only` keeps some of
+these directions (`spectrum,BETAMAX,SDSC2,NLPROP,BJGAM,ICEF`); with the
+GQM the test also prints the regimes, the sub-steps and the nodes with the
+largest tangent, and `--y-rat-pos` sets `y = 0` where the weight of the GQM
+is negative, a diagnostic only.
 `hww3-prop adj-grad GRID --restart FILE [forcing and parameters as for
 run] --hours H --seeds DIR [--k1 K]` computes the gradient of a cost of
 the hourly $H_s$ and $T_{m02}$ over `H` hours by the adjoint. It reads the
@@ -338,10 +347,10 @@ configuration, derived from WW3's regression test `ww3_ts1`
 
 | Keys | Status |
 |---|---|
-| `&SNL1 IQTYPE <= 0` with `GQMNF1 GQMNT1 GQMNQ_OM2 TAILNL GQMTHRSAT GQMTHRCOU GQAMP1..4` | the GQM in place of the DIA, in `W3SRCE` on the CPU (`sources::srce`, from the transcription `gqm` checked against WW3, below) and in the GPU source kernel (`srce`, value only: the tangent, the adjoint and `--dia-unit-dn` refuse it) |
-| `&SNL1 GQMDIA GQMDIA_HS_THR GQMDIA_WND_THR` | the keys of the GQMDIA branch of Ifremer's WW3 (not in NOAA's, whose `ww3_grid` stops on them), honoured as there: `GQMDIA` overrides `IQTYPE`; 0 the DIA, 2 the GQM (the same as `IQTYPE <= 0`), 1 the DIA, the GQM or both at each node and sub-step by `H_s` and `U10` (below); CPU and GPU, value only |
-| `&SIN4 BETAMAX TAUWSHELTER SINTABLE` | honoured (`SINTABLE = 0`: u* by Newton iterations, tail stress in line) |
-| `&SIN4 TAUWBUG = 0` | honoured on the CPU and in the GPU source kernel (value only: the tangent and the adjoint refuse it) |
+| `&SNL1 IQTYPE <= 0` with `GQMNF1 GQMNT1 GQMNQ_OM2 TAILNL GQMTHRSAT GQMTHRCOU GQAMP1..4` | the GQM in place of the DIA, in `W3SRCE` on the CPU (`sources::srce`, from the transcription `gqm` checked against WW3, below) and in the GPU source kernel (`srce`), with its tangent (`srce_tl`) and its CUDA C adjoint (`cuda_adj`, below); `--dia-unit-dn` refuses it |
+| `&SNL1 GQMDIA GQMDIA_HS_THR GQMDIA_WND_THR` | the keys of the GQMDIA branch of Ifremer's WW3 (not in NOAA's, whose `ww3_grid` stops on them), honoured as there: `GQMDIA` overrides `IQTYPE`; 0 the DIA, 2 the GQM (the same as `IQTYPE <= 0`), 1 the DIA, the GQM or both at each node and sub-step by `H_s` and `U10` (below); CPU and GPU, with the tangent and the adjoint |
+| `&SIN4 BETAMAX TAUWSHELTER SINTABLE` | honoured (`SINTABLE = 0`: u* by Newton iterations, tail stress in line); the CUDA C kernels, so the adjoint, need `SINTABLE = 1` |
+| `&SIN4 TAUWBUG = 0` | honoured on the CPU and in the GPU source kernel, with the tangent and the adjoint |
 | `&SDS4 SDSBCHOICE = 3` with `SDSCUM > 0`, `SDSC2 SDSBR CUMSIGP SDSSTRAIN SDSSTRAIN2 FXFM3 SDSFACMTF SDSMWD SDSNUW SDSC5 SDSBRF1` | honoured |
 | `&PRO3`, `&REF1` (`REFMAP = 0`), `&SIC2`, `&SIS2`, `&MISC ICEHINIT ICEHMIN CICE0 CICEN LICE FLAGTR FACBERG WCOR1 WCOR2` | honoured |
 | `&OUTS P2SF E3D I1P2SF I2P2SF`, `&MISC NOSW` | WW3 outputs only, left out |
@@ -435,6 +444,91 @@ colleague's namelist (`IQTYPE = -2`, `TAUWBUG = 0`) runs at 14,218 s per
 model day in single precision, 22 times the 638 s of the default run, and
 after one hour its mean H_s differs from the default run by -0.6 mm
 (IRIGLOB-7M), -0.2 mm (ARC-15KM) and +1.4 mm (ANTARC-15KM).
+
+**Tangent and adjoint of the GQM, `GQMDIA` and `TAUWBUG = 0`.** They are
+hand-written derivatives of the code as it runs, no finite differences:
+on the CPU `gqm::GqmTables::snl_tl` and `snl_adj`, on the GPU the tangent
+in `srce_tl` and the adjoint in the CUDA C kernels of `cuda_adj` (macros
+`GQM`, `GQMDIA`, `TAUWBUG0`; without them the kernels are those of the
+DIA). The adjoint of the GQM gathers, like the value kernel, without
+atomic additions. The diagonal is differentiated as the code computes it,
+WW3's `AUX03` included. The points where the source terms are not smooth
+are treated as follows:
+
+- `GQMTHRSAT`: the frequencies kept are those of the value run, the mask
+  is not differentiated; `GQMTHRCOU` selects configurations when the
+  tables are built and does not depend on the spectrum;
+- `GQAMP`: the derivative of the active branch of the minimum and the
+  maximum, at the first frequency that reaches the maximum;
+- `GQMDIA = 1`: the regime of a node is that of the value run, and in the
+  blend `RAT`, unbounded as in the branch, is differentiated in `EMEAN`
+  and `U10`. The weights are continuous at `H_s = HS_THR` and `U10 =
+  WND_THR` (only their slope changes), but they jump at `F` times a
+  threshold, and a gradient does not see a node cross this jump;
+- the limiter and the number of sub-steps: as with the DIA.
+
+**Limit: `SINTABLE = 1` only.** The CUDA C kernels take u* and the tail
+stress from the stress tables; with `SINTABLE = 0`, which the colleague's
+namelist asks for, they stop with an error (`cuda_adj::srce_ptx`; the
+CubeCL value and tangent kernels have both). The adjoint of that namelist
+can therefore be run only with `SINTABLE = 1` in its place, which is what
+the checks below do.
+
+**Status: the whole-step check of `GQMDIA = 1` fails.** With the
+colleague's thresholds (6 m, 15 m/s) the unmasked dot product over two
+steps of ARC-15KM (job 9615505) FAILS: along the spectrum `<adj(y), x>` is
+4.16e58 and `<y, tl(x)>` 1.18e60. After one step (job 9643852) the tangent
+of the spectra already reaches 1.19e30, and only at nodes where the weight
+of the GQM is negative (`RAT < 0`): of these 16,967 nodes 248 have a
+tangent above 1e4 and 57 above 1e16, while the largest of the 339,762
+others is 1.27e3. The ten worst have `H_s` between 4.1 and 4.7 m, `U10`
+between 18.5 and 19.8 m/s, a weight between -0.58 and -0.86 and 2,834 to
+3,515 sub-steps. With `y = 0` at the nodes with `RAT < 0` (`--y-rat-pos`)
+the two products agree to 1.54e-10: this is a diagnostic of the other
+nodes, not a pass of the check. A hypothesis, not verified, is that a
+negative weight reverses the sign of the transfers of the GQM, so that
+small perturbations grow over thousands of sub-steps. No bound on `RAT`
+and no mask is in the model, its tangent or its adjoint.
+
+`scripts/gqm_adj_check_hpc.slurm` makes the checks, in double precision on
+an A100. What they cover:
+
+- the default (IRI namelist, DIA): the outputs of `check-tl`, `adj-src` and
+  `adj-step` are identical to those of the commit before, apart from the
+  times (jobs 9556868, 9614590 and 9643852);
+- the 1,869 nodes of the source-term harness, all the directions (job
+  9556868): the CUDA C value kernel within 4.9e-15 of CubeCL, and the dot
+  products node by node within 6.1e-12 (`TAUWBUG = 0` alone, and with the
+  colleague's `GQMDIA = 1`: 16 nodes with `RAT < 0`), 3.2e-11 (thresholds of
+  1.5 m and 8 m/s: 313 nodes with `RAT < 0`) and 7.2e-12 (T707, `GQMDIA =
+  2`). On the CPU (`check-gqm-tl`) the dot products agree to 2.6e-12 and
+  the tangent with central differences, a diagnostic only, to 1.9e-9 on
+  the 1,736 nodes where the source is smooth;
+- one step of ARC-15KM with `GQMDIA = 2` (356,729 source nodes): 3.60e-12
+  along the spectrum (job 9622453), 9.73e-11 for `BETAMAX` and 1.05e-10
+  for `SDSC2` (job 9648979). `NLPROP`, the constant of the DIA, has no
+  effect there and tests nothing;
+- not checked over whole steps: the low thresholds, and with the GQM the
+  parameters not named above, which rest on the harness nodes alone.
+
+Sub-steps per node on ARC-15KM: 3.9 in the mean and at most 124 with
+`GQMDIA = 2`; with `GQMDIA = 1`, in the second step of job 9615505, 1.7 at
+the nodes of the DIA, 1.9 in the blend with `RAT >= 0`, 7.5 at the nodes of
+the GQM alone and 288 (at most 3,600) in the blend with `RAT < 0`, whose
+16,272 nodes, 4.6 % of the grid, take 89 % of the sub-steps, in the
+value run too.
+
+Cost in seconds per model day, ARC-15KM alone in double precision on an
+A100, scaled by 34.3 steps per day from two steps (DIA, `GQMDIA = 1`) or
+one (`GQMDIA = 2`); the second row is what a gradient pays, with a
+checkpoint at every step, and the figures of `GQMDIA = 1` are those of the
+run that fails:
+
+| | DIA | `GQMDIA = 1` | `GQMDIA = 2` |
+|---|---|---|---|
+| value run | 172 | 1,990 | 2,840 |
+| value run, recomputation and adjoint | 974 | 15,500 | 17,100 |
+| tangent, one direction | 241 | 17,900 | 18,400 |
 
 ### `hww3-pre` (preprocessing)
 

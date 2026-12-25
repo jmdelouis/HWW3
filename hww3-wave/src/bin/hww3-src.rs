@@ -420,7 +420,7 @@ fn check_gpu<F: hww3_wave::device::Real>(path: PathBuf, nu: usize, replicate: us
 /// `BETAMAX(U)`): `<adjoint(y), x>` against `<y, tangent(x)>` over all the
 /// nodes and node by node.
 #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
-fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, betadu: Option<(String, String)>, masks: &[u32]) -> Result<()> {
+fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, betadu: Option<(String, String)>, masks: &[u32], params: Option<PathBuf>) -> Result<()> {
     use burn::tensor::Device;
     use cubecl::prelude::CubeElement;
     use hww3_wave::adjoint::Lcg;
@@ -433,9 +433,12 @@ fn adj_src(path: PathBuf, replicate: usize, betau: Option<(String, String)>, bet
     let h = Harness::read(&path)?;
     let mut pp = path.clone().into_os_string();
     pp.push(".params");
-    let p = Params::read(&PathBuf::from(pp))?;
+    let p = Params::read(&params.unwrap_or_else(|| PathBuf::from(pp)))?;
     let q = SrcePar::new(&p)?;
     let (nk, nth) = (h.nk, h.nth);
+    if (p.i1("NK")? as usize, p.i1("NTH")? as usize) != (nk, nth) {
+        bail!("the parameters are on a spectral grid of NK = {}, NTH = {}, the harness on NK = {nk}, NTH = {nth}", p.i1("NK")?, p.i1("NTH")?);
+    }
     let nspec = nk * nth;
     let n0 = h.nodes.len();
     // the tail-stress table in double precision at BETAMAX and its derivative
@@ -752,7 +755,7 @@ fn adj_dia(path: PathBuf, nu: usize, replicate: usize, rb: usize, reps: usize, o
 /// the largest spectral density of the node are below what the differences
 /// resolve and count as zero.
 #[cfg(feature = "cubecl")]
-fn check_tl(path: PathBuf, nu: usize, h1: f64, nlcut: f64, nlnode: bool, unit_dn: bool) -> Result<()> {
+fn check_tl(path: PathBuf, nu: usize, h1: f64, nlcut: f64, nlnode: bool, unit_dn: bool, params: Option<PathBuf>) -> Result<()> {
     use burn::tensor::Device;
     use cubecl::prelude::CubeElement;
     use hww3_wave::sources::{par_index, tabu_tauhf2, SrceTables, NPAR, P_BBETA};
@@ -761,8 +764,12 @@ fn check_tl(path: PathBuf, nu: usize, h1: f64, nlcut: f64, nlnode: bool, unit_dn
     let h = Harness::read(&path)?;
     let mut pp = path.clone().into_os_string();
     pp.push(".params");
-    let q = SrcePar::new(&Params::read(&PathBuf::from(pp))?)?;
+    let p = Params::read(&params.unwrap_or_else(|| PathBuf::from(pp)))?;
+    let q = SrcePar::new(&p)?;
     let (nk, nth) = (h.nk, h.nth);
+    if (p.i1("NK")? as usize, p.i1("NTH")? as usize) != (nk, nth) {
+        bail!("the parameters are on a spectral grid of NK = {}, NTH = {}, the harness on NK = {nk}, NTH = {nth}", p.i1("NK")?, p.i1("NTH")?);
+    }
     let nspec = nk * nth;
     let n = h.nodes.len();
     let st = q.st.tables.as_ref().ok_or_else(|| anyhow::anyhow!("no stress tables (SINTABLE = 0)"))?;
@@ -1258,6 +1265,164 @@ fn check_gqm(path: PathBuf) -> Result<()> {
     println!("tables: {bad} integer tables differ, real tables {worst:.2e}; W3SNLGQM: S {es:.2e}, D {ed:.2e} (max |diff| / max |value| per spectrum)");
     if bad > 0 || worst > 1e-12 || es > 1e-5 || ed > 1e-5 {
         anyhow::bail!("GQM differs from WW3");
+    }
+    Ok(())
+}
+
+/// `check-gqm-tl`: the tangent and the adjoint of the GQM
+/// (`GqmTables::snl_tl`, `GqmTables::snl_adj`) on the CPU at the spectra of
+/// the harness nodes, with the GQM of the parameter file `params`: per node,
+/// the dot-product test `<L dx, y> = <dx, L^T y>` (random `dx` relative to
+/// the spectrum, random cotangents of `S` and `D`), and, as a diagnostic, the
+/// tangent against central differences of `GqmTables::snl64` with the
+/// relative steps `h` and `h / 10` (a node where these differ by more than
+/// `1e-6` of the largest derivative has crossed a branch, the frequency mask
+/// or the row of `ACCMAX`, and is counted apart). With `GQMDIA = 1`, the
+/// derivatives of the weight `RAT` in `EMEAN` and `U10` against central
+/// differences at the nodes of the blend.
+fn check_gqm_tl(path: PathBuf, params: PathBuf, h1: f64) -> Result<()> {
+    use hww3_wave::sources::{snl_gqmdia, snl_gqmdia_d};
+    // reproducible numbers in [0, 1)
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> f64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+    let h = Harness::read(&path)?;
+    let q = SrcePar::new(&Params::read(&params)?)?;
+    let g = q.gqm.as_ref().ok_or_else(|| anyhow::anyhow!("{}: no GQM (IQTPE > 0)", params.display()))?;
+    let (nk, nth) = (h.nk, h.nth);
+    if (g.nk, g.nth) != (nk, nth) {
+        bail!("the GQM tables are on NK = {}, NTH = {}, the harness on NK = {nk}, NTH = {nth}", g.nk, g.nth);
+    }
+    let ns = nk * nth;
+    let sig = &q.st.sig[1..=nk];
+    let dth = q.st.dth;
+    let pct = |v: &mut Vec<f64>, p: f64| -> f64 {
+        if v.is_empty() {
+            return f64::NAN;
+        }
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[((v.len() - 1) as f64 * p).round() as usize]
+    };
+    let mut rng = Lcg(2027);
+    let (mut e_dot, mut e_s, mut e_r) = (vec![], vec![], vec![]);
+    let (mut worst, mut silent) = ((0f64, 0usize), 0usize);
+    let (mut t_val, mut t_tl, mut t_adj) = (0f64, 0f64, 0f64);
+    let (mut rat_e, mut nblend) = (vec![], 0usize);
+    let mut near = [0usize; 4];
+    for node in &h.nodes {
+        let inp = &node.inputs;
+        let a: Vec<f64> = inp.spec.iter().map(|&x| x as f64).collect();
+        let cg: Vec<f64> = inp.cg.iter().map(|&x| x as f64).collect();
+        let dx: Vec<f64> = a.iter().map(|x| x * (2.0 * rng.next() - 1.0)).collect();
+        let t0 = std::time::Instant::now();
+        let (s, d) = g.snl64(&a, &cg, sig, dth);
+        t_val += t0.elapsed().as_secs_f64();
+        let t0 = std::time::Instant::now();
+        let (_, _, ds, dd) = g.snl_tl(&a, &dx, &cg, sig, dth);
+        t_tl += t0.elapsed().as_secs_f64();
+        let ms = s.iter().fold(0f64, |m, x| m.max(x.abs()));
+        let md = d.iter().fold(0f64, |m, x| m.max(x.abs()));
+        if ms == 0.0 && md == 0.0 {
+            silent += 1;
+            continue;
+        }
+        let sb: Vec<f64> = (0..ns).map(|_| (2.0 * rng.next() - 1.0) / ms.max(1e-300)).collect();
+        let db: Vec<f64> = (0..ns).map(|_| (2.0 * rng.next() - 1.0) / md.max(1e-300)).collect();
+        let t0 = std::time::Instant::now();
+        let ab = g.snl_adj(&a, &sb, &db, &cg, sig, dth);
+        t_adj += t0.elapsed().as_secs_f64();
+        let lhs: f64 = (0..ns).map(|i| ds[i] * sb[i] + dd[i] * db[i]).sum();
+        let rhs: f64 = (0..ns).map(|i| dx[i] * ab[i]).sum();
+        e_dot.push((lhs - rhs).abs() / lhs.abs().max(rhs.abs()).max(1e-300));
+        // central differences (diagnostic)
+        let fd = |hh: f64| -> Vec<f64> {
+            let p: Vec<f64> = a.iter().zip(&dx).map(|(x, d)| x + hh * d).collect();
+            let m: Vec<f64> = a.iter().zip(&dx).map(|(x, d)| x - hh * d).collect();
+            let ((sp, dp), (sm, dm)) = (g.snl64(&p, &cg, sig, dth), g.snl64(&m, &cg, sig, dth));
+            (0..ns).map(|i| (sp[i] - sm[i]) / (2.0 * hh)).chain((0..ns).map(|i| (dp[i] - dm[i]) / (2.0 * hh))).collect()
+        };
+        let (f1, f2) = (fd(h1), fd(h1 / 10.0));
+        let tl: Vec<f64> = ds.iter().chain(dd.iter()).cloned().collect();
+        // S and D apart, each relative to its largest derivative
+        let mut e = 0f64;
+        let mut rough = 0f64;
+        for part in [0..ns, ns..2 * ns] {
+            let fm = part.clone().map(|i| f2[i].abs()).fold(0f64, f64::max).max(1e-300);
+            e = e.max(part.clone().map(|i| (tl[i] - f2[i]).abs()).fold(0f64, f64::max) / fm);
+            rough = rough.max(part.map(|i| (f1[i] - f2[i]).abs()).fold(0f64, f64::max) / fm);
+        }
+        if rough <= 1e-6 {
+            e_s.push(e);
+            if e > worst.0 {
+                worst = (e, node.isea);
+            }
+        } else {
+            e_r.push(e);
+        }
+        if let Some((hthr, wthr)) = q.gqmdia {
+            let emean: f64 = (0..nk).map(|ik| (0..nth).map(|th| a[ik * nth + th]).sum::<f64>() * q.st.dden[ik] / cg[ik]).sum();
+            let u = inp.v[3] as f64;
+            let (wd, wg) = snl_gqmdia(emean, u, hthr, wthr);
+            // the relative distance to the jumps of the weights (not differentiated)
+            let dist = hww3_wave::sources::snl_gqmdia_jump(emean, u, hthr, wthr);
+            for (k, lim) in [0.01, 0.02, 0.05, 0.10].iter().enumerate() {
+                if dist < *lim {
+                    near[k] += 1;
+                }
+            }
+            if wd != 0.0 && wg != 0.0 {
+                nblend += 1;
+                let (de, du) = snl_gqmdia_d(emean, u, hthr, wthr);
+                let (he, hu) = (emean * 1e-6, u.abs().max(1.0) * 1e-6);
+                let fe = (snl_gqmdia(emean + he, u, hthr, wthr).1 - snl_gqmdia(emean - he, u, hthr, wthr).1) / (2.0 * he);
+                let fu = (snl_gqmdia(emean, u + hu, hthr, wthr).1 - snl_gqmdia(emean, u - hu, hthr, wthr).1) / (2.0 * hu);
+                rat_e.push(((de - fe).abs() / fe.abs().max(1e-12)).max((du - fu).abs() / fu.abs().max(1e-12)));
+            }
+        }
+    }
+    let n = h.nodes.len();
+    println!(
+        "GQM tangent and adjoint on the CPU, {} nodes ({silent} without interactions), NCONF {}, {} (GQMDIA {:?})",
+        n,
+        g.nconf(),
+        params.display(),
+        q.gqmdia
+    );
+    println!(
+        "  dot product <L dx, y> against <dx, L^T y> per node: median {:.2e}, p99 {:.2e}, max {:.2e}, above 1e-10 {}",
+        pct(&mut e_dot.clone(), 0.5),
+        pct(&mut e_dot.clone(), 0.99),
+        pct(&mut e_dot.clone(), 1.0),
+        e_dot.iter().filter(|&&e| e > 1e-10).count()
+    );
+    println!(
+        "  tangent against central differences (diagnostic, h = {h1:e} and {:e}): {} smooth nodes, max |tl - fd| / max |fd| median {:.2e}, p99 {:.2e}, max {:.2e} (ISEA {}); {} nodes across a branch, median {:.2e}",
+        h1 / 10.0,
+        e_s.len(),
+        pct(&mut e_s.clone(), 0.5),
+        pct(&mut e_s.clone(), 0.99),
+        worst.0,
+        worst.1,
+        e_r.len(),
+        pct(&mut e_r, 0.5)
+    );
+    if q.gqmdia.is_some() {
+        println!(
+            "  GQMDIA = 1: {nblend} nodes in the blend (H_s of the input spectrum), d RAT / d EMEAN and d RAT / d U10 against central differences: max {:.2e}",
+            pct(&mut rat_e, 1.0)
+        );
+        println!(
+            "  GQMDIA = 1: nodes near a jump of the weights (H_s = 1.33333 HTHR or U10 = 1.33333 WTHR, not differentiated) within 1 %: {}, 2 %: {}, 5 %: {}, 10 %: {}",
+            near[0], near[1], near[2], near[3]
+        );
+    }
+    println!("  time per node on one core: value {:.2} ms, tangent {:.2} ms, adjoint {:.2} ms", 1e3 * t_val / n as f64, 1e3 * t_tl / n as f64, 1e3 * t_adj / n as f64);
+    if e_dot.iter().any(|&e| e > 1e-10) {
+        bail!("the adjoint of the GQM is not the transpose of its tangent");
     }
     Ok(())
 }
@@ -2063,6 +2228,11 @@ fn main() -> Result<()> {
     match (a.get(1).map(|s| s.as_str()), a.get(2)) {
         (Some("check"), Some(f)) => check(PathBuf::from(f)),
         (Some("check-gqm"), Some(f)) => check_gqm(PathBuf::from(f)),
+        (Some("check-gqm-tl"), Some(f)) => {
+            let p = opt("--params").map(PathBuf::from).ok_or_else(|| anyhow::anyhow!("check-gqm-tl HARNESS --params P [--h H]"))?;
+            let h: f64 = opt("--h").map(|s| s.parse()).transpose()?.unwrap_or(1e-4);
+            check_gqm_tl(PathBuf::from(f), p, h)
+        }
         (Some("build-params"), Some(gd)) => {
             let usage = "build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml WW3_GRID.nml] [--check BASE.params]";
             let nml = a.get(3).ok_or_else(|| anyhow::anyhow!(usage))?;
@@ -2103,6 +2273,26 @@ fn main() -> Result<()> {
                 check_gpu::<f32>(PathBuf::from(f), nu, rep, pr, ud, pf, nn, ga)
             }
         }
+        #[cfg(feature = "cuda-c")]
+        (Some("ptx-src"), Some(f)) => {
+            // compile the CUDA C kernels of the source terms for each parameter
+            // file (NVRTC, no device needed)
+            for pf in std::iter::once(f.as_str()).chain(a.iter().skip(3).map(|s| s.as_str())) {
+                let p = Params::read(&PathBuf::from(pf))?;
+                let q = SrcePar::new(&p)?;
+                let t = hww3_wave::sources::SrceTables::new(&q)?;
+                let (nk, nth) = (p.i1("NK")? as usize, p.i1("NTH")? as usize);
+                let ptx = hww3_wave::cuda_adj::srce_ptx(&t, nk, nth)?;
+                println!(
+                    "{pf}: NK {nk}, NTH {nth}, GQM {}, GQMDIA {}, TAUWBUG0 {}: PTX of {} bytes",
+                    t.gqi[0] > 0,
+                    t.gqmdia,
+                    t.par[hww3_wave::sources::P_SINTAILPAR + 3] < 0.5,
+                    ptx.to_src().len()
+                );
+            }
+            Ok(())
+        }
         #[cfg(all(feature = "cubecl", feature = "cuda-c"))]
         (Some("adj-src"), Some(f)) => {
             let rep: usize = opt("--replicate").map(|s| s.parse()).transpose()?.unwrap_or(1);
@@ -2113,7 +2303,7 @@ fn main() -> Result<()> {
                 .split(',')
                 .map(|x| x.trim().parse())
                 .collect::<std::result::Result<_, _>>()?;
-            adj_src(PathBuf::from(f), rep, bu, bd, &masks)
+            adj_src(PathBuf::from(f), rep, bu, bd, &masks, opt("--params").map(PathBuf::from))
         }
         #[cfg(feature = "cubecl")]
         (Some("adj-dia"), Some(f)) => {
@@ -2156,10 +2346,10 @@ fn main() -> Result<()> {
             let nu: usize = opt("--units").map(|s| s.parse()).transpose()?.unwrap_or(128);
             let h: f64 = opt("--h").map(|s| s.parse()).transpose()?.unwrap_or(1e-4);
             let cut: f64 = opt("--tl-nlcut").map(|s| s.parse()).transpose()?.unwrap_or(0.0);
-            check_tl(PathBuf::from(f), nu, h, cut, a.iter().any(|x| x == "--tl-nlnode"), a.iter().any(|x| x == "--dia-unit-dn"))
+            check_tl(PathBuf::from(f), nu, h, cut, a.iter().any(|x| x == "--tl-nlnode"), a.iter().any(|x| x == "--dia-unit-dn"), opt("--params").map(PathBuf::from))
         }
         _ => bail!(
-            "usage: hww3-src check HARNESS | check-gqm GQM_HARNESS.bin | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] [--gqm NAMELISTS] [--tauwbug T] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] [--params P] [--nodes N] [--gqm-alg 0|1|2] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M,...] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]"
+            "usage: hww3-src check HARNESS | check-gqm GQM_HARNESS.bin | check-gqm-tl HARNESS --params P [--h H] | tables BASE.params [OTHER.params ...] | params BASE.params OUT.params [--betamax B] [--scale-par NAME:F+...] [--gqm NAMELISTS] [--tauwbug T] | build-params GRID_DIR NAMELISTS.nml OUT.params [--grid-nml F] [--check BASE.params] | check-ice-gpu HARNESS2 --params P --nml N --grid-nml G --data D [--f64] [--units N] | check-ice-tl HARNESS2 --params P --nml N --grid-nml G --data D [--h H] [--units N] | adj-ice HARNESS2 --params P --nml N --grid-nml G --data D [--units N] | check-gpu HARNESS [--f64] [--units N] [--replicate R] [--par-red] [--dia-unit-dn] [--params P] [--nodes N] [--gqm-alg 0|1|2] | check-tl HARNESS [--units N] [--h H] [--tl-nlcut C [--tl-nlnode]] [--dia-unit-dn] [--params P] | ptx-src PARAMS [PARAMS ...] | adj-src HARNESS [--replicate R] [--betau KNOTS:COEFS] [--betadu KNOTS:COEFS] [--betau-grid B0:DB:N] [--masks M,...] [--params P] | adj-dia HARNESS [--units N] [--replicate R] [--burn-replicate RB] [--reps K] [--only cubecl|burn] [--dia-unit-dn]"
         ),
     }
 }

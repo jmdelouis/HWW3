@@ -11,6 +11,11 @@
 //! recomputes each one's forward pass and runs the transposes of its parts:
 //! the transpose of the tangent kernel of `hww3_wave::srce_tl` (milestone
 //! M3), checked by dot-product tests against it (`hww3-src adj-src`).
+//!
+//! The GQM nonlinear interactions (`&SNL1 IQTYPE <= 0`, with `GQMDIA = 1`
+//! the DIA and the GQM weighted by `H_s` and `U10`) and `TAUWBUG = 0` are
+//! compiled in when the tables ask for them (macros `GQM`, `GQMDIA`,
+//! `TAUWBUG0`), the default kernels unchanged.
 
 use crate::dia_adj::DiaAdjTables;
 use crate::sources::*;
@@ -68,6 +73,48 @@ fn adj_minb() -> u32 {
     std::env::var("HWW3_ADJ_MINB").ok().and_then(|v| v.parse().ok()).filter(|v| (1..=4).contains(v)).unwrap_or(3)
 }
 
+/// The PTX of the value and adjoint kernels of the source terms for the
+/// tables `t` on `nk` frequencies and `nth` directions (NVRTC, no device
+/// needed): the configuration of the tables as macros (`ROMERO`, `GQM`,
+/// `GQMDIA`, `TAUWBUG0`, the sizes). Fails on a configuration the kernels
+/// do not have.
+pub fn srce_ptx(t: &SrceTables, nk: usize, nth: usize) -> Result<cudarc::nvrtc::Ptx> {
+    if t.par[P_SINTABLE] <= 0.0 {
+        return Err(anyhow!("the CUDA C source terms need SINTABLE = 1 (the tail stress from the tables)"));
+    }
+    let gqm = t.gqi[0] > 0;
+    let gqmdia = gqm && t.gqmdia;
+    let tauwbug0 = t.par[P_SINTAILPAR + 3] < 0.5;
+    let nu = 128usize;
+    let romero = t.par[P_RO] != 0.0;
+    let nspec = nk * nth;
+    let nue = t.nspecy + nth;
+    if nue > 2 * nspec || nue < 10 * nk {
+        bail!("the adjoint kernel's scratch needs 10 NK <= NSPECY + NTH <= 2 NSPEC (NSPECY {}, NSPEC {nspec})", t.nspecy);
+    }
+    let mut defs = par_defs();
+    defs.extend([
+        format!("-DNK={nk}u"),
+        format!("-DNTH={nth}u"),
+        format!("-DNSPECX={}u", t.nspecx),
+        format!("-DNSPECY={}u", t.nspecy),
+        format!("-DNSAT={}u", t.nsat.max(1)),
+        format!("-DNU={nu}u"),
+        format!("-DROMERO={}", romero as u32),
+        format!("-DGQM={}", gqm as u32),
+        format!("-DGQMDIA={}", gqmdia as u32),
+        format!("-DTAUWBUG0={}", tauwbug0 as u32),
+        // source lines for the profilers (no cost at run time)
+        "-lineinfo".to_string(),
+        // nodes per SM asked of the adjoint and value kernels (their register caps)
+        format!("-DMINB_ADJ={}", adj_minb()),
+        "-DMINB_FWD=3".to_string(),
+    ]);
+    let src = [W3SRCE, W3SRCE_FWD, W3SRCE_ADJ1, W3SRCE_ADJ1B, W3SRCE_ADJ2, W3SRCE_ADJ3, W3SRCE_ADJ].join("\n");
+    let opts = CompileOptions { arch: Some("compute_80"), options: defs, ..Default::default() };
+    compile_ptx_with_opts(src, opts).map_err(|e| anyhow!("NVRTC: {e:?}"))
+}
+
 /// The source tables of [`SrceTables`] on the device, and the kernels.
 pub struct SrceCuda {
     /// The context.
@@ -96,6 +143,14 @@ pub struct SrceCuda {
     dtauhf: CudaSlice<f64>,
     tb: [CudaSlice<u32>; 6],
     sat_t: [CudaSlice<u32>; 2],
+    gq: CudaSlice<f64>,
+    gqi: CudaSlice<u32>,
+    /// The scratch of the value kernel per node (values: 3 NSPEC, 8 with the
+    /// GQM).
+    scr_fwd: usize,
+    /// The scratch of the adjoint kernel per node (values: 8 NSPEC, 5 more
+    /// with the GQM, 1 more with `TAUWBUG = 0`).
+    scr_adj: usize,
     /// The numbers of sub-steps of the nodes at the last call of
     /// [`SrceCuda::adjoint_dev`], from which the next call sizes the tape
     /// without a count pass.
@@ -260,39 +315,14 @@ impl SrceCuda {
     /// the tables to the device. The derivative of the tail-stress table in
     /// `BETAMAX` is zero until [`SrceCuda::set_dtauhf`].
     pub fn new(t: &SrceTables, nk: usize, nth: usize) -> Result<SrceCuda> {
-        if t.gqi[0] > 0 || t.par[P_SINTAILPAR + 3] < 0.5 {
-            return Err(anyhow!("the CUDA C source terms have neither the GQM nor TAUWBUG = 0"));
-        }
-        if t.par[P_SINTABLE] <= 0.0 {
-            return Err(anyhow!("the CUDA C source terms need SINTABLE = 1 (the tail stress from the tables)"));
-        }
+        let gqm = t.gqi[0] > 0;
+        let tauwbug0 = t.par[P_SINTAILPAR + 3] < 0.5;
         let nu = 128usize;
-        let romero = t.par[P_RO] != 0.0;
         let nspec = nk * nth;
         let nue = t.nspecy + nth;
         let nb1 = t.nspecx + nth;
-        if nue > 2 * nspec || nue < 10 * nk {
-            bail!("the adjoint kernel's scratch needs 10 NK <= NSPECY + NTH <= 2 NSPEC (NSPECY {}, NSPEC {nspec})", t.nspecy);
-        }
-        let mut defs = par_defs();
-        defs.extend([
-            format!("-DNK={nk}u"),
-            format!("-DNTH={nth}u"),
-            format!("-DNSPECX={}u", t.nspecx),
-            format!("-DNSPECY={}u", t.nspecy),
-            format!("-DNSAT={}u", t.nsat.max(1)),
-            format!("-DNU={nu}u"),
-            format!("-DROMERO={}", romero as u32),
-            // source lines for the profilers (no cost at run time)
-            "-lineinfo".to_string(),
-            // nodes per SM asked of the adjoint and value kernels (their register caps)
-            format!("-DMINB_ADJ={}", adj_minb()),
-            "-DMINB_FWD=3".to_string(),
-        ]);
-        let src = [W3SRCE, W3SRCE_FWD, W3SRCE_ADJ1, W3SRCE_ADJ1B, W3SRCE_ADJ2, W3SRCE_ADJ3, W3SRCE_ADJ].join("\n");
+        let ptx = srce_ptx(t, nk, nth)?;
         let ctx = CudaContext::new(0)?;
-        let opts = CompileOptions { arch: Some("compute_80"), options: defs, ..Default::default() };
-        let ptx = compile_ptx_with_opts(src, opts).map_err(|e| anyhow!("NVRTC: {e:?}"))?;
         let module = ctx.load_module(ptx)?;
         let f_fwd = module.load_function("srce_fwd")?;
         let f_adj = module.load_function("srce_adj")?;
@@ -341,8 +371,14 @@ impl SrceCuda {
             sate.push(0);
         }
         let sat_t = [st.clone_htod(&sats)?, st.clone_htod(&sate)?];
+        let scr_fwd = if gqm { 8 * nspec } else { 3 * nspec };
+        let scr_adj = (8 + 5 * gqm as usize + tauwbug0 as usize) * nspec;
         Ok(SrceCuda {
             sat_t,
+            gq: st.clone_htod(&one(&t.gq))?,
+            gqi: st.clone_htod(&oneu(&t.gqi))?,
+            scr_fwd,
+            scr_adj,
             par: st.clone_htod(&t.par)?,
             sig: st.clone_htod(&t.sig)?,
             dden: st.clone_htod(&t.dden)?,
@@ -422,14 +458,14 @@ impl SrceCuda {
         b.arg(&d.wn).arg(&d.cg).arg(&d.dw).arg(&d.u10).arg(&d.u10d).arg(&d.ice).arg(&d.d50).arg(&d.psic).arg(&d.lnb).arg(&d.nflag);
         b.arg(&self.par).arg(&self.sig).arg(&self.dden).arg(&self.ecos).arg(&self.esin).arg(&self.sig2k).arg(&self.dden2k);
         b.arg(&self.fwtab).arg(&self.erftab).arg(&self.satw).arg(&self.sati).arg(&self.dia_ip).arg(&self.dia_ic).arg(&self.af11);
-        b.arg(&self.taut).arg(&self.tauhf).arg(&self.cumw);
+        b.arg(&self.taut).arg(&self.tauhf).arg(&self.cumw).arg(&self.gq).arg(&self.gqi);
     }
 
     /// The value kernel on nodes `i0 .. i0 + n` of `np`: spectra at `va`
     /// updated in place; with `tape` non-zero, the records of the sub-steps
     /// written (`[tape, tape_off, tape_cap]`); `nsub` (or 0) the number of
     /// sub-steps of each node; `scr` the scratch of the `n` nodes
-    /// (`3 nspec` values each).
+    /// (`scr_fwd` values each).
     #[allow(clippy::too_many_arguments)]
     fn launch_fwd(&self, d: &SrceDev, va: u64, ust: u64, dtdyn: u64, dtg: f64, np: usize, i0: usize, n: usize, tape: [u64; 3], nsub: u64, scr: u64) -> Result<()> {
         if n == 0 {
@@ -465,9 +501,9 @@ impl SrceCuda {
     /// [`crate::model::Config::srce_cuda`]. Synchronous.
     pub fn forward_into(&self, d: &SrceDev, va: u64, ust: u64, dtdyn: u64, dtg: f64, np: usize) -> Result<()> {
         let st = &self.st;
-        // the scratch of the value kernel: 3 nspec values per node of a launch
+        // the scratch of the value kernel: scr_fwd values per node of a launch
         let nb = np.clamp(1, 1 << 16);
-        let need = 3 * self.nk * self.nth * nb;
+        let need = self.scr_fwd * nb;
         let mut scr = self.fwd_scr.lock().map_err(|_| anyhow!("the scratch of the value kernel"))?;
         if scr.as_ref().is_none_or(|s| s.len() < need) {
             *scr = Some(st.alloc_zeros::<f64>(need)?);
@@ -492,7 +528,7 @@ impl SrceCuda {
         let d_va = st.clone_htod(h.va)?;
         let d_ust = st.alloc_zeros::<f64>(np)?;
         let d_dtdyn = st.alloc_zeros::<f64>(np)?;
-        let d_scr = st.alloc_zeros::<f64>(3 * self.nk * self.nth * np)?;
+        let d_scr = st.alloc_zeros::<f64>(self.scr_fwd * np)?;
         st.synchronize()?;
         let t0 = std::time::Instant::now();
         self.launch_fwd(&d, raw(&d_va, st), raw(&d_ust, st), raw(&d_dtdyn, st), dtg, np, 0, np, [0; 3], 0, raw(&d_scr, st))?;
@@ -557,7 +593,7 @@ impl SrceCuda {
         st.synchronize()?;
         let t0 = std::time::Instant::now();
         unsafe { cudarc::driver::result::memcpy_dtod_async(ptape, va, n * 8, st.cu_stream())? };
-        // the tape of a batch and the scratch of the kernels (8 nspec values
+        // the tape of a batch and the scratch of the kernels (scr_adj values
         // per node of a batch, at most the tape) in the free memory, less
         // ADJ_RESERVE
         let free = free_mem();
@@ -568,9 +604,9 @@ impl SrceCuda {
             free as f64 / 1e9
         );
         info.tape_cap = tape_max;
-        let max_nodes = (tape_max / (64 * nspec)).clamp(1, 1 << 16);
-        let d_scr = st.alloc_zeros::<f64>(8 * nspec * max_nodes.min(np))?;
-        info.scratch_bytes = 64 * nspec * max_nodes.min(np);
+        let max_nodes = (tape_max / (8 * self.scr_adj)).clamp(1, 1 << 16);
+        let d_scr = st.alloc_zeros::<f64>(self.scr_adj * max_nodes.min(np))?;
+        info.scratch_bytes = 8 * self.scr_adj * max_nodes.min(np);
         let pscr = raw(&d_scr, st);
         // the tape of each node (records): from the counts of the last call,
         // or from a count pass
