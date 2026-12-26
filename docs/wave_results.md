@@ -4110,3 +4110,12 @@ The DIA takes 1.69 µs in the same job. Loop 2 takes 17.9 µs with 64 units per 
 | `GQMDIA = 2` (GQM) | 14,213 | 5,728 | 2.5 | 2.4 mm |
 
 In the same job, the run with the DIA takes 637 s and is identical byte for byte to its reference, in f32 and in f64. All H_s are finite. With `GQMDIA = 2`, no point differs by more than 1 cm. With `GQMDIA = 1`, 1,322 of the 3.3 million grid points do, for an rms difference of at most 1.9 mm per grid. These runs use the weight of the GQM without a bound. It is negative where only one of H_s and U10 is above its threshold, and the source step then amplifies round-off, which is probably where these differences come from.
+
+The weight has since been bounded to [0, 1] by default. The same script on the merged code (job 9760249, 25 December) gives:
+
+| | loop 0 (s per model day) | loop 2 | loop 0 / loop 2 | largest difference in H_s after 1 h |
+|---|---|---|---|---|
+| `GQMDIA = 1` (6 m, 15 m/s), weight bounded | 1,145 | 1,163 | 1.0 | 0.001 mm |
+| `GQMDIA = 2` (GQM) | 14,213 | 5,726 | 2.5 | 2.4 mm |
+
+With the bound, `GQMDIA = 1` costs 1.8 times the DIA (637 s in the same job) in place of 5.7 times with loop 2, and the two loops give the same H_s to round-off, so that the differences of the table before came from the weights outside [0, 1]. The run with the DIA is again identical byte for byte to its reference, in f32 and in f64.
