@@ -64,7 +64,7 @@ nml() {
   [ $(grep -c 'GQMDIA_BOUND = 0' $O/$1.nml) = 1 ] || echo "$1: GQMDIA = 1 not found once" >&2
   echo $O/$1.nml
 }
-# the outputs of BIN and REF without the times
+# the outputs of BIN and REF without the times and the kernels' local memory
 same() {
   local a=$1 b=$2
   if grep -qE "rror|panicked" $a $b; then
@@ -77,8 +77,10 @@ same() {
   local t='s/\(value run [^)]*\)/(T)/; s/restore [^(]*\(source adjoint/T (source adjoint/'
   t="$t"'; s/"(parts|secs|secs_runs|srce)":\[[^]]*\],?//g; s/"(t_adj|t_tl|wait)":[^,}]*,?//g'
   t="$t"'; s/[0-9]+(\.[0-9]+)?(e[-+]?[0-9]+)? ?(ms|us|s)\b/T/g; s/\([0-9.]+ times [^)]*\)/(R)/g'
+  # the stack that the compiler gives a kernel, which is not a result
+  t="$t"'; s/[0-9]+ B of local memory per thread/M of local memory per thread/g'
   if diff <(sed -E "$t" $a) <(sed -E "$t" $b) > $a.diff; then
-    echo "-- $(basename $a): identical to the reference apart from the times ($(wc -l < $a) lines)"
+    echo "-- $(basename $a): identical to the reference apart from the times and the local memory ($(wc -l < $a) lines)"
   else
     echo "-- $(basename $a): DIFFERS from the reference"
     head -40 $a.diff
