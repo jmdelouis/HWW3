@@ -28,6 +28,10 @@ use std::sync::Arc;
 
 /// The CUDA C value of the source terms (device functions).
 pub const W3SRCE: &str = include_str!("cuda/w3srce.cuh");
+/// The GQM by gathering (the value).
+pub const W3SRCE_GQM: &str = include_str!("cuda/w3srce_gqm.cuh");
+/// The transpose of [`W3SRCE_GQM`], by gathering.
+pub const W3SRCE_GQM_ADJ: &str = include_str!("cuda/w3srce_gqm_adj.cuh");
 /// The CUDA C value kernel of the source terms.
 pub const W3SRCE_FWD: &str = include_str!("cuda/w3srce_fwd.cu");
 /// The adjoints of `CALC_USTAR`, `W3SPR4`, `W3SLN1`, `W3SDB1`, `W3SBT4`.
@@ -74,6 +78,23 @@ fn adj_minb() -> u32 {
     std::env::var("HWW3_ADJ_MINB").ok().and_then(|v| v.parse().ok()).filter(|v| (1..=4).contains(v)).unwrap_or(3)
 }
 
+/// Whether the GQM of the CUDA C kernels for the tables `t` runs by gathering
+/// ([`W3SRCE_GQM`], [`W3SRCE_GQM_ADJ`]): the default when the tables have the
+/// GQM and its arrays fit in the shared memory of the DIA's
+/// (`NSPECY + NTH + 2 (NSPECX + NTH)` values) and in the scratch of the GQM.
+/// The environment variable `HWW3_ADJ_GQM = 0` keeps the first loops, which
+/// exchange the interactions through the scratch, for comparisons.
+pub fn gqm_gathers(t: &SrceTables, nk: usize, nth: usize) -> bool {
+    if t.gqi[0] == 0 {
+        return false;
+    }
+    let m = t.gqi[1] as usize;
+    let region = t.nspecy + 2 * t.nspecx + 3 * nth;
+    let value = 2 * (1 + nk + m) * nth + 2 * nk;
+    let adjoint = (1 + nk + m + 2 * (nk + 1)) * nth;
+    value.max(adjoint) <= region && m <= 2 * nk && std::env::var("HWW3_ADJ_GQM").map_or(true, |v| v != "0")
+}
+
 /// The PTX of the value and adjoint kernels of the source terms for the
 /// tables `t` on `nk` frequencies and `nth` directions (NVRTC, no device
 /// needed): the configuration of the tables as macros (`ROMERO`, `GQM`,
@@ -111,10 +132,14 @@ pub fn srce_ptx(t: &SrceTables, nk: usize, nth: usize) -> Result<cudarc::nvrtc::
         format!("-DMINB_ADJ={}", adj_minb()),
         "-DMINB_FWD=3".to_string(),
     ]);
+    if gqm {
+        defs.push(format!("-DGQM_M={}u", t.gqi[1]));
+        defs.push(format!("-DGQM_PULL={}", gqm_gathers(t, nk, nth) as u32));
+    }
     if gqmdia && t.gqmdia_bound {
         defs.push("-DGQMDIA_BOUND=1".to_string());
     }
-    let src = [W3SRCE, W3SRCE_FWD, W3SRCE_ADJ1, W3SRCE_ADJ1B, W3SRCE_ADJ2, W3SRCE_ADJ3, W3SRCE_ADJ].join("\n");
+    let src = [W3SRCE, W3SRCE_GQM, W3SRCE_FWD, W3SRCE_ADJ1, W3SRCE_ADJ1B, W3SRCE_GQM_ADJ, W3SRCE_ADJ2, W3SRCE_ADJ3, W3SRCE_ADJ].join("\n");
     let opts = CompileOptions { arch: Some("compute_80"), options: defs, ..Default::default() };
     compile_ptx_with_opts(src, opts).map_err(|e| anyhow!("NVRTC: {e:?}"))
 }

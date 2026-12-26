@@ -2309,8 +2309,9 @@ fn main() -> Result<()> {
                 let (nk, nth) = (p.i1("NK")? as usize, p.i1("NTH")? as usize);
                 let ptx = hww3_wave::cuda_adj::srce_ptx(&t, nk, nth)?;
                 println!(
-                    "{pf}: NK {nk}, NTH {nth}, GQM {}, GQMDIA {}{}, TAUWBUG0 {}: PTX of {} bytes",
+                    "{pf}: NK {nk}, NTH {nth}, GQM {}{}, GQMDIA {}{}, TAUWBUG0 {}: PTX of {} bytes",
                     t.gqi[0] > 0,
+                    if hww3_wave::cuda_adj::gqm_gathers(&t, nk, nth) { " (by gathering)" } else { "" },
                     t.gqmdia,
                     if t.gqmdia_bound { " (bounded)" } else { "" },
                     t.par[hww3_wave::sources::P_SINTAILPAR + 3] < 0.5,

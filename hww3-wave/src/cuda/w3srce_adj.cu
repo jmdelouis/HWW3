@@ -137,7 +137,12 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
 #if GQMDIA
         gqmdia_w(in.gq, emean, u, gwd, gwg, gdre, gdru);
 #endif
+#if GQM_PULL
+        // the sums S and D stay in gs (3 and 4 NSPEC) for the transpose
+        if (gwg != 0.0) snl_gqm_pull(in.gq, in.gqi, in.sig, a, kb, S.ue, S.gs + 3 * NSPEC, S.gs + 4 * NSPEC, vs, vd, isc_nl * gwg);
+#else
         if (gwg != 0.0) snl_gqm(in.gq, in.gqi, in.sig, a, kb, S.ue, S.b1, S.dn, S.b2, S.gs, vs, vd, isc_nl * gwg);
+#endif
         if (gwd != 0.0) snl1(par, in.sig, in.dia_ip, in.dia_ic, in.af11, a, kb, S.ue, S.b1, S.b2, S.dn, vs, vd, wnmean * depth, isc_nl * gwd);
 #else
         snl1(par, in.sig, in.dia_ip, in.dia_ic, in.af11, a, kb, S.ue, S.b1, S.b2, S.dn, vs, vd, wnmean * depth, isc_nl);
@@ -347,7 +352,13 @@ srce_adj(const double *va, const double *vout, const double *ybar, double *abar,
             // the GQM and, with GQMDIA, the DIA and the weights wg = RAT,
             // wd = 1 - RAT (their cotangents: that of the scale of each)
             double wgb = 0.0, wdb = 0.0;
+#if GQM_PULL
+            if (gwg != 0.0)
+                wgb = isc_nl * snl_gqm_adj_pull(in.gq, in.gqi, in.sig, a, kb, vsb, vdb, ab, S.ue, S.kbb, S.gs + 3 * NSPEC, S.gs + 4 * NSPEC,
+                                                S.gs, S.red, isc_nl * gwg);
+#else
             if (gwg != 0.0) wgb = isc_nl * snl_gqm_adj(in.gq, in.gqi, in.sig, a, kb, vsb, vdb, ab, S.b1, S.gs, S.red, isc_nl * gwg);
+#endif
             if (gwd != 0.0) {
                 __syncthreads();
                 const double nl0 = scb[B_SNLC1];

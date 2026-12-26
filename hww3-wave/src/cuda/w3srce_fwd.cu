@@ -155,7 +155,11 @@ srce_fwd(double *va, SRCE_IN_ARGS, double *ust_out, double *dtdyn_out, double dt
 #if GQMDIA
             gqmdia_w(in.gq, emean, u, wd, wg, dre, dru);
 #endif
+#if GQM_PULL
+            if (wg != 0.0) snl_gqm_pull(in.gq, in.gqi, in.sig, a, kb, S.ue, S.gs, S.gs + NSPEC, vs, vd, isc_nl * wg);
+#else
             if (wg != 0.0) snl_gqm(in.gq, in.gqi, in.sig, a, kb, S.ue, S.b1, S.dn, S.b2, S.gs, vs, vd, isc_nl * wg);
+#endif
             if (wd != 0.0) snl1(par, in.sig, in.dia_ip, in.dia_ic, in.af11, a, kb, S.ue, S.b1, S.b2, S.dn, vs, vd, wnmean * depth, isc_nl * wd);
         }
 #else
