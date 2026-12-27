@@ -602,12 +602,20 @@ Measured again (jobs 9974794 and 9979779), in the same units:
 | value run | 216 | 298 | 1,210 |
 | value run, recomputation and adjoint | 1,040 | 1,640 | 6,130 |
 | the same with the first loops | - | 2,120 | 17,100 |
-| tangent, one direction | 270 | 1,320 | 17,600 |
+| tangent, one direction | 270 | 540 | 2,570 |
+| the same with the first loop | - | 1,320 | 17,600 |
 
 A gradient with `GQMDIA = 2` is 2.8 times faster and costs 5.9 times that of
 the DIA over the same step; with `GQMDIA = 1` at 6 m and 15 m/s it is 1.3 times
-faster. The tangent still takes the first loop: with `GQMDIA = 2` one of its
-directions now costs more than a whole gradient. The dot products agree to 3.1e-13
+faster. The tangent (`srce_gqm::snl_gqm_pull_tl`) also gathers, with the loop of
+the value kernel; `HWW3_TL_GQM=0` brings its first loop back. One of its
+directions is 6.8 times faster with `GQMDIA = 2` and 2.4 times with `GQMDIA = 1`,
+and costs 9.5 and 2 times that of the DIA (jobs 10017663 and 10016939; the time
+with `GQMDIA = 1` leaves out the first direction, which compiles the kernel).
+With the new tangent the dot products agree to 4.8e-13 (spectrum), 2.2e-11
+(`BETAMAX`) and 2.5e-11 (`SDSC2`) with `GQMDIA = 2`, and to 5.48e-9 at worst with
+`GQMDIA = 1`, and the default run keeps its outputs. With the first loop of the
+tangent, the dot products agree to 3.1e-13
 (spectrum) and 4.5e-11 (`BETAMAX`) with `GQMDIA = 2`, and to 5.48e-9, 4.43e-9,
 3.77e-9 and 2.98e-9 with `GQMDIA = 1`, in the order of the table of the checks,
 as with the first loops; the outputs of the default run are identical to those

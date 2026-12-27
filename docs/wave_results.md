@@ -4144,3 +4144,27 @@ WW3 has no adjoint, so its times are for the value run only. The coupled run of 
 | `GQMDIA = 2` (GQM) | not measured | 5,726 |
 
 The time of WW3 is the mean of a run of 140 days on Datarmor with its outputs, that of HWW3 comes from a run of 1 h.
+
+### The tangent of the GQM by gathering (27 December)
+
+The tangent kernel now computes the GQM and its tangent by gathering too. `scripts/gqm_tl_loop_hpc.slurm` compares it with the first loop on an A100 in f64, on the 1,869 nodes of the harness (job 10016365). Times of one source step along `BETAMAX`, in seconds:
+
+| | first loop | by gathering |
+|---|---|---|
+| DIA | - | 0.039 |
+| `GQMDIA = 1` (6 m, 15 m/s) | 0.095 | 0.045 |
+| `GQMDIA = 1` (1.5 m, 8 m/s) | 1.34 | 0.21 |
+| `GQMDIA = 2` (GQM) | 1.36 | 0.19 |
+
+The two loops have the same differences from finite differences, to the digits printed.
+
+Over whole steps of ARC-15KM (jobs 10016773, 10016939 and 10017663), in seconds per model day in f64:
+
+| | DIA | `GQMDIA = 1` (6 m, 15 m/s) | `GQMDIA = 2` |
+|---|---|---|---|
+| value run | 216 | 298 | 1,210 |
+| tangent, one direction, first loop | - | 1,320 | 17,600 |
+| tangent, one direction, by gathering | 270 | 540 | 2,570 |
+| gradient, with its value runs | 1,040 | 1,640 | 6,130 |
+
+All the checks pass: tangent and adjoint agree to 2.5e-11 with `GQMDIA = 2` and to 5.5e-9 with `GQMDIA = 1`, and the outputs of the default run are identical. The first direction of a run also compiles the kernel, about 12 s with the DIA or `GQMDIA = 2` when it is not in the cache. For scale, WW3 in Fortran with the DIA takes 985 s per model day on 252 cores for the value run of the three coupled IRI grids, which is another configuration (table above); it has no tangent.

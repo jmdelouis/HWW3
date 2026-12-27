@@ -32,6 +32,7 @@
 
 use crate::sources::*;
 use crate::srce::*;
+use crate::srce_gqm::{gs_len_tl, snl_gqm_pull_tl};
 use cubecl::prelude::*;
 
 /// Slots of `kb` (and `kd`) of the tangent kernel after those of
@@ -2283,6 +2284,8 @@ pub fn srce_tl<F: Float>(
     #[comptime] gqmdia: bool,
     #[comptime] gqmdia_bound: bool,
     #[comptime] tauwbug0: bool,
+    #[comptime] gqm_alg: u32,
+    #[comptime] gqm_m: usize,
 ) {
     let i = CUBE_POS as usize;
     let t = UNIT_POS as usize;
@@ -2313,8 +2316,9 @@ pub fn srce_tl<F: Float>(
             let mut dr = Shared::<[F]>::new_slice(3 * nth);
             let mut drd = Shared::<[F]>::new_slice(2 * nth);
             let mut red = Shared::<[F]>::new_slice(nu);
-            // the five contributions per bin of the GQM
-            let mut gs = Shared::<[F]>::new_slice(comptime!(if gqm { 5 * nk * nth } else { 1usize }));
+            // the five contributions per bin of the first loop of the GQM, or
+            // the spectrum and its tangent with their margins (srce_gqm)
+            let mut gs = Shared::<[F]>::new_slice(comptime!(if gqm { gs_len_tl(gqm_alg, nk, nth, gqm_m) } else { 1usize }));
             for r in 0..(nspec + nu - 1) / nu {
                 let is = r * nu + t;
                 if is < nspec {
@@ -2562,7 +2566,11 @@ pub fn srce_tl<F: Float>(
                         }
                     }
                     if wg != zero {
-                        snl_gqm_tl::<F>(gq, gqi, sig, &a, &ad, &kb, &mut b1, &mut gs, &mut vs, &mut vsd, &mut vd, &mut vdd, isc_nl * wg, isc_nl * dwg, nk, nth, nu);
+                        if gqm_alg == 0 {
+                            snl_gqm_tl::<F>(gq, gqi, sig, &a, &ad, &kb, &mut b1, &mut gs, &mut vs, &mut vsd, &mut vd, &mut vdd, isc_nl * wg, isc_nl * dwg, nk, nth, nu);
+                        } else {
+                            snl_gqm_pull_tl::<F>(gq, gqi, sig, &a, &ad, &kb, &mut b1, &mut gs, &mut vs, &mut vsd, &mut vd, &mut vdd, isc_nl * wg, isc_nl * dwg, nk, nth, nu, gqm_m);
+                        }
                     }
                     if wd != zero {
                         // d (wd S) = wd dS + dwd S with S proportional to NLPROP:
@@ -2932,6 +2940,8 @@ impl<F: Real> SourceKernel<F> {
     #[allow(clippy::too_many_arguments)]
     pub fn launch_tl(&self, client: &Client, s: &SrceArgs, d: &TangentArgs, dtg: f32, np: usize, nk: usize, nth: usize) {
         let nspec = nk * nth;
+        // HWW3_TL_GQM=0: the first loop of the GQM, to compare
+        let alg = if std::env::var("HWW3_TL_GQM").is_ok_and(|v| v == "0") { 0 } else { self.gqm_alg };
         unsafe {
             srce_tl::launch_unchecked::<F>(
                 client,
@@ -2989,6 +2999,8 @@ impl<F: Real> SourceKernel<F> {
                 self.gqmdia,
                 self.gqmdia_bound,
                 self.tauwbug0,
+                alg,
+                self.gqm_m,
             );
         }
     }
