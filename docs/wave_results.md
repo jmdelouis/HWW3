@@ -4119,3 +4119,28 @@ The weight has since been bounded to [0, 1] by default. The same script on the m
 | `GQMDIA = 2` (GQM) | 14,213 | 5,726 | 2.5 | 2.4 mm |
 
 With the bound, `GQMDIA = 1` costs 1.8 times the DIA (637 s in the same job) in place of 5.7 times with loop 2, and the two loops give the same H_s to round-off, so that the differences of the table before came from the weights outside [0, 1]. The run with the DIA is again identical byte for byte to its reference, in f32 and in f64.
+
+### The adjoint of the GQM by gathering (27 December)
+
+The CUDA C kernels of the source terms, which make the adjoint, now compute the GQM and its adjoint from the spectrum gathered by every bin, as loop 2 does. `scripts/gqm_adj_loop_hpc.slurm` compares them with the first loops on an A100 in f64, on 14,952 nodes (the 1,869 nodes of the harness repeated 8 times; job 9940821). Times of one source step in seconds; the two adjoint times are those of the two ways of keeping the tape:
+
+| | value kernel, first loop | by gathering | adjoint kernel, first loop | by gathering |
+|---|---|---|---|---|
+| DIA | - | 0.06 | - | 0.20, 0.19 |
+| `GQMDIA = 1` (6 m, 15 m/s) | 0.07 | 0.08 | 0.29, 0.29 | 0.28, 0.27 |
+| `GQMDIA = 1` (1.5 m, 8 m/s) | 0.79 | 0.23 | 2.08, 2.15 | 0.76, 0.76 |
+| `GQMDIA = 2` (GQM) | 1.28 | 0.36 | 3.14, 3.10 | 1.06, 0.96 |
+
+The adjoint of the GQM is 3 times faster and costs 5 times that of the DIA in place of 16. The dot products of tangent and adjoint agree to 1.1e-14 over all the nodes and to 1.1e-10 on the worst one.
+
+Over whole steps of ARC-15KM (358,184 sea points, f64, jobs 9974794 and 9979779), a gradient, with its value run and the recomputed steps, takes 6,130 s per model day with `GQMDIA = 2` in place of 17,100 s, and 1,640 s with `GQMDIA = 1` at 6 m and 15 m/s in place of 2,120 s, against 1,040 s with the DIA. These gains include loop 2 in the value runs. The checks are in [the model description](wave_model.md).
+
+WW3 has no adjoint, so its times are for the value run only. The coupled run of the three IRI grids (2,077,465 sea points) takes, in seconds per model day:
+
+| | WW3 (Fortran, DIA), 252 cores | HWW3 on one A100, f32 |
+|---|---|---|
+| DIA | 985 | 637 |
+| `GQMDIA = 1` (6 m, 15 m/s) | not measured | 1,163 |
+| `GQMDIA = 2` (GQM) | not measured | 5,726 |
+
+The time of WW3 is the mean of a run of 140 days on Datarmor with its outputs, that of HWW3 comes from a run of 1 h.

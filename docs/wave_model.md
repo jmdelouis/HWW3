@@ -590,6 +590,30 @@ after the restart costs more than the second (value run 15.5 s for one step and
 23.1 s for two at 6 m and 15 m/s), so the columns scaled from one step are too
 high compared with those scaled from two.
 
+These are the times of the first loops, in the CubeCL value kernel and in the
+CUDA C kernels. The value runs now take loop 2 by default, and the CUDA C
+kernels compute the GQM (`w3srce_gqm.cuh`) and its adjoint
+(`w3srce_gqm_adj.cuh`) by gathering, when their arrays fit in the shared memory
+(`cuda_adj::gqm_gathers`); `HWW3_ADJ_GQM=0` brings the first CUDA C loop back.
+Measured again (jobs 9974794 and 9979779), in the same units:
+
+| | DIA (one step) | `GQMDIA = 1`, 6 m and 15 m/s (two steps) | `GQMDIA = 2` (one step) |
+|---|---|---|---|
+| value run | 216 | 298 | 1,210 |
+| value run, recomputation and adjoint | 1,040 | 1,640 | 6,130 |
+| the same with the first loops | - | 2,120 | 17,100 |
+| tangent, one direction | 270 | 1,320 | 17,600 |
+
+A gradient with `GQMDIA = 2` is 2.8 times faster and costs 5.9 times that of
+the DIA over the same step; with `GQMDIA = 1` at 6 m and 15 m/s it is 1.3 times
+faster. The tangent still takes the first loop: with `GQMDIA = 2` one of its
+directions now costs more than a whole gradient. The dot products agree to 3.1e-13
+(spectrum) and 4.5e-11 (`BETAMAX`) with `GQMDIA = 2`, and to 5.48e-9, 4.43e-9,
+3.77e-9 and 2.98e-9 with `GQMDIA = 1`, in the order of the table of the checks,
+as with the first loops; the outputs of the default run are identical to those
+of the build before, apart from the times and the local memory of the kernel.
+On the 1,869 harness nodes all the checks pass too (job 9961941).
+
 ### `hww3-pre` (preprocessing)
 
 ```text
