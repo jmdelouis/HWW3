@@ -40,9 +40,10 @@
 # (scripts/hpx_restart_hpc.slurm, or links to them), SEG0=20190129,
 # OUTFROM=20190201, KEEP=20190129+20190301 (the dates of KEEP separated by
 # spaces or by +, which --export allows; scripts/hpx_long_chain.sh with
-# START=20190129). The parameters BETAMAX, FSDSC2, FNLPROP, FBJGAM, BETAU of
-# scripts/hpx_window_hpc.slurm and the options EXTRA are passed to the run
-# when set (none by default: the parameters of GRID/iri.params).
+# START=20190129). The parameters BETAMAX, FSDSC2, FNLPROP, FBJGAM, BETAU and
+# BETADU (with BIN a build that has it) of scripts/hpx_window_hpc.slurm and
+# the options EXTRA are passed to the run when set (none by default: the
+# parameters of GRID/iri.params).
 S=/scratch/jmdeloui/HWW3
 G=${GRID:-$S/src_hpx/grids/glob_hpx1024}
 B=${BIN:-$S/target_hpx/release}
@@ -76,6 +77,7 @@ F="--wind $FO/wind.ww3 --current $FO/current.ww3 --ice $FO/ice.ww3 --sources $G/
 PAR="${BETAMAX:+--betamax $BETAMAX}"
 [ -n "$FSDSC2$FNLPROP$FBJGAM" ] && PAR="$PAR --scale-par SDSC2:${FSDSC2:-1}+NLPROP:${FNLPROP:-1}+BJGAM:${FBJGAM:-1}"
 [ -n "$BETAU" ] && PAR="$PAR --betau $(echo $BETAU | tr / ,) ${BETAU_GRID:+--betau-grid $BETAU_GRID}"
+[ -n "$BETADU" ] && PAR="$PAR --betadu $(echo $BETADU | tr / ,)${BETAU_GRID:+ --betau-grid $BETAU_GRID}"
 F="$F $PAR ${EXTRA:-}"
 PREV=$L/rst_$SEG0.ww3
 if [ -f $PREV ]; then
