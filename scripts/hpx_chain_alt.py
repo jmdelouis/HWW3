@@ -3,11 +3,14 @@ against the altimeters over a long period, on the same rows for all of them:
 the validation of the calibrated parameters outside the windows of the cost.
 
     python scripts/hpx_chain_alt.py GRID_DIR L3_DIR START END NAME:DIR NAME:DIR [...]
-        [--every H] [--sigma S] [--huber D] [--l3-var VAR] [--json OUT] [--npz OUT]
+        [--every H] [--sigma S] [--huber D] [--l3-var VAR] [--json OUT] [--npz OUT] [--keep OUT]
 
 DIR is the folder of a chain (DIR/part_*/out/hs_YYYYMMDDHH.f32) or of its
 outputs (DIR/hs_YYYYMMDDHH.f32); at the time shared by two parts the file of
-the earlier part is read. START and END are YYYYMMDDHH; every output of the
+the earlier part is read. DIR can also be a file written by --keep in an
+earlier call, which holds the chain NAME at every sample: the chain is then
+taken from it without its outputs, for the same period and the same samples
+(anything else stops the script). START and END are YYYYMMDDHH; every output of the
 period, one every H hours (default 3), must be there for every chain.
 
 The rows are made as those of the windows (cal_obs_iri.py build): every L3
@@ -86,6 +89,7 @@ def main():
     ap.add_argument("--l3-var", default=ci.L3_VAR)
     ap.add_argument("--json")
     ap.add_argument("--npz")
+    ap.add_argument("--keep", help="write the chains at every sample, to compare them later without their outputs")
     a = ap.parse_args()
     runs = [tuple(x.split(":", 1)) for x in a.runs]
     names = [r[0] for r in runs]
@@ -95,8 +99,14 @@ def main():
     tags = [t.strftime("%Y%m%d%H") for t in co.hours_of(a.start, a.end)[::a.every]]
     if tags[-1] != a.end:
         raise SystemExit("END is not a whole number of steps of %d h after START" % a.every)
-    files = {}
+    files, kept = {}, {}
     for name, d in runs:
+        if d.endswith(".npz"):
+            z = np.load(d)
+            if [str(x) for x in z["tags"]] != tags or "m_" + name not in z:
+                raise SystemExit("%s: another period or no chain %s" % (d, name))
+            kept[name] = z
+            continue
         files[name] = outputs(d)
         miss = [t for t in tags if t not in files[name]]
         if miss:
@@ -106,13 +116,15 @@ def main():
     print("%s to %s: %d outputs every %d h, %d nodes" % (tags[0], tags[-1], len(tags), a.every, g.n), flush=True)
 
     # the nodes that are wet: defined at some output in every chain
-    wet = np.ones(g.n, bool)
+    wets = {}
     for name in names:
-        some = np.zeros(g.n, bool)
+        if name in kept:
+            wets[name] = np.unpackbits(kept[name]["wet_" + name], count=g.n).astype(bool)
+            continue
+        wets[name] = np.zeros(g.n, bool)
         for tag in tags:
-            some |= np.isfinite(read(files[name][tag], g.n))
-        wet &= some
-    wet = np.flatnonzero(wet)
+            wets[name] |= np.isfinite(read(files[name][tag], g.n))
+    wet = np.flatnonzero(np.logical_and.reduce(list(wets.values())))
     print("%d nodes defined at some output in every chain" % wet.size, flush=True)
 
     # the samples within reach of a wet node, track by track
@@ -145,6 +157,13 @@ def main():
     cut = np.searchsorted(k[order], np.arange(len(tm)))
     model = {}
     for name in names:
+        if name in kept:
+            z = kept[name]
+            if not all(np.array_equal(z[q], S[q]) for q in ("t", "node", "obs")):
+                raise SystemExit("%s: its samples are not those of this call" % dict(runs)[name])
+            model[name] = z["m_" + name]
+            print("%s: defined at %d samples (from %s)" % (name, int(np.isfinite(model[name]).sum()), dict(runs)[name]), flush=True)
+            continue
         m = np.full(S["t"].size, np.nan)
         prev = read(files[name][tags[0]], g.n)
         for i in range(len(tags) - 1):
@@ -154,6 +173,11 @@ def main():
             prev = cur
         model[name] = m
         print("%s: defined at %d samples" % (name, int(np.isfinite(m).sum())), flush=True)
+
+    if a.keep:
+        np.savez_compressed(a.keep, tags=np.array(tags), grid=np.array(a.grid), t=S["t"], node=S["node"], obs=S["obs"], lat=S["lat"], lon=S["lon"],
+                            track=S["track"], mission=np.array(mission), **{"m_" + n: model[n] for n in names},
+                            **{"wet_" + n: np.packbits(wets[n]) for n in names}, **{"dir_" + n: np.array(dict(runs)[n]) for n in names})
 
     # the samples defined in every chain, in blocks of 7 along each track
     ok = np.logical_and.reduce([np.isfinite(m) for m in model.values()])
